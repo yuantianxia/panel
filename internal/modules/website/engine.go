@@ -404,6 +404,9 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 	return confRunner{
 		dir: e.SiteConfDir,
 		check: func() error {
+			if e.Family == websrv.FamilyCaddy {
+				m.healCaddyLogOwnership(e) // validate（root）要打开日志 writer，先保目录在
+			}
 			out, err := e.CheckConfig()
 			if err != nil {
 				return fmt.Errorf("%s", strings.TrimSpace(out+" "+err.Error()))
@@ -411,6 +414,10 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 			return nil
 		},
 		signal: func() error {
+			if e.Family == websrv.FamilyCaddy {
+				// validate 刚以 root 属主创建/打开过日志文件，reload 前归还 caddy
+				m.healCaddyLogOwnership(e)
+			}
 			out, err := e.ReloadSignal()
 			if err != nil {
 				return fmt.Errorf("%s", strings.TrimSpace(out+" "+err.Error()))
@@ -531,19 +538,42 @@ func (m *Module) ensureLogFormatFor(e websrv.Engine, legacyUpgrade bool) error {
 	return nil
 }
 
+// healCaddyLogOwnership 把 caddy 日志目录整体归还 caddy 用户（幂等、best-effort）。
+// 面板以 root 跑 caddy validate 时会以 root 属主创建站点访问日志文件，reload
+// 把配置发给 caddy 实例（caddy 用户）后打开该文件即 permission denied——
+// 这是「check 通过但 reload 失败」的根因。check/reload 前都调用本函数归还。
+func (m *Module) healCaddyLogOwnership(e websrv.Engine) {
+	if m.runtime != nil {
+		return // 测试注入不碰真实 FS
+	}
+	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
+		return
+	}
+	u, err := user.Lookup("caddy")
+	if err != nil {
+		return
+	}
+	uid, uerr := strconv.Atoi(u.Uid)
+	gid, gerr := strconv.Atoi(u.Gid)
+	if uerr != nil || gerr != nil {
+		return
+	}
+	_ = os.Chown(e.LogDir, uid, gid)
+	entries, err := os.ReadDir(e.LogDir)
+	if err != nil {
+		return
+	}
+	for _, en := range entries {
+		_ = os.Chown(filepath.Join(e.LogDir, en.Name()), uid, gid)
+	}
+}
+
 // ensureCaddyAssets Caddy：站点 conf 目录（官方包不预置 conf.d，缺失会让
 // 站点保存的暂存写入直接失败）+ 日志目录（caddy 用户可写）+ 主 Caddyfile 的
 // conf.d import 行（缺失时追加，校验失败回滚）。
 func (m *Module) ensureCaddyAssets(e websrv.Engine) error {
 	_ = os.MkdirAll(e.SiteConfDir, 0o755)
-	_ = os.MkdirAll(e.LogDir, 0o755)
-	if u, err := user.Lookup("caddy"); err == nil {
-		if uid, uerr := strconv.Atoi(u.Uid); uerr == nil {
-			if gid, gerr := strconv.Atoi(u.Gid); gerr == nil {
-				_ = os.Chown(e.LogDir, uid, gid)
-			}
-		}
-	}
+	m.healCaddyLogOwnership(e)
 	mainConf := "/etc/caddy/Caddyfile"
 	data, err := os.ReadFile(mainConf)
 	if err != nil {
@@ -648,7 +678,8 @@ elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   if command -v dnf >/dev/null 2>&1; then dnf install -y caddy; else yum install -y caddy; fi
 else
   echo "未找到 apt-get/dnf/yum"; exit 1
-fi`
+fi
+install -d -m 0755 /var/log/caddy; chown caddy:caddy /var/log/caddy 2>/dev/null || true`
 
 const apacheInstallScript = `set -e
 if command -v apt-get >/dev/null 2>&1; then

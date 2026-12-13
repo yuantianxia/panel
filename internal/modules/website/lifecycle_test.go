@@ -19,6 +19,8 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
 type siteFixture struct {
@@ -598,6 +600,19 @@ func TestAtomicConfigWriteCreatesMissingDir(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "new" {
 		t.Fatalf("write mismatch: %s %v", data, err)
+	}
+}
+
+// TestHealCaddyLogOwnershipCreatesDir 日志目录缺失时 heal 应先建目录再归还
+// 属主（caddy 用户不存在/Windows 下 chown 静默跳过，不视为失败）。
+func TestHealCaddyLogOwnershipCreatesDir(t *testing.T) {
+	logDir := filepath.Join(t.TempDir(), "logs", "caddy")
+	m := &Module{}
+	e := websrv.Engine{Name: websrv.Caddy, Family: websrv.FamilyCaddy, LogDir: logDir}
+	m.healCaddyLogOwnership(e)
+	m.healCaddyLogOwnership(e) // 幂等重复调用
+	if _, err := os.Stat(logDir); err != nil {
+		t.Fatalf("heal 应创建日志目录: %v", err)
 	}
 }
 
