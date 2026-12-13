@@ -79,7 +79,9 @@ func parseRepoVersions(out string) []string {
 		if i := strings.IndexAny(up, "-+~"); i > 0 {
 			up = up[:i]
 		}
-		if !versionNumRe.MatchString(up) {
+		// 引擎包版本至少 major.minor.patch 三段；单段/两段的数字行是 apt/dnf
+		// 的进度噪音（如「Fetched 168 kB」「14.8 MB」），不视为版本
+		if !versionNumRe.MatchString(up) || strings.Count(up, ".") < 2 {
 			continue
 		}
 		seen[up] = true

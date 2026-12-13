@@ -100,8 +100,8 @@ func TestInstallVersionSourceOptions(t *testing.T) {
 		!strings.Contains(off, `https://nginx.org/packages/mainline/$ID $codename nginx`) {
 		t.Fatalf("nginx official 脚本应同时写入 stable+mainline 仓库行:\n%s", off)
 	}
-	if !strings.Contains(off, `apt-get install -y "nginx=$DEBVER"`) || !strings.Contains(off, `UPVER="1.30.9"`) {
-		t.Fatalf("nginx 钉版安装应解析 madison 后 nginx=$DEBVER:\n%s", off)
+	if !strings.Contains(off, `apt-get install -y --allow-downgrades "nginx=$DEBVER"`) || !strings.Contains(off, `UPVER="1.30.9"`) {
+		t.Fatalf("nginx 钉版安装应解析 madison 后以 --allow-downgrades 钉装:\n%s", off)
 	}
 	mir := nginxInstallScript(srcMirror, "")
 	if !strings.Contains(mir, "https://mirrors.ustc.edu.cn/nginx/$ID $codename nginx") ||
@@ -146,7 +146,7 @@ func TestInstallVersionSourceOptions(t *testing.T) {
 
 	// apache 双包名钉版：deb apache2 / rpm httpd（+mod_ssl）
 	ap := apacheInstallScript("2.4.63")
-	if !strings.Contains(ap, `apt-get install -y "apache2=$DEBVER"`) ||
+	if !strings.Contains(ap, `apt-get install -y --allow-downgrades "apache2=$DEBVER"`) ||
 		!strings.Contains(ap, `dnf install -y "$PKGVER" mod_ssl`) {
 		t.Fatalf("apache 钉版脚本应区分 apache2/httpd 包名:\n%s", ap)
 	}
@@ -206,6 +206,16 @@ nginx.x86_64                1.30.9-1.el9.ngx         clupanel-nginx-stable
 
 	if got := parseRepoVersions("Available Packages\nnginx.x86_64 (none)"); len(got) != 0 {
 		t.Fatalf("非版本行应被跳过: %v", got)
+	}
+
+	// apt 进度噪音混入清单：Fetched/Need 行的两段以内数字不算版本
+	noise := `Fetched 168 kB in 1s (3,284 kB/s)
+Need to get 14.8 MB of archives.
+nginx | 1.30.9-1~bookworm | https://nginx.org/packages/debian
+`
+	got = parseRepoVersions(noise)
+	if len(got) != 1 || got[0] != "1.30.9" {
+		t.Fatalf("进度噪音行应被跳过: %v", got)
 	}
 }
 

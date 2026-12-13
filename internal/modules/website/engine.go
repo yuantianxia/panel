@@ -749,7 +749,7 @@ func pkgInstallSh(debPkg, rpmPkg, extraRPM string) string {
   if command -v apt-get >/dev/null 2>&1; then
     DEBVER=$(apt-cache madison ` + debPkg + ` | awk -F'|' -v want="$UPVER" '{gsub(/ /,"",$2); gsub(/^[0-9]+:/,"",$2); if ($2==want || $2 ~ "^"want"[-~+]") {print $2; exit}}')
     [ -n "$DEBVER" ] || { echo "仓库中不存在版本 $UPVER（可安装版本见版本下拉列表）"; exit 1; }
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "` + debPkg + `=$DEBVER"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades "` + debPkg + `=$DEBVER"
   else
     PKGVER=$( (dnf --showduplicates list ` + rpmPkg + ` 2>/dev/null || yum list --showduplicates ` + rpmPkg + ` 2>/dev/null) | awk -v want="$UPVER" '$1 ~ /^` + rpmPkg + `\./ && $2 ~ "^"want"-" {n=$1; sub(/\.[^.]*$/, "", n); print n"-"$2; exit}')
     [ -n "$PKGVER" ] || { echo "仓库中不存在版本 $UPVER（可安装版本见版本下拉列表）"; exit 1; }
@@ -878,8 +878,9 @@ func tengineOnGitHub(ver string) bool {
 // tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。version 指定版本
 // 号（空 = 3.1.0 长期维护版）；3.2+ 走 GitHub 直链并内置「官方直链 → CDN 加速
 // 直链」自动检测（ghfast/gh-proxy），gzip 完整性校验通过才算成功。固定前缀
-// /usr/local/tengine、站点 conf.d 与日志目录由面板接管；装完不启动（安装≠启动），
-// systemd unit 由脚本生成。
+// /usr/local/tengine、站点 conf.d 与日志目录由面板接管；tengine 3.2+ 默认装成
+// sbin/tengine + conf/tengine.conf，configure 显式钉回 sbin/nginx + conf/nginx.conf
+// 与面板 websrv 布局一致；装完不启动（安装≠启动），systemd unit 由脚本生成。
 func tengineInstallScript(version string) string {
 	if version == "" {
 		version = "3.1.0"
@@ -924,6 +925,7 @@ echo "使用直链: $dl_ok"
 tar xzf /tmp/tengine.tar.gz -C /usr/local/src && rm -f /tmp/tengine.tar.gz
 cd "/usr/local/src/tengine-$TE_VER"
 ./configure --prefix=/usr/local/tengine \
+  --sbin-path=/usr/local/tengine/sbin/nginx --conf-path=/usr/local/tengine/conf/nginx.conf \
   --with-http_ssl_module --with-http_v2_module --with-http_realip_module \
   --with-http_stub_status_module --with-http_sub_module --with-http_gzip_static_module \
   --with-threads
@@ -933,6 +935,7 @@ mkdir -p /usr/local/tengine/conf/conf.d /var/log/tengine
 if id www-data >/dev/null 2>&1; then
   sed -i 's/^#\s*user\s*nobody;/user  www-data;/' /usr/local/tengine/conf/nginx.conf
 fi
+sed -i 's/^#\s*pid\s.*;/pid  logs\/tengine.pid;/' /usr/local/tengine/conf/nginx.conf
 cat > /etc/systemd/system/tengine.service <<'UNIT'
 [Unit]
 Description=Tengine Web Server
@@ -941,7 +944,7 @@ Wants=network-online.target
 
 [Service]
 Type=forking
-PIDFile=/usr/local/tengine/logs/nginx.pid
+PIDFile=/usr/local/tengine/logs/tengine.pid
 ExecStartPre=/usr/local/tengine/sbin/nginx -t -q
 ExecStart=/usr/local/tengine/sbin/nginx
 ExecReload=/usr/local/tengine/sbin/nginx -s reload
@@ -1036,9 +1039,14 @@ func versionsScriptFor(name, source string) (string, bool) {
 	if name == websrv.Apache {
 		rpmPkg = "httpd"
 	}
+	setupBlock := ""
+	if setup != "" {
+		// setup 段（apt update/装依赖/写仓库）的 stdout 重定向到 stderr，
+		// 避免其进度输出混进 madison/dnf 清单被当成版本号解析
+		setupBlock = "{\n" + setup + "\n} 1>&2\n"
+	}
 	return `set -e
-` + setup + `
-if command -v apt-get >/dev/null 2>&1; then
+` + setupBlock + `if command -v apt-get >/dev/null 2>&1; then
   apt-cache madison ` + pkg + `
 elif command -v dnf >/dev/null 2>&1; then
   dnf --showduplicates list ` + rpmPkg + ` 2>/dev/null || true
