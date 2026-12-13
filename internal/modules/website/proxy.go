@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-
-	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
 // CreateProxySite 创建反代站点（容器一键反代入口）。
@@ -35,12 +33,13 @@ func CreateProxySite(db *gorm.DB, dataDir, name, domains, upstream string) error
 	}
 	m := New(db, dataDir)
 	s := Site{
-		Name:     name,
-		Type:     "proxy",
-		Upstream: upstream,
-		Domains:  domains,
-		SubType:  "proxy",
-		Enabled:  true,
+		Name:      name,
+		Type:      "proxy",
+		Upstream:  upstream,
+		Domains:   domains,
+		SubType:   "proxy",
+		WebServer: pickDefaultEngine(),
+		Enabled:   true,
 	}
 	if err := m.validate(&s); err != nil {
 		return err
@@ -52,6 +51,3 @@ func CreateProxySite(db *gorm.DB, dataDir, name, domains, upstream string) error
 	slog.Info("容器反代站点已创建", "site", name, "upstream", upstream, "at", time.Now().Format("15:04:05"))
 	return nil
 }
-
-// ensure core import used (core.OK 由 HTTP 层处理，这里仅 slog)
-var _ = core.OK

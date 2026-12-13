@@ -61,12 +61,11 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
-	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
-	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
 	"cnb.cool/hanyuxin/panel/internal/notify"
 	"cnb.cool/hanyuxin/panel/internal/selfcert"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
 var domainRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -294,31 +293,14 @@ func (m *Module) lockDomain(domain string) func() {
 }
 
 // afterCertChain 证书落盘后的链路同步（尽力而为，失败仅记日志不阻断）：
-// ① nginx reload——经 nginxcoord 统一协调边界（CLOUD-07）：与站点编辑/
-//    日志格式升级全局串行，不再撞上候选配置校验窗口；nginx -t 校验失败
-//    不 reload，运行中的旧配置继续服务；
+// ① 证书绑定站点的引擎 reload——经 websrv 统一协调边界（CLOUD-07）：与站点
+//    编辑/日志格式升级全局串行；校验失败不 reload，运行中的旧配置继续服务；
+//    reload 失败且引擎明确未运行 → 自动 start 恢复（启动即读磁盘配置，等效
+//    reload；2026-12-09 现场曾因 reload 失败被当"未运行属正常"忽略而停摆）；
 // ② 引用该证书的站点若已接入恒枢云 CDN，自动把新证书推送绑定到边缘。
 func (m *Module) afterCertChain(certDir string) {
-	if _, err := nginxcoord.Reload(); err != nil {
-		running, known := nginxcoord.IsRunning()
-		// nginx 明确未运行：证书刚落盘，直接启动使其加载新配置（启动即读
-		// 磁盘配置，等效 reload）；start 失败才降级告警。此前把 reload 失败
-		// 一律当"未运行属正常"忽略——2026-12-09 现场让位后 nginx 停摆，
-		// 签发成功却无人恢复服务，停摆近一小时。
-		if known && !running {
-			_, code, serr := execx.RunShell("cert:afterchain", 30*time.Second, "systemctl start nginx")
-			if serr != nil || code != 0 {
-				slog.Warn("证书更新后 nginx 未运行且自动启动失败，站点/反代服务未恢复，需人工检查", "exit", code, "err", serr)
-			} else if r2, k2 := nginxcoord.IsRunning(); k2 && r2 {
-				slog.Info("证书更新后 nginx 未运行，已自动启动加载新配置")
-			} else {
-				slog.Warn("证书更新后已执行 systemctl start nginx，但服务未进入 active，需人工检查")
-			}
-		} else if known {
-			slog.Warn("证书更新后 nginx reload 未成功（nginx 运行中，旧配置继续服务，需人工检查）", "err", err)
-		} else {
-			slog.Warn("证书更新后 nginx reload 未成功（服务状态未知，启动后配置即生效）", "err", err)
-		}
+	for _, name := range m.certBoundEngines(filepath.Join(certDir, "fullchain.pem")) {
+		m.reloadCertEngine(name)
 	}
 	fp := filepath.Join(certDir, "fullchain.pem")
 	var ids []uint
@@ -337,6 +319,57 @@ func (m *Module) afterCertChain(certDir string) {
 		if len(items) > 0 {
 			slog.Info("证书更新后已推送 CDN 边缘", "site", id, "pushed", len(items))
 		}
+	}
+}
+
+// certBoundEngines 证书绑定站点的引擎列表（去重，保序）；无绑定站点回退
+// nginx（面板 TLS 等历史行为锚定）。
+func (m *Module) certBoundEngines(certPath string) []string {
+	var servers []string
+	if err := m.db.Table("sites").Where("ssl_cert = ?", certPath).
+		Distinct().Pluck("web_server", &servers).Error; err != nil || len(servers) == 0 {
+		return []string{websrv.Nginx}
+	}
+	out := make([]string, 0, len(servers))
+	for _, n := range servers {
+		if n == "" {
+			n = websrv.Nginx
+		}
+		if _, err := websrv.Resolve(n); err == nil {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return []string{websrv.Nginx}
+	}
+	return out
+}
+
+// reloadCertEngine 单引擎 reload + 未运行自动 start 恢复（尽力而为）。
+func (m *Module) reloadCertEngine(name string) {
+	e, err := websrv.Resolve(name)
+	if err != nil || !e.Installed() {
+		return
+	}
+	_, rerr := e.Reload()
+	if rerr == nil {
+		return
+	}
+	running, known := e.Active()
+	if known && !running {
+		if _, serr := e.Action("start"); serr != nil {
+			slog.Warn("证书更新后引擎未运行且自动启动失败，站点/反代服务未恢复，需人工检查", "engine", e.Label, "err", serr)
+		} else if r2, k2 := e.Active(); k2 && r2 {
+			slog.Info("证书更新后引擎未运行，已自动启动加载新配置", "engine", e.Label)
+		} else {
+			slog.Warn("证书更新后已执行服务启动，但服务未进入 active，需人工检查", "engine", e.Label)
+		}
+		return
+	}
+	if known {
+		slog.Warn("证书更新后引擎 reload 未成功（运行中，旧配置继续服务，需人工检查）", "engine", e.Label, "err", rerr)
+	} else {
+		slog.Warn("证书更新后引擎 reload 未成功（服务状态未知，启动后配置即生效）", "engine", e.Label, "err", rerr)
 	}
 }
 
@@ -970,40 +1003,72 @@ func currentCertIntent(domain string) uint64 {
 	return v.(uint64)
 }
 
-// nginxMu 串行化 HTTP-01 签发期间的 nginx 让位（stop→签发→start），避免并发续期交错启停。
-var nginxMu sync.Mutex
+// yieldMu 串行化 HTTP-01 签发期间的 80 端口让位（stop→签发→start），避免并发续期交错启停。
+var yieldMu sync.Mutex
 
-// yieldNginx80 nginx 正在运行时临时停止以释放 80 端口（HTTP-01 挑战需要）；
-// 返回恢复函数（未运行或停止失败时返回 nil，无需恢复）。
+// yieldWebServer80 80 端口所属引擎运行中时临时停止以释放 80（HTTP-01 挑战需要）；
+// 引擎按签发域名归属站点判定（无绑定站点默认 nginx）。返回恢复函数（未运行
+// 或停止失败时返回 nil，无需恢复）。
 // CLOUD-05：is-active --quiet 在服务活跃时退出码 0 且**无任何 stdout**——必须依据
 // 退出码判断；此前误判"stdout != active"会把正常运行中的 nginx 判为未运行，
 // 让位失败导致独占监听的 HTTP-01 挑战必然失败。
-func yieldNginx80(tag string) func() {
-	_, _, err := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx")
-	if err != nil {
-		// 退出码非 0（inactive/failed）或执行失败：无需让位
+func (m *Module) yieldWebServer80(tag string, domains []string) func() {
+	e, err := websrv.Resolve(m.engineNameForDomains(domains))
+	if err != nil || !e.Installed() {
 		return nil
 	}
-	if _, _, err := execx.RunShell(tag, 30*time.Second, "systemctl stop nginx"); err != nil {
+	if running, known := e.Active(); !known || !running {
 		return nil
 	}
-	slog.Info("ACME HTTP-01：临时停止 nginx 释放 80 端口")
+	if _, err := e.Action("stop"); err != nil {
+		return nil
+	}
+	slog.Info("ACME HTTP-01：临时停止 Web 服务器释放 80 端口", "engine", e.Label)
 	return func() {
-		// 此前 _,_,_ 吞错：start 失败（或面板进程在签发中途死亡致 defer 丢失）
-		// 后 nginx 停摆无人知晓，站点/反代持续不可用（2026-12-09 现场 nginx
-		// 停摆近一小时）。必须显式告警。
-		_, code, err := execx.RunShell(tag, 30*time.Second, "systemctl start nginx")
-		if err != nil || code != 0 {
-			slog.Warn("ACME HTTP-01 结束后恢复 nginx 失败，服务未启动，需人工检查", "exit", code, "err", err)
+		// 此前吞错：start 失败（或面板进程在签发中途死亡致 defer 丢失）
+		// 后服务停摆无人知晓，站点/反代持续不可用（2026-12-09 现场停摆
+		// 近一小时）。必须显式告警。
+		if _, err := e.Action("start"); err != nil {
+			slog.Warn("ACME HTTP-01 结束后恢复 Web 服务器失败，服务未启动，需人工检查", "engine", e.Label, "err", err)
 			return
 		}
 		// start 返回 0 不代表服务真 active（空 pid 文件残留等发行版怪癖），复验。
-		if _, rcode, rerr := execx.RunShell(tag, 10*time.Second, "systemctl is-active --quiet nginx"); rerr != nil || rcode != 0 {
-			slog.Warn("ACME HTTP-01 结束后 systemctl start nginx 已执行但服务未进入 active，需人工检查")
+		if running, known := e.Active(); !known || !running {
+			slog.Warn("ACME HTTP-01 结束后已执行服务启动，但服务未进入 active，需人工检查", "engine", e.Label)
 			return
 		}
-		slog.Info("ACME HTTP-01 完成，nginx 已恢复")
+		slog.Info("ACME HTTP-01 完成，Web 服务器已恢复", "engine", e.Label)
 	}
+}
+
+// engineNameForDomains 签发域名归属站点的引擎（首个命中）；无命中回退 nginx。
+func (m *Module) engineNameForDomains(domains []string) string {
+	if m.db == nil {
+		return websrv.Nginx
+	}
+	var rows []struct {
+		WebServer string `gorm:"column:web_server"`
+		Domains   string `gorm:"column:domains"`
+	}
+	if err := m.db.Table("sites").Select("web_server, domains").Find(&rows).Error; err != nil {
+		return websrv.Nginx
+	}
+	repl := strings.NewReplacer(",", " ", ";", " ", "\n", " ")
+	for _, r := range rows {
+		set := map[string]bool{}
+		for _, d := range strings.Fields(repl.Replace(r.Domains)) {
+			set[strings.ToLower(strings.TrimSpace(d))] = true
+		}
+		for _, d := range domains {
+			if set[strings.ToLower(strings.TrimSpace(d))] {
+				if _, err := websrv.Resolve(r.WebServer); err == nil && r.WebServer != "" {
+					return r.WebServer
+				}
+				return websrv.Nginx
+			}
+		}
+	}
+	return websrv.Nginx
 }
 
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
@@ -1032,18 +1097,18 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			return "", fmt.Errorf("IP 证书不支持 DNS 验证，请使用 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口）")
 		}
 	}
-	// HTTP-01 挑战占 80：nginx 反代 vhost 若正占用则临时让位（含自动续期路径——IP 证书
-	// 短期续期必然走 http01，nginx 不让位时续期必然失败）。
+	// HTTP-01 挑战占 80：Web 服务器 vhost 若正占用则临时让位（含自动续期路径——IP 证书
+	// 短期续期必然走 http01，不让位时续期必然失败）。
 	if dns == nil && challenge != "tlsalpn01" {
-		nginxMu.Lock()
-		restore := yieldNginx80("cert:http01")
+		yieldMu.Lock()
+		restore := m.yieldWebServer80("cert:http01", domains)
 		if restore != nil {
 			defer func() {
 				restore()
-				nginxMu.Unlock()
+				yieldMu.Unlock()
 			}()
 		} else {
-			nginxMu.Unlock()
+			yieldMu.Unlock()
 		}
 	}
 	// CLOUD-15：先确定实际生效目录，账户文件按该目录分区——staging/生产/Google

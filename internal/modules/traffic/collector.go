@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"cnb.cool/hanyuxin/panel/internal/ipinfo"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
 const (
@@ -77,14 +79,14 @@ func (m *Module) collectAll() {
 		return
 	}
 	var sites []siteRef
-	if err := m.db.Table("sites").Select("name").
+	if err := m.db.Table("sites").Select("name, web_server").
 		Where("enabled = 1 AND (system = 0 OR system IS NULL)").Find(&sites).Error; err != nil {
 		slog.Warn("traffic: 读取站点列表失败", "err", err)
 		return
 	}
 	ok := true
 	for _, s := range sites {
-		if _, err := m.collectSite(s.Name); err != nil && !os.IsNotExist(err) {
+		if _, err := m.collectSite(s); err != nil && !os.IsNotExist(err) {
 			ok = false
 			slog.Warn("traffic: 采集站点日志失败", "site", s.Name, "err", err)
 		}
@@ -94,8 +96,18 @@ func (m *Module) collectAll() {
 	}
 }
 
-func (m *Module) collectSite(site string) (int, error) {
-	return m.collectPath(site, fmt.Sprintf("/var/log/nginx/clupanel_%s.access.log", site))
+// collectSite 按站点引擎定位访问日志并选择解析器（nginx 家族 combined、
+// caddy JSON）；路径与 website 模块 siteLogPathFor 同口径。
+func (m *Module) collectSite(s siteRef) (int, error) {
+	e, err := websrv.Resolve(s.WebServer)
+	if err != nil {
+		e, _ = websrv.Resolve(websrv.Nginx)
+	}
+	parser := parseCombined
+	if e.Family == websrv.FamilyCaddy {
+		parser = parseCaddyJSON
+	}
+	return m.collectPathP(s.Name, filepath.Join(e.LogDir, fmt.Sprintf("clupanel_%s.access.log", s.Name)), parser)
 }
 
 // collectPath 固定已打开的文件和大小快照。只消费以换行结束的行；末尾半行
@@ -104,6 +116,10 @@ func (m *Module) collectSite(site string) (int, error) {
 // 不追踪轮转归档：扫描前已被移走且尚未读过的内容、copytruncate 在两次扫描
 // 之间被覆盖且指纹恰好相同的内容无法恢复；应保证采集周期内保留当前日志。
 func (m *Module) collectPath(site, path string) (int, error) {
+	return m.collectPathP(site, path, parseCombined)
+}
+
+func (m *Module) collectPathP(site, path string, parser logParser) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.flushLocked(); err != nil {
@@ -171,7 +187,7 @@ func (m *Module) collectPath(site, path string) (int, error) {
 		if err != nil {
 			return err
 		}
-		parsed += m.ingestLocked(site, batch)
+		parsed += m.ingestLockedP(site, batch, parser)
 		if m.offsets == nil {
 			m.offsets = make(map[string]TrafficOffset)
 		}
@@ -256,6 +272,9 @@ func offsetAnchor(f *os.File, offset int64) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
+// logParser 访问日志行解析器（combined / caddy JSON）。
+type logParser func(string) (logLine, bool)
+
 func (m *Module) ingest(site string, data []byte) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -263,6 +282,10 @@ func (m *Module) ingest(site string, data []byte) int {
 }
 
 func (m *Module) ingestLocked(site string, data []byte) int {
+	return m.ingestLockedP(site, data, parseCombined)
+}
+
+func (m *Module) ingestLockedP(site string, data []byte, parser logParser) int {
 	if m.buf == nil {
 		m.buf = make(map[aggKey]*aggVal)
 	}
@@ -274,7 +297,7 @@ func (m *Module) ingestLocked(site string, data []byte) int {
 		}
 		line := data[:i]
 		data = data[i+1:]
-		ll, ok := parseCombined(string(line))
+		ll, ok := parser(string(line))
 		if !ok {
 			continue
 		}
@@ -519,7 +542,22 @@ func (m *Module) cleanOnce() {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// 日访客去重记录与日汇总一同保留，迟到日志不能因清理而重复增加 UV。
-	if err := m.db.Where("path NOT IN (SELECT '/var/log/nginx/clupanel_' || name || '.access.log' FROM sites)").
+	// 站点日志路径按引擎分散（nginx/openresty/caddy/apache 目录与扩展名各异），
+	// 保留路径列表在 Go 侧构建后整批删除；列表为空 = 已无站点，全部回收。
+	var sites []siteRef
+	if err := m.db.Table("sites").Select("name, web_server").Find(&sites).Error; err != nil {
+		slog.Debug("traffic: 读取站点列表失败，跳过解析进度回收", "err", err)
+		return
+	}
+	keep := make([]string, 0, len(sites))
+	for _, s := range sites {
+		e, err := websrv.Resolve(s.WebServer)
+		if err != nil {
+			e, _ = websrv.Resolve(websrv.Nginx)
+		}
+		keep = append(keep, filepath.Join(e.LogDir, fmt.Sprintf("clupanel_%s.access.log", s.Name)))
+	}
+	if err := m.db.Where("path NOT IN ?", keep).
 		Delete(&TrafficOffset{}).Error; err != nil {
 		slog.Debug("traffic: 回收解析进度失败", "err", err)
 	}

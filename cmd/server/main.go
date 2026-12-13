@@ -221,10 +221,12 @@ func main() {
 	}
 	websiteMod.Register(protected)
 	// 站点日志升级为 clupanel 格式（记录 X-Forwarded-For）：流量统计据此识别
-	// CDN 接入站点的真实访客 IP（幂等；后台执行，不阻塞启动）
+	// CDN 接入站点的真实访客 IP（幂等；后台执行，不阻塞启动）。
+	// EnsureAllAssets 同时保障全部已装引擎的运行时资产（openresty 日志格式、
+	// caddy Caddyfile import、apache 模块与日志格式）
 	go func() {
-		if err := websiteMod.EnsureLogFormat(); err != nil {
-			slog.Warn("站点日志格式升级未完成（真实 IP 记录暂不可用）", "err", err)
+		if err := websiteMod.EnsureAllAssets(); err != nil {
+			slog.Warn("Web 服务器运行时资产保障未完成（真实 IP 记录等可能暂不可用）", "err", err)
 		}
 	}()
 	// 网站流量统计：增量解析托管站点的 Nginx 访问日志，聚合 PV/UV/IP/归属地

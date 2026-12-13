@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 	"github.com/gin-gonic/gin"
 )
 
@@ -197,6 +198,7 @@ func (m *Module) antimapStatus(c *gin.Context) {
 	for _, s := range sites {
 		items = append(items, gin.H{
 			"id": s.ID, "name": s.Name, "type": s.Type, "antimap": s.Antimap,
+			"web_server": engineNameOf(&s),
 		})
 	}
 	core.OK(c, gin.H{"installed": m.antimapInstalled(), "sites": items})
@@ -216,6 +218,10 @@ func (m *Module) antimapDeploy(c *gin.Context) {
 	}
 	if s.Type != "static" && s.Type != "php" {
 		core.Err(c, 400, "反测绘规则仅支持静态/PHP 站点：反代站点的 404 由上游产生，长度归一语义不成立")
+		return
+	}
+	if e := engineOf(&s); e.Family != websrv.FamilyNginx {
+		core.Err(c, 400, "反测绘规则暂不支持 "+e.Label+" 站点（nginx 家族专有）")
 		return
 	}
 	if err := m.antimapInstallGlobal(); err != nil {

@@ -10,19 +10,19 @@ import (
 	"time"
 
 	"cnb.cool/hanyuxin/panel/internal/execx"
-	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 	"gorm.io/gorm"
 )
 
 // nginxLifecycleMu 从读取站点开始覆盖整个生命周期，而不是仅锁写文件。
-// nginx -t/reload 会读取所有站点，故采用比单站点锁更强的全局串行化；
+// 引擎 -t/reload 会读取所有站点，故采用比单站点锁更强的全局串行化；
 // 跨 Module 的容器反代入口也必须使用它。不能阻止面板外的配置编辑/服务操作。
-// CLOUD-07：锁本体移至 internal/nginxcoord 与证书发布（cert 模块）共享——
-// 证书落盘后的 reload 不再绕过站点编辑的候选配置校验窗口。
-var nginxLifecycleMu = nginxcoord.LifecycleMu()
+// 锁本体在 internal/websrv 与证书发布（cert 模块）共享——证书落盘后的
+// reload 不再绕过站点编辑的候选配置校验窗口。
+var nginxLifecycleMu = websrv.LifecycleMu()
 
 // siteRuntime 仅注入 I/O 边界；测试用临时目录和模拟命令，不调用真实 nginx。
-// running 为 nginx 服务状态探测（nginxcoord.IsRunning 默认实现），测试注入替身。
+// running 为 nginx 服务状态探测（websrv Engine.Active 默认实现），测试注入替身。
 // antimapDir 反测绘全局资产根目录（生产为空 = 固定路径 /etc/nginx/conf.d、
 // /etc/nginx/snippets、/var/www/antimap 等；测试锚定临时目录）。
 type siteRuntime struct {
@@ -34,7 +34,7 @@ type siteRuntime struct {
 }
 
 func (m *Module) siteRuntime() siteRuntime {
-	r := siteRuntime{dir: confDir, run: runSiteNginx, write: atomicConfigWrite, running: nginxcoord.IsRunning}
+	r := siteRuntime{dir: confDir, run: runSiteNginx, write: atomicConfigWrite, running: defaultNginxRunning}
 	if m.runtime != nil {
 		if m.runtime.dir != "" {
 			r.dir = m.runtime.dir
@@ -50,6 +50,14 @@ func (m *Module) siteRuntime() siteRuntime {
 		}
 	}
 	return r
+}
+
+func defaultNginxRunning() (running, known bool) {
+	e, err := websrv.Resolve(websrv.Nginx)
+	if err != nil {
+		return false, false
+	}
+	return e.Active()
 }
 
 func runSiteNginx(args ...string) error {
@@ -119,13 +127,13 @@ func removeConfig(path string) error {
 }
 
 // applySiteConfig 的调用方必须持有 nginxLifecycleMu，并且在锁内读取站点。
-// content=nil 表示删除；否则先用实际 nginx 上下文检查候选，再按 Enabled
-// 写入 .conf/.conf.off，reload 成功后才提交 DB。disabled 候选仅在 -t 期间
-// 临时占用 .conf，绝不以启用态 reload（普通 -t 不会检查 .off）。
+// content=nil 表示删除；否则先用实际引擎上下文检查候选，再按 Enabled
+// 写入启用/停用形态，reload 成功后才提交 DB。disabled 候选仅在 -t 期间
+// 临时占用启用名，绝不以启用态 reload（普通 -t 不会检查 .off）。
 // 这是同步失败补偿，不是跨进程崩溃的分布式事务；补偿失败明确返回待核验错误。
 func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB) error) error {
 	// CLOUD-14：导入站点首次经面板操作时原子接管原配置——原文件移出 conf 目录
-	//（备份保留、nginx 不再加载），避免与面板 conf 的重复 server 块，此后停用/
+	//（备份保留、引擎不再加载），避免与面板 conf 的重复 server 块，此后停用/
 	// 删除/编辑行为与面板站点一致。rename 失败时中止本次操作，原站保持不变。
 	// 接管后 SourceFile 指向备份（含 .imported-backup- 标记，不再重复接管）。
 	if s.SourceFile != "" && !strings.Contains(filepath.Base(s.SourceFile), ".imported-backup-") {
@@ -139,18 +147,34 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 			slog.Info("导入站点已接管原配置（原文件备份保留）", "site", s.Name, "backup", backup)
 		}
 	}
-	r := m.siteRuntime()
-	active := filepath.Join(r.dir, "clupanel_"+s.Name+".conf")
-	inactive := active + ".off"
-	format := filepath.Join(r.dir, logFormatFile)
-	var snapshots []configSnapshot
-	for _, path := range []string{active, inactive, format} {
-		snapshot, err := snapshotConfig(path)
-		if err != nil {
-			return err
-		}
-		snapshots = append(snapshots, snapshot)
+	e := engineOf(s)
+	r := m.engineRunner(e)
+	var active string
+	if e.Family == websrv.FamilyNginx {
+		// nginx 家族经 siteRuntime 注入目录（测试临时目录）；扩展名按引擎
+		active = filepath.Join(r.dir, "clupanel_"+s.Name+e.SiteConfExt)
+	} else {
+		active = confPath(s, true)
 	}
+	inactive := active + ".off"
+	var snapshots []configSnapshot
+	if err := func() error {
+		paths := []string{active, inactive}
+		if e.Family == websrv.FamilyNginx {
+			paths = append(paths, filepath.Join(r.dir, logFormatFile))
+		}
+		for _, path := range paths {
+			snapshot, err := snapshotConfig(path)
+			if err != nil {
+				return err
+			}
+			snapshots = append(snapshots, snapshot)
+		}
+		return nil
+	}(); err != nil {
+		return err
+	}
+	formatIdx := len(snapshots) - 1 // nginx 家族才有；caddy/apache 无日志格式文件
 	changed := make(map[string]bool)
 	reloadAttempted := false
 	rollback := func(cause error) error {
@@ -170,14 +194,14 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 		if restoreErr == nil && reloadAttempted {
 			// reload 即使报告失败也可能已经发送信号；恢复旧文件后再次加载旧态。
 			if running, known := r.running(); known && !running {
-				// nginx 未运行：无运行态可恢复——文件已回到旧态，启动后自动
+				// 引擎未运行：无运行态可恢复——文件已回到旧态，启动后自动
 				// 加载旧配置。跳过补偿 reload（必败且报难懂的 invalid PID），
 				// 不升级为"补偿失败需人工核验"。
-				slog.Warn("补偿恢复时 nginx 未运行，跳过 reload（启动后自动加载旧配置）")
-			} else if err := r.run("-t"); err != nil {
+				slog.Warn("补偿恢复时引擎未运行，跳过 reload（启动后自动加载旧配置）", "engine", e.Name)
+			} else if err := r.check(); err != nil {
 				restoreErr = err
 			} else {
-				restoreErr = r.run("-s", "reload")
+				restoreErr = r.signal()
 			}
 		}
 		if restoreErr != nil {
@@ -194,15 +218,15 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 		return removeConfig(path)
 	}
 	if content != nil {
-		if !snapshots[2].exists {
-			if err := write(format, []byte(logFormatContent)); err != nil {
+		if e.Family == websrv.FamilyNginx && !snapshots[formatIdx].exists {
+			if err := write(snapshots[formatIdx].path, []byte(logFormatContent)); err != nil {
 				return rollback(err)
 			}
 		}
 		if err := write(active, []byte(*content)); err != nil {
 			return rollback(err)
 		}
-		if err := r.run("-t"); err != nil {
+		if err := r.check(); err != nil {
 			return rollback(err)
 		}
 		if s.Enabled {
@@ -227,20 +251,19 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 	}
 	// 删除/停用时还要检查最终的 include 集合，而非只检查临时启用候选。
 	if content == nil || !s.Enabled {
-		if err := r.run("-t"); err != nil {
+		if err := r.check(); err != nil {
 			return rollback(err)
 		}
 	}
-	// reload 前置探测：nginx 明确未运行时跳过 reload——nginx -s reload 必败
-	//（Debian 打包的 nginx -t 还会顺手创建空 /run/nginx.pid，随后报难懂的
-	// invalid PID ""），此前会把整个站点操作拖进"补偿失败需人工核验"。配置
-	// 文件已落盘且 -t 通过，nginx 启动后自动加载，数据库正常提交。
-	// 状态未知（容器/非 systemd）或运行中 → 维持原行为执行 reload。
+	// reload 前置探测：引擎明确未运行时跳过 reload——reload 信号必败
+	//（nginx 未运行时报 invalid PID ""），此前会把整个站点操作拖进
+	// "补偿失败需人工核验"。配置文件已落盘且校验通过，引擎启动后自动加载，
+	// 数据库正常提交。状态未知（容器/非 systemd）或运行中 → 执行 reload。
 	if running, known := r.running(); known && !running {
-		slog.Warn("nginx 未运行，站点配置已写入（nginx 启动后生效），跳过 reload", "site", s.Name)
+		slog.Warn("引擎未运行，站点配置已写入（启动后生效），跳过 reload", "engine", e.Name, "site", s.Name)
 	} else {
 		reloadAttempted = true
-		if err := r.run("-s", "reload"); err != nil {
+		if err := r.signal(); err != nil {
 			return rollback(err)
 		}
 	}

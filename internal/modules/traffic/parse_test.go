@@ -130,3 +130,47 @@ func TestIngestCompleteLinesOnly(t *testing.T) {
 		t.Fatalf("聚合不符: %+v", v)
 	}
 }
+
+func TestParseCaddyJSON(t *testing.T) {
+	// client_ip + XFF：取 XFF 第一个公网 IP（与 nginx combined 的 xff 字段同口径）
+	line := `{"level":"info","ts":1767044400.25,"logger":"http.log.access.log0","msg":"handled request",` +
+		`"request":{"remote_ip":"9.9.9.9","client_ip":"1.1.1.1","proto":"HTTP/1.1","method":"GET",` +
+		`"host":"a.com","uri":"/x","headers":{"User-Agent":["curl"],"X-Forwarded-For":["2.2.2.2"]}},"size":123}`
+	ll, ok := parseCaddyJSON(line)
+	if !ok {
+		t.Fatal("合法 Caddy JSON 应解析成功")
+	}
+	if ll.ip != "2.2.2.2" {
+		t.Fatalf("ip = %s, want 2.2.2.2（XFF 公网优先）", ll.ip)
+	}
+	if ll.bytes != 123 {
+		t.Fatalf("bytes = %d, want 123", ll.bytes)
+	}
+	if ll.day != ll.at.Format("2006-01-02") {
+		t.Fatalf("day = %s 不匹配时间戳", ll.day)
+	}
+
+	// 无 client_ip（旧版 Caddy）：回落 remote_ip
+	ll, ok = parseCaddyJSON(`{"ts":1767044400,"request":{"remote_ip":"8.8.4.4","headers":{}},"size":10}`)
+	if !ok || ll.ip != "8.8.4.4" {
+		t.Fatalf("无 client_ip 应回落 remote_ip: ok=%v ip=%s", ok, ll.ip)
+	}
+
+	// 直连（内网 remote_ip 且无 XFF）：原样保留（与 realIP 回落语义一致）
+	ll, ok = parseCaddyJSON(`{"ts":1767044400,"request":{"remote_ip":"192.168.1.5"},"size":1}`)
+	if !ok || ll.ip != "192.168.1.5" {
+		t.Fatalf("内网直连应原样保留: ok=%v ip=%s", ok, ll.ip)
+	}
+
+	for _, bad := range []string{
+		"",
+		"not json",
+		`{"request":{"remote_ip":"1.1.1.1"}}`,        // 无 ts
+		`{"ts":0,"request":{"remote_ip":"1.1.1.1"}}`, // ts 无效
+		`{"ts":1767044400}`,                          // 无 IP 字段
+	} {
+		if _, ok := parseCaddyJSON(bad); ok {
+			t.Fatalf("应拒绝: %q", bad)
+		}
+	}
+}

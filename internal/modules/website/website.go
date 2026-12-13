@@ -1,10 +1,11 @@
-// Package website 网站管理：基于 Nginx 的静态站/PHP 站/反向代理。
-// 配置生成到 /etc/nginx/conf.d/clupanel_<name>.conf，写入前 nginx -t 校验，失败自动回滚。
+// Package website 网站管理：多 Web 服务器引擎（nginx / openresty / caddy / apache）
+// 的静态站/PHP 站/反向代理。配置生成按站点引擎分发到对应目录，写入前校验，
+// 失败自动回滚；nginx 家族共用模板（conf.d/*.conf），Caddy 写 Caddyfile，
+// Apache 写 vhost。
 package website
 
 import (
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,7 +24,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/modules/cdn"
 	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
-	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
 const confDir = "/etc/nginx/conf.d"
@@ -46,6 +47,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$`)
 type Site struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
 	Name         string    `gorm:"uniqueIndex;size:64" json:"name"` // 小写域名式标识
+	WebServer    string    `gorm:"size:16" json:"web_server"`       // 所属引擎：nginx|openresty|caddy|apache（''=历史数据，按 nginx 处理）
 	Type         string    `gorm:"size:16" json:"type"`             // static | php | proxy
 	Root         string    `gorm:"size:256" json:"root"`            // 静态/PHP 站根目录
 	PHPSocket    string    `gorm:"size:128" json:"php_socket"`      // unix:/run/php/php-fpm.sock 或 127.0.0.1:9000
@@ -103,9 +105,18 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/nginx/install", m.nginxInstall)
 	g.POST("/nginx/action", nginxAction)
 	g.GET("/nginx/configs", m.nginxConfigList)
-	g.GET("/nginx/config", nginxConfigRead)
-	g.POST("/nginx/config/save", nginxConfigSave)
-	g.POST("/import", m.nginxImportScan)
+	g.GET("/nginx/config", m.nginxConfigRead)
+	g.POST("/nginx/config/save", m.nginxConfigSave)
+	g.POST("/nginx/import", m.nginxImportScan)
+	// 多引擎：全部 Web 服务器状态、按引擎的服务操作/安装/配置编辑
+	//（静态段 webservers 优先于 :id 参数段，与 /panel-proxy 同段共存先例一致）
+	g.GET("/webservers", webserversStatus)
+	g.POST("/webservers/:name/action", engineAction)
+	g.POST("/webservers/:name/install", m.engineInstall)
+	g.GET("/webservers/:name/configs", m.engineConfigList)
+	g.GET("/webservers/:name/config", m.engineConfigRead)
+	g.POST("/webservers/:name/config/save", m.engineConfigSave)
+	g.POST("/import", m.importScan)
 	// 新建站点默认页面模板（index.html / 404.html 自定义，空 = 内置默认）
 	g.GET("/placeholder", m.placeholderGet)
 	g.POST("/placeholder", m.placeholderSet)
@@ -123,7 +134,11 @@ func (m *Module) Register(api gin.IRouter) {
 }
 
 func (m *Module) Start() error {
-	return m.db.AutoMigrate(&Site{})
+	if err := m.db.AutoMigrate(&Site{}); err != nil {
+		return err
+	}
+	// 历史数据回填：多引擎上线前全部站点都由 nginx 管理
+	return m.db.Model(&Site{}).Where("web_server IS NULL OR web_server = ''").Update("web_server", websrv.Nginx).Error
 }
 
 // ---- 配置生成 ----
@@ -164,93 +179,8 @@ func validIPField(f string) bool {
 	return net.ParseIP(f) != nil
 }
 
-func genConf(s *Site) string {
-	domains := strings.Join(splitDomains(s.Domains), " ")
-	logAcc := fmt.Sprintf("/var/log/nginx/clupanel_%s.access.log", s.Name)
-	logErr := fmt.Sprintf("/var/log/nginx/clupanel_%s.error.log", s.Name)
-	var b strings.Builder
-	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
-
-	if s.SSLCert != "" && s.SSLKey != "" {
-		if s.ForceHTTPS {
-			w("server {\n    listen 80;\n    server_name %s;\n    return 301 https://$host$request_uri;\n}\n\n", domains)
-		}
-		w("server {\n    listen 443 ssl;\n    server_name %s;\n", domains)
-		w("    ssl_certificate %s;\n    ssl_certificate_key %s;\n", s.SSLCert, s.SSLKey)
-	} else {
-		w("server {\n    listen 80;\n    server_name %s;\n", domains)
-	}
-	w("    access_log %s clupanel;\n    error_log %s;\n", logAcc, logErr)
-	if s.Antimap {
-		// 反测绘与蜜罐：站点 conf 内唯一与片段的连接点，genConf 按 DB 状态输出；
-		// 片段内自带 404 归一版 error_page，下方 static/php 分支不再重复输出原行
-		//（同 server 块两条同 code 的 error_page 会取先声明条目，双来源易歧义）。
-		w("    # 反测绘与蜜罐（404 归一/慢速陷阱/canary 令牌）——由面板站点管理维护，勿手工删除\n")
-		w("    include %s;\n", antimapInclude)
-	}
-	if s.RealIPHeader != "" {
-		// 客户端真实 IP（CDN 透传）：nginx realip 模块按信任网段把指定请求头还原
-		// 进 $remote_addr，访问日志、流量统计与反代透传给上游的 IP 均为真实访客。
-		// recursive on 自右向左跳过信任段 IP：CDN 回源追加的链路 IP 被剔除，
-		// 客户端伪造的头仅在整体位于信任网段之外时才可能生效。
-		w("    # 客户端真实 IP（CDN 透传）——由面板站点管理维护，勿手工删除\n")
-		for _, from := range realIPFromList(s.RealIPFrom) {
-			w("    set_real_ip_from %s;\n", from)
-		}
-		w("    real_ip_header %s;\n    real_ip_recursive on;\n", s.RealIPHeader)
-	}
-
-	switch s.Type {
-	case "static":
-		w("    root %s;\n    index index.html index.htm;\n", s.Root)
-		// 默认 404 页：根目录 404.html（创建站点时自动写入，接入腾讯公益404）；
-		// try_files 兜底改 =404，否则任意路径都回 index.html，404 页永远不会触发。
-		// 反测绘片段自带归一版 error_page（403/405/410 等一并改写），此处跳过
-		if !s.Antimap {
-			w("    error_page 404 /404.html;\n")
-		}
-		w("    location / {\n        try_files $uri $uri/ =404;\n    }\n")
-	case "php":
-		w("    root %s;\n    index index.php index.html;\n", s.Root)
-		// nginx 层 404 兜底到 404.html；动态路由 404 仍由 PHP 框架输出
-		if !s.Antimap {
-			w("    error_page 404 /404.html;\n")
-		}
-		w("    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }\n")
-		sock := s.PHPSocket
-		if sock == "" {
-			sock = "/run/php/php-fpm.sock"
-		}
-		if strings.HasPrefix(sock, "/") {
-			sock = "unix:" + sock
-		}
-		w("    location ~ \\.php$ {\n        fastcgi_pass %s;\n        fastcgi_index index.php;\n        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        include fastcgi_params;\n    }\n", sock)
-	case "proxy":
-		w("    location / {\n        proxy_pass %s;\n", s.Upstream)
-		// upstream 为 https（如反代面板自身 TLS）时不校验后端证书（自签/私有 CA 常见）
-		if strings.HasPrefix(s.Upstream, "https://") {
-			w("        proxy_ssl_verify off;\n")
-		}
-		w("        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection \"upgrade\";\n        proxy_read_timeout 300s;\n    }\n")
-		var extra []proxyLoc
-		_ = json.Unmarshal([]byte(s.Locations), &extra)
-		for _, l := range extra {
-			if l.Prefix == "" || l.Target == "" {
-				continue
-			}
-			w("    location %s {\n        proxy_pass %s;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection \"upgrade\";\n    }\n", l.Prefix, l.Target)
-		}
-	}
-	w("}\n")
-	return b.String()
-}
-
-func confPath(name string, enabled bool) string {
-	if enabled {
-		return filepath.Join(confDir, "clupanel_"+name+".conf")
-	}
-	return filepath.Join(confDir, "clupanel_"+name+".conf.off")
-}
+// genConf / confPath 已移至 engine.go（按站点引擎分发：nginx 家族共用模板、
+// Caddyfile、Apache vhost）。
 
 // ---- 日志格式（真实访客 IP）----
 
@@ -273,130 +203,130 @@ log_format clupanel '$remote_addr - $remote_user [$time_local] '
 var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/clupanel_[^\s;]+\.access\.log)\s*;`)
 
 
-// EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 clupanel 格式（幂等，可重复调用）：
-//  1. 写入/校准 conf.d/clupanel-logformat.conf；
-//  2. 存量站点 conf（含 .conf.off）的 access_log 追加 clupanel 格式名；
-//  3. 有变更时 nginx -t 校验，失败整体回滚，成功后 reload。
-//
-// 未安装 nginx 时静默跳过；reload 失败不回滚配置（下次启动自动生效）。
+// EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 clupanel 格式
+// （幂等，可重复调用）：写 conf.d/clupanel-logformat.conf、存量站点 conf
+// 升级、校验失败整体回滚，成功后 reload。未安装 nginx（conf.d 不存在）时
+// 静默跳过。openresty 的同构保障见 engine.go ensureNginxFamilyAssets。
 func (m *Module) EnsureLogFormat() error {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
-	r := m.siteRuntime()
-	if _, err := os.Stat(r.dir); err != nil {
-		return nil // 未安装 nginx
-	}
-
-	type edit struct {
-		path    string
-		orig    []byte
-		created bool
-	}
-	var edits []edit
-	changed := false
-
-	// 1) 日志格式定义文件
-	formatPath := filepath.Join(r.dir, logFormatFile)
-	if data, err := os.ReadFile(formatPath); err != nil || strings.TrimSpace(string(data)) != strings.TrimSpace(logFormatContent) {
-		edits = append(edits, edit{path: formatPath, orig: data, created: err != nil})
-		if err := r.write(formatPath, []byte(logFormatContent), 0o644); err != nil {
-			return err
-		}
-		changed = true
-	}
-
-	// 2) 存量站点 conf 升级（conf.d 内全部 clupanel_ 前缀文件，不依赖站点表）
-	entries, err := os.ReadDir(r.dir)
-	if err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if e.IsDir() || !strings.HasPrefix(name, "clupanel_") ||
-				(!strings.HasSuffix(name, ".conf") && !strings.HasSuffix(name, ".conf.off")) {
-				continue
-			}
-			full := filepath.Join(r.dir, name)
-			data, err := os.ReadFile(full)
-			if err != nil || !accLogPlainRe.MatchString(string(data)) {
-				continue // 已升级或读取失败
-			}
-			edits = append(edits, edit{path: full, orig: data})
-			// ${1} 不能写成 $1access_log：Go 模板把 "$1access_log" 整体当变量名
-			// 解析失败替换为空串，access_log 关键字丢失 → nginx unknown directive
-			newText := accLogPlainRe.ReplaceAllString(string(data), "${1}access_log $2 clupanel;")
-			if err := r.write(full, []byte(newText), 0o644); err != nil {
-				slog.Warn("日志格式升级失败", "file", full, "err", err)
-			}
-			changed = true
-		}
-	}
-
-	if !changed {
-		return nil
-	}
-
-	// 3) 整体校验：失败回滚全部改动
-	if err := r.run("-t"); err != nil {
-		for _, e := range edits {
-			if e.created {
-				_ = os.Remove(e.path)
-			} else {
-				_ = r.write(e.path, e.orig, 0o644)
-			}
-		}
-		return fmt.Errorf("nginx -t 校验失败，已回滚: %v", err)
-	}
-	if running, known := r.running(); known && running {
-		if err := r.run("-s", "reload"); err != nil {
-			slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
-		}
-	} else if known {
-		slog.Warn("nginx 未运行，日志格式升级已写入（nginx 启动后生效），跳过 reload")
-	} else {
-		if err := r.run("-s", "reload"); err != nil {
-			slog.Warn("日志格式升级后 reload 失败（重启 nginx 后生效）", "err", err)
-		}
-	}
-	slog.Info("nginx 站点日志已升级为 clupanel 格式（记录 X-Forwarded-For 真实访客 IP）")
-	return nil
+	e, _ := websrv.Resolve(websrv.Nginx)
+	return m.ensureLogFormatFor(e, true)
 }
 
 func reloadNginx() (string, error) {
-	out, code, err := execx.Run("website", 30*time.Second, "nginx", "-s", "reload")
-	if err != nil {
-		return out, fmt.Errorf("reload 失败(exit %d): %s", code, strings.TrimSpace(out))
+	e, _ := websrv.Resolve(websrv.Nginx)
+	if running, known := e.Active(); known && !running {
+		return "", fmt.Errorf("nginx 未运行，跳过 reload（配置在 nginx 启动后生效）")
 	}
-	return "", nil
+	if out, err := e.CheckConfig(); err != nil {
+		return out, err
+	}
+	return e.ReloadSignal()
 }
 
 // ---- 路由处理 ----
 
+// engineStatus 单引擎状态快照（列表与 legacy nginx/status 共用口径）。
+func engineStatus(e websrv.Engine) gin.H {
+	running, known := e.Active()
+	confDirOK := false
+	if e.Installed() {
+		if _, err := os.Stat(e.SiteConfDir); err == nil {
+			confDirOK = true
+		}
+	}
+	return gin.H{
+		"name": e.Name, "label": e.Label, "family": e.Family, "unit": e.Unit,
+		"installed": e.Installed(), "version": e.Version(),
+		"conf_dir": e.SiteConfDir, "conf_dir_ok": confDirOK,
+		"log_dir": e.LogDir, "running": running, "running_known": known,
+	}
+}
+
 func nginxStatus(c *gin.Context) {
-	out, _, err := execx.Run("website", 15*time.Second, "nginx", "-v")
-	installed := err == nil
-	version := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "nginx version:"))
-	confOK := false
-	if installed {
-		if _, err := os.Stat(confDir); err == nil {
-			confOK = true
-		}
+	e, err := websrv.Resolve(websrv.Nginx)
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
 	}
-	running := false
-	if installed {
-		if o, _, e := execx.Run("website", 10*time.Second, "systemctl", "is-active", "nginx"); e == nil && strings.TrimSpace(o) == "active" {
-			running = true
-		}
+	core.OK(c, engineStatus(e))
+}
+
+// webserversStatus 全部引擎状态（GET /sites/webservers）：网站页引擎状态条数据源。
+func webserversStatus(c *gin.Context) {
+	engines := make([]gin.H, 0, 4)
+	for _, e := range websrv.List() {
+		engines = append(engines, engineStatus(e))
 	}
-	core.OK(c, gin.H{"installed": installed, "version": version, "conf_dir_ok": confOK, "conf_dir": confDir, "running": running})
+	core.OK(c, gin.H{"engines": engines, "default": websrv.DefaultName()})
 }
 
 func nginxReload(c *gin.Context) {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
-	if running, known := nginxcoord.IsRunning(); known && !running {
+	e, _ := websrv.Resolve(websrv.Nginx)
+	if running, known := e.Active(); known && !running {
 		core.Err(c, 400, "nginx 未运行，无法重载（请先启动 nginx）")
 		return
 	}
-	if out, err := reloadNginx(); err != nil {
+	if out, err := e.CheckConfig(); err != nil {
+		core.Err(c, 500, out+" "+err.Error())
+		return
+	}
+	if out, err := e.ReloadSignal(); err != nil {
+		core.Err(c, 500, out+" "+err.Error())
+		return
+	}
+	core.OK(c, nil)
+}
+
+// engineAction 引擎服务操作（POST /sites/webservers/:name/action）：
+// body {action: start|stop|restart|reload|activate}。四引擎共用 80/443，
+// 同一时刻只允许一个引擎运行：start/restart 前检查其他引擎占用（占用时拒绝）；
+// activate = 停掉其他引擎 + 启动本引擎（引擎切换）。
+func engineAction(c *gin.Context) {
+	e, err := websrv.Resolve(c.Param("name"))
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return
+	}
+	if !e.Installed() {
+		core.Err(c, 400, e.Label+" 未安装")
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	switch req.Action {
+	case "reload":
+		if out, err := e.Reload(); err != nil {
+			core.Err(c, 400, out+" "+err.Error())
+			return
+		}
+		core.OK(c, nil)
+		return
+	case "start", "restart", "stop", "activate":
+	default:
+		core.Err(c, 400, "不支持的操作: "+req.Action)
+		return
+	}
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
+	if req.Action == "activate" {
+		websrv.StopOthers(e.Name)
+		req.Action = "start"
+	} else if req.Action == "start" || req.Action == "restart" {
+		if others := websrv.ActiveOthers(e.Name); len(others) > 0 {
+			core.Err(c, 400, fmt.Sprintf("端口 80/443 正被 %s 占用：请先停止对方，或使用「切换到此引擎」", strings.Join(others, "、")))
+			return
+		}
+	}
+	if out, err := e.Action(req.Action); err != nil {
 		core.Err(c, 500, out+" "+err.Error())
 		return
 	}
@@ -404,8 +334,7 @@ func nginxReload(c *gin.Context) {
 }
 
 func (m *Module) nginxInstall(c *gin.Context) {
-	script := `if command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx; elif command -v dnf >/dev/null 2>&1; then dnf install -y nginx && systemctl enable --now nginx; elif command -v yum >/dev/null 2>&1; then yum install -y nginx && systemctl enable --now nginx; else echo "未找到 apt-get/dnf/yum"; exit 1; fi`
-	out, code, err := execx.RunShell("website:install", 10*time.Minute, script)
+	out, code, err := execx.RunShell("website:install", 10*time.Minute, nginxInstallScript)
 	if err != nil {
 		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
 		return
@@ -418,6 +347,25 @@ func (m *Module) nginxInstall(c *gin.Context) {
 	}
 }
 
+// engineInstall 安装指定引擎（POST /sites/webservers/:name/install）。
+// 耗时较长（apt/yum 外呼 + 官方源配置），超时 10 分钟。
+func (m *Module) engineInstall(c *gin.Context) {
+	script, ok := installScriptFor(c.Param("name"))
+	if !ok {
+		core.Err(c, 404, "未知的 Web 服务器引擎: "+c.Param("name"))
+		return
+	}
+	out, code, err := execx.RunShell("website:install", 10*time.Minute, script)
+	if err != nil {
+		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
+		return
+	}
+	core.OK(c, nil)
+	if e, rerr := websrv.Resolve(c.Param("name")); rerr == nil {
+		m.postInstall(e)
+	}
+}
+
 func (m *Module) list(c *gin.Context) {
 	var sites []Site
 	if err := m.db.Where("system = ?", false).Order("id").Find(&sites).Error; err != nil {
@@ -426,7 +374,7 @@ func (m *Module) list(c *gin.Context) {
 	}
 	items := make([]gin.H, 0, len(sites))
 	for _, s := range sites {
-		_, err := os.Stat(confPath(s.Name, true))
+		_, err := os.Stat(confPath(&s, true))
 		items = append(items, gin.H{
 			"site": s, "conf_exists": err == nil,
 		})
@@ -437,6 +385,12 @@ func (m *Module) list(c *gin.Context) {
 func (m *Module) validate(s *Site) error {
 	if !nameRe.MatchString(s.Name) {
 		return fmt.Errorf("站点标识非法（小写字母/数字/点/短横线，2-64 位）")
+	}
+	if !validEngineName(s.WebServer) {
+		return fmt.Errorf("不支持的 Web 服务器引擎: %s", s.WebServer)
+	}
+	if s.RealIPHeader != "" && engineOf(s).Family != websrv.FamilyNginx {
+		return fmt.Errorf("CDN 真实 IP 透传暂不支持 %s 站点（仅 nginx/openresty）", engineOf(s).Label)
 	}
 	switch s.Type {
 	case "static", "php":
@@ -491,6 +445,10 @@ func (m *Module) create(c *gin.Context) {
 	s.Enabled = true
 	if s.Name == "panel-proxy" {
 		s.System = true
+		s.WebServer = websrv.Nginx // 面板 TLS 反代锚定 nginx
+	}
+	if s.WebServer == "" {
+		s.WebServer = pickDefaultEngine()
 	}
 	// 根目录留空：新建的静态/PHP 站按站点标识自动生成默认目录（如 /www/wwwroot/new-site）
 	if s.Root == "" && (s.Type == "static" || s.Type == "php") && s.Name != "" {
@@ -645,7 +603,7 @@ func (m *Module) panelProxySite(c *gin.Context) {
 		core.OK(c, nil)
 		return
 	}
-	_, confErr := os.Stat(confPath(s.Name, true))
+	_, confErr := os.Stat(confPath(&s, true))
 	core.OK(c, gin.H{"site": s, "conf_exists": confErr == nil})
 }
 
@@ -672,7 +630,7 @@ func (m *Module) panelProxyToggle(c *gin.Context) {
 // nginxLogDir Nginx 站点日志目录（测试注入临时目录；包级变量仅测试改写，运行期只读）。
 var nginxLogDir = "/var/log/nginx"
 
-// siteLogFilePath 站点日志文件路径（clupanel_<name>.<access|error>.log）。
+// siteLogFilePath 站点日志文件路径（nginx 形态，测试注入 nginxLogDir 后断言用）。
 // 站点名经 validate 的 nameRe 白名单校验（小写字母/数字/点/短横线），无路径穿越风险。
 func siteLogFilePath(name, kind string) string {
 	return filepath.Join(nginxLogDir, fmt.Sprintf("clupanel_%s.%s.log", name, kind))
@@ -693,7 +651,7 @@ func (m *Module) siteLog(c *gin.Context) {
 	if kind != "access" && kind != "error" {
 		kind = "access"
 	}
-	path := siteLogFilePath(s.Name, kind)
+	path := siteLogPathFor(&s, kind)
 	out, err := tailFile(path, n)
 	if err != nil {
 		core.Err(c, 404, "日志文件不存在或不可读: "+path)
@@ -715,8 +673,8 @@ func (m *Module) siteLogDownload(c *gin.Context) {
 	if kind != "access" && kind != "error" {
 		kind = "access" // 与 siteLog 同口径：非法类型回退访问日志
 	}
+	path := siteLogPathFor(&s, kind)
 	name := fmt.Sprintf("clupanel_%s.%s.log", s.Name, kind)
-	path := siteLogFilePath(s.Name, kind)
 	if _, err := os.Stat(path); err != nil {
 		core.Err(c, 404, "日志文件不存在或不可读: "+path)
 		return

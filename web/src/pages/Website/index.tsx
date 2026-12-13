@@ -1,33 +1,46 @@
 import { useMemo } from 'react'
-import { ChevronDown, Code2, Download, LayoutTemplate, Plus, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, Code2, Download, LayoutTemplate, Plus, RefreshCw, Search, Server, ShieldCheck } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
 import { chartPalette, fmtBytes } from '../../utils'
-import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, type AccessRow, type Site } from './useWebsiteModel'
+import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
 
 const AUTO_CERT = '__auto__'
 const backendTypes = [{ id: 'java', name: 'Java' }, { id: 'node', name: 'Node' }, { id: 'go', name: 'Go' }, { id: 'python', name: 'Python' }, { id: 'dotnet', name: '.Net' }, { id: 'other', name: '其他' }]
 
-// Nginx 服务管理下拉：高频操作（重启/重载）外置，其余收纳
-const nginxMoreItems: DropdownMenuItem[] = [
-  { id: 'start', label: '启动' },
-  { id: 'stop', label: '停止' },
-  { id: 'configs', label: '配置文件', icon: Code2 },
+// 顶部「管理」下拉：引擎管理 + 全局项（模板/反测绘不依赖具体引擎）
+const manageItems: DropdownMenuItem[] = [
+  { id: 'engines', label: 'Web 服务器引擎', icon: Server },
   { id: 'tpl', label: '默认页面模板', icon: LayoutTemplate },
-  { id: 'antimap', label: '反测绘', icon: ShieldCheck },
-  { id: 'import', label: '同步系统站点', icon: Search }
+  { id: 'antimap', label: '反测绘', icon: ShieldCheck }
 ]
 
-// 站点行「更多」下拉：日志/备份/流量/请求头/启停/删除 收纳，操作列只留高频按钮
-const siteMoreItems = (site: Site): DropdownMenuItem[] => [
-  { id: 'log', label: '日志' },
-  { id: 'backup', label: '备份' },
-  { id: 'traffic', label: '流量' },
-  { id: 'realip', label: `请求头${site.real_ip_header ? '（已配置）' : ''}` },
-  { id: 'toggle', label: site.enabled ? '停用' : '启用' },
-  { id: 'del', label: '删除', variant: 'danger' }
-]
+// 引擎管理弹窗内每引擎操作：启停/重启/重载 + 切换（nginx 族另可同步系统站点）
+const engineMoreItems = (engine: EngineRow): DropdownMenuItem[] => {
+  const items: DropdownMenuItem[] = [
+    { id: 'start', label: '启动' },
+    { id: 'stop', label: '停止' },
+    { id: 'restart', label: '重启' },
+    { id: 'reload', label: '重载' }
+  ]
+  if (engine.family === 'nginx') items.push({ id: 'import', label: '同步系统站点', icon: Search })
+  items.push({ id: 'activate', label: '切换到此引擎', icon: ArrowLeftRight }, { id: 'configs', label: '配置文件', icon: Code2 })
+  return items
+}
+
+// 站点行「更多」下拉：日志/备份/流量/请求头/启停/删除 收纳；请求头还原为
+// nginx 家族专有（set_real_ip_from 指令），Caddy/Apache 站点不显示
+const siteMoreItems = (site: Site, family: string): DropdownMenuItem[] => {
+  const items: DropdownMenuItem[] = [
+    { id: 'log', label: '日志' },
+    { id: 'backup', label: '备份' },
+    { id: 'traffic', label: '流量' }
+  ]
+  if (family === 'nginx') items.push({ id: 'realip', label: `请求头${site.real_ip_header ? '（已配置）' : ''}` })
+  items.push({ id: 'toggle', label: site.enabled ? '停用' : '启用' }, { id: 'del', label: '删除', variant: 'danger' })
+  return items
+}
 
 const accessModeHint: Record<string, string> = {
   direct: '保存站点后把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；已存在的 CNAME 会自动移除以避免冲突。',
@@ -37,6 +50,8 @@ const accessModeHint: Record<string, string> = {
 
 export default function WebsitePage() {
   const model = useWebsiteModel()
+  const anyEngine = model.engines.some((engine) => engine.installed)
+  const antimapOK = (row: AntimapSiteRow) => row.type !== 'proxy' && ['nginx', 'openresty'].includes(row.web_server || 'nginx')
   const dnsOptions = model.dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${model.dnsProviderName(account.provider)}）` }))
   const certOptions = [{ value: '', label: '不启用 SSL' }, { value: AUTO_CERT, label: '自动申请 Let’s Encrypt（DNS-01）' }, ...model.certs.map((cert) => ({ value: cert.domain, label: cert.domain }))]
   const trafficOption = useMemo(() => {
@@ -53,7 +68,7 @@ export default function WebsitePage() {
     }
   }, [model.trafficSummary])
   const columns: DataTableColumn<Site>[] = [
-    { key: 'name', header: '站点', width: 170, cell: (site) => <div className="flex flex-col gap-1"><b>{site.name}</b><span className="text-xs text-muted">{siteTypeLabel(site)}</span></div> },
+    { key: 'name', header: '站点', width: 170, cell: (site) => <div className="flex flex-col gap-1"><b>{site.name}</b><span className="text-xs text-muted">{siteTypeLabel(site)} · {engineLabelOf(site.web_server)}</span></div> },
     { key: 'domains', header: '域名', width: 220, cell: (site) => <span className="font-mono text-xs">{site.domains}</span> },
     { key: 'root', header: '根目录 / 上游', width: 220, cell: (site) => <button type="button" className="truncate font-mono text-xs text-accent hover:underline" title={site.root || site.upstream} onClick={() => model.openRoot(site)}>{site.root || site.upstream || '—'}</button> },
     { key: 'ssl', header: 'HTTPS', width: 100, cell: (site) => <StatusPill label={site.ssl_cert ? '已启用' : '未启用'} tone={site.ssl_cert ? 'ok' : 'neutral'} /> },
@@ -62,7 +77,7 @@ export default function WebsitePage() {
       <div className="flex items-center justify-end gap-1">
         <Button type="text" size="sm" onClick={() => model.openEdit(site)}>编辑</Button>
         <Button type="text" size="sm" onClick={() => model.openCdn(site)}>CDN</Button>
-        <DropdownMenu trigger={<>更多<ChevronDown className="size-3" /></>} items={siteMoreItems(site)} onAction={(id) => {
+        <DropdownMenu trigger={<>更多<ChevronDown className="size-3" /></>} items={siteMoreItems(site, model.engineOf(site.web_server)?.family || 'nginx')} onAction={(id) => {
           if (id === 'log') model.viewLog(site, 'access')
           else if (id === 'backup') model.openSiteBackup(site)
           else if (id === 'traffic') model.openTraffic(site)
@@ -81,16 +96,23 @@ export default function WebsitePage() {
 
   return (
     <main className="flex min-w-0 flex-col gap-4">
-      <PageHeader title="网站管理" description="Nginx 站点、域名解析、SSL、CDN、备份与流量" actions={<div className="flex flex-wrap gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button><Button size="sm" type="primary" icon={Plus} onClick={() => model.openCreate()}>创建站点</Button></div>} />
-      {!model.nginx.installed ? <Alert tone="warn" title="Nginx 未安装">安装 Nginx 后才能管理网站。<div className="mt-3"><Button type="primary" loading={model.installing} onClick={() => void model.installNginx()}>一键安装 Nginx</Button></div></Alert> : null}
-      <Panel dense actions={<div className="flex flex-wrap items-center gap-2"><StatusPill label={model.nginxLabel} tone={model.nginxTone} /><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'restart'} onClick={() => void model.nginxDo('restart')}>重启</Button><Button size="sm" disabled={!model.nginx.installed} loading={model.acting === 'reload'} onClick={() => void model.nginxDo('reload')}>重载</Button><DropdownMenu trigger={<>管理<ChevronDown className="size-3" /></>} triggerDisabled={!model.nginx.installed || !!model.acting} items={nginxMoreItems} onAction={(id) => { if (id === 'configs') model.openConfigs(); else if (id === 'tpl') void model.openPlaceholderTpl(); else if (id === 'antimap') model.openAntimap(); else if (id === 'import') void model.importScan(); else void model.nginxDo(id) }} /></div>}>
+      <PageHeader title="网站管理" description="多引擎站点（Nginx / OpenResty / Caddy / Apache）、域名解析、SSL、CDN、备份与流量" actions={<div className="flex flex-wrap gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button><Button size="sm" type="primary" icon={Plus} onClick={() => model.openCreate()}>创建站点</Button></div>} />
+      {model.engines.length > 0 && !anyEngine ? <Alert tone="warn" title="未安装 Web 服务器">请先在「引擎管理」安装任一引擎（Nginx / OpenResty / Caddy / Apache），才能创建和管理网站。<div className="mt-3"><Button type="primary" onClick={() => model.setEngDlg(true)}>打开引擎管理</Button></div></Alert> : null}
+      <Panel dense actions={
+        <div className="flex flex-wrap items-center gap-2">
+          {model.engines.map((engine) => <StatusPill key={engine.name} label={engineStatusLabel(engine)} tone={engineTone(engine)} />)}
+          <DropdownMenu trigger={<>管理<ChevronDown className="size-3" /></>} items={manageItems} onAction={(id) => { if (id === 'engines') model.setEngDlg(true); else if (id === 'tpl') void model.openPlaceholderTpl(); else model.openAntimap() }} />
+        </div>
+      }>
         <div className="flex flex-wrap items-center gap-3"><Segmented value={model.seg} onChange={(value) => { model.setSeg(String(value)); model.setSubFilter('') }} options={[{ value: 'all', label: `全部 ${model.catCounts.all || 0}` }, { value: 'html', label: `HTML ${model.catCounts.html || 0}` }, { value: 'php', label: `PHP ${model.catCounts.php || 0}` }, { value: 'proxy', label: `反代 ${model.catCounts.proxy || 0}` }]} />{model.seg === 'proxy' ? <SelectField className="w-40" value={model.subFilter} onChange={(value) => model.setSubFilter(String(value))} options={[{ value: '', label: '全部反代' }, ...backendTypes.map((type) => ({ value: type.id, label: type.name }))]} /> : null}<span className="ml-auto text-xs text-muted">{model.filteredSites.length} 个站点 · CDN {model.cdnTotal} 个绑定</span></div>
       </Panel>
-      <Panel flush><DataTable columns={columns} rows={model.filteredSites} rowKey={(site) => String(site.id)} loading={model.loading} emptyTitle="还没有网站" emptyDescription="创建第一个站点，或同步系统已有 Nginx 配置。" ariaLabel="网站列表" /></Panel>
+      <Panel flush><DataTable columns={columns} rows={model.filteredSites} rowKey={(site) => String(site.id)} loading={model.loading} emptyTitle="还没有网站" emptyDescription="创建第一个站点，或从已安装引擎同步系统站点。" ariaLabel="网站列表" /></Panel>
 
-      <Drawer open={model.dlg} title={`${model.form.id ? '编辑' : '创建'}站点${model.form.sub_type ? ' · ' + model.form.sub_type : ''}`} width={900} busy={model.saving} onOpenChange={model.setDlg} footer={<><Button type="text" disabled={model.saving} onClick={() => model.setDlg(false)}>取消</Button><Button type="primary" loading={model.saving} onClick={() => void model.save()}>保存并重载 Nginx</Button></>}>
+      <Drawer open={model.dlg} title={`${model.form.id ? '编辑' : '创建'}站点${model.form.sub_type ? ' · ' + model.form.sub_type : ''}`} width={900} busy={model.saving} onOpenChange={model.setDlg} footer={<><Button type="text" disabled={model.saving} onClick={() => model.setDlg(false)}>取消</Button><Button type="primary" loading={model.saving} onClick={() => void model.save()}>保存并重载 {engineLabelOf(model.form.web_server)}</Button></>}>
         <Panel title="基本信息" dense>
-          <div className="grid gap-3 sm:grid-cols-2"><FormField label="站点名称"><Input value={model.form.name} onChange={(value) => model.updateForm('name', value)} /></FormField><FormField label="类型"><SelectField value={model.form.type} onChange={(value) => model.updateForm('type', String(value) as Site['type'])} options={[{ value: 'static', label: '静态站' }, { value: 'php', label: 'PHP 站' }, { value: 'proxy', label: '反向代理' }]} /></FormField></div>
+          <div className="grid gap-3 sm:grid-cols-2"><FormField label="站点名称"><Input value={model.form.name} onChange={(value) => model.updateForm('name', value)} /></FormField><FormField label="类型"><SelectField value={model.form.type} onChange={(value) => model.updateForm('type', String(value) as Site['type'])} options={[{ value: 'static', label: '静态站' }, { value: 'php', label: 'PHP 站' }, { value: 'proxy', label: '反向代理' }]} /></FormField>
+            {!model.form.id ? <FormField label="Web 服务器" help="托管该站点的引擎，创建后不可更换；仅列出已安装的引擎。"><SelectField value={model.form.web_server} onChange={(value) => model.updateForm('web_server', String(value))} options={model.engines.filter((engine) => engine.installed).map((engine) => ({ value: engine.name, label: engine.label }))} /></FormField> : null}
+          </div>
           {model.form.type === 'proxy' ? <FormField label="项目类型"><SelectField value={model.form.sub_type} onChange={(value) => model.updateForm('sub_type', String(value))} options={[{ value: '', label: '纯反代' }, ...backendTypes.map((type) => ({ value: type.id, label: type.name }))]} /></FormField> : null}
           <FormField label="绑定域名"><TextAreaField value={model.form.domains} onChange={(value) => model.updateForm('domains', value)} rows={2} className="font-mono" placeholder="example.com, www.example.com" /></FormField>
           {model.form.type !== 'proxy' ? <FormField label="网站根目录" help={model.form.id ? undefined : '留空将自动使用 /www/wwwroot/<站点名称>'}><Input value={model.form.root} onChange={(value) => model.updateForm('root', value)} className="font-mono" placeholder={`/www/wwwroot/${model.form.name || 'example.com'}`} /></FormField> : <FormField label="上游地址"><Input value={model.form.upstream} onChange={(value) => model.updateForm('upstream', value)} className="font-mono" placeholder="http://127.0.0.1:3000" /></FormField>}
@@ -111,7 +133,7 @@ export default function WebsitePage() {
 
       <Dialog open={model.logDlg} title={`${model.logSite} · ${model.logType === 'access' ? '访问日志' : '错误日志'}`} width={900} showFooter={false} onOpenChange={model.setLogDlg}>
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <span className="truncate font-mono text-xs text-muted" title={`/var/log/nginx/clupanel_${model.logSite}.${model.logType}.log`}>clupanel_{model.logSite}.{model.logType}.log</span>
+          <span className="truncate font-mono text-xs text-muted" title={`${model.logDirOf(model.logEngine)}/clupanel_${model.logSite}.${model.logType}.log`}>{model.logDirOf(model.logEngine)}/clupanel_{model.logSite}.{model.logType}.log</span>
           <div className="ml-auto flex gap-2">
             <Button size="sm" icon={RefreshCw} loading={model.logLoading} onClick={model.refreshLog}>刷新</Button>
             <Button size="sm" icon={Download} onClick={model.downloadLog}>下载日志</Button>
@@ -127,7 +149,7 @@ export default function WebsitePage() {
           <div><Button size="sm" type="danger-ghost" onClick={model.resetPlaceholderTpl}>清空并恢复内置默认</Button></div>
         </div>
       </Dialog>
-      <Dialog open={model.confDlg} title="Nginx 配置文件" width={820} showFooter={false} onOpenChange={model.setConfDlg}>
+      <Dialog open={model.confDlg} title={`${engineLabelOf(model.confEngine)} 配置文件`} width={820} showFooter={false} onOpenChange={model.setConfDlg}>
         <div className="relative overflow-hidden rounded-2xl bg-surface shadow-[var(--card-shadow)]">
           <div className="flex items-center gap-3 border-b border-separator px-4 py-2 text-xs text-muted">
             <span className="min-w-0 flex-1">文件</span>
@@ -155,11 +177,35 @@ export default function WebsitePage() {
         <div className="mb-2 flex flex-wrap items-center gap-2">
           {model.confEditFile.dir ? <span className="truncate font-mono text-xs text-muted" title={`${model.confEditFile.dir}/${model.confEditFile.file}`}>{model.confEditFile.dir}/{model.confEditFile.file}</span> : null}
           {model.confEditFile.managed ? <StatusPill label="面板生成" tone="info" /> : null}
-          <span className="ml-auto text-xs text-muted">保存时自动 nginx -t 校验，失败自动回滚</span>
+          <span className="ml-auto text-xs text-muted">保存时自动 {engineCheckHint(model.confEngine)} 校验，失败自动回滚</span>
         </div>
         <TextAreaField value={model.confContent} onChange={model.setConfContent} className="h-[60vh] min-h-[420px] resize-y font-mono text-xs" />
       </Dialog>
       <Dialog open={model.arDlg} title="域名接入结果" width={900} showFooter={false} onOpenChange={model.setArDlg}>{model.arCert ? <Alert tone={model.arCert.ok ? 'ok' : 'danger'} title={model.arCert.ok ? '证书处理完成' : '证书处理未完成'}>{model.arCert.text}</Alert> : null}<DataTable columns={accessColumns} rows={model.arRows} rowKey={(row) => row.domain} emptyTitle="没有接入明细" ariaLabel="域名接入结果" /></Dialog>
+
+      <Dialog open={model.engDlg} title="Web 服务器引擎" width={820} showFooter={false} onOpenChange={model.setEngDlg}>
+        <Alert tone="info" title="多引擎并存，80/443 端口同一时刻只有一个引擎运行">面板支持 Nginx / OpenResty / Caddy / Apache。站点在创建时选择托管引擎，之后由该引擎专属管理；「切换到此引擎」会先停止占用端口的其他引擎再启动所选引擎。</Alert>
+        <div className="relative mt-3 flex flex-col divide-y divide-separator rounded-2xl border border-separator">
+          {model.engines.map((engine) => (
+            <div key={engine.name} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <div className="flex min-w-0 flex-col">
+                <div className="flex items-center gap-2"><b>{engine.label}</b><StatusPill label={engineStatusLabel(engine)} tone={engineTone(engine)} /></div>
+                <span className="truncate text-xs text-muted">{[engine.version, engine.conf_dir + (engine.installed && !engine.conf_dir_ok ? '（目录缺失）' : '')].filter(Boolean).join(' · ')}</span>
+              </div>
+              <div className="ml-auto flex items-center gap-1.5">
+                {!engine.installed ? <Button size="sm" type="primary" loading={model.isInstalling(engine.name)} onClick={() => void model.installEngine(engine.name)}>安装</Button> : (
+                  <>
+                    {engine.running ? <Button size="sm" loading={model.isActing(engine.name, 'reload')} onClick={() => void model.engineDo(engine.name, 'reload')}>重载</Button> : null}
+                    <DropdownMenu trigger={<>操作<ChevronDown className="size-3" /></>} triggerDisabled={!!model.acting} items={engineMoreItems(engine)} onAction={(id) => { if (id === 'configs') model.openConfigs(engine.name); else if (id === 'import') void model.importScan(engine.name); else void model.engineDo(engine.name, id) }} />
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          {model.engines.length === 0 ? <div className="p-3"><EmptyState title="引擎状态加载中" compact /></div> : null}
+          <LoadingMask active={model.loading} />
+        </div>
+      </Dialog>
 
       <Dialog open={model.antimapDlg} title="反测绘与蜜罐规则" width={820} showFooter={false} onOpenChange={model.setAntimapDlg}>
         <Alert tone="info" title="一套统一的反测绘规则">部署后站点具备：404 响应长度归一（消除按响应大小探测路径）、蜜罐路径慢速陷阱（扫描器线程挂住约 1 小时）、canary 令牌诱饵（robots.txt 内嵌 8 条蜜罐令牌）、扫描器 UA 拦截、蜜罐命中 IP 每 10 分钟自动封禁。仅支持静态 / PHP 站点；robots.txt 将由规则接管（内置诱饵版）。</Alert>
@@ -174,8 +220,8 @@ export default function WebsitePage() {
             <div key={row.id} className="flex items-center gap-3 px-4 py-2.5">
               <div className="flex min-w-0 flex-col"><b className="truncate">{row.name}</b><span className="text-xs text-muted">{row.type === 'static' ? '静态站' : row.type === 'php' ? 'PHP 站' : '反代'}</span></div>
               <div className="ml-auto flex items-center gap-2">
-                <StatusPill label={row.antimap ? '已部署' : row.type === 'proxy' ? '不支持' : '未部署'} tone={row.antimap ? 'ok' : 'neutral'} />
-                {row.antimap ? <Button size="sm" type="danger-ghost" loading={model.antimapActing === 'remove-' + row.id} onClick={() => void model.antimapRemove(row)}>移除</Button> : <Button size="sm" type="primary" disabled={row.type === 'proxy'} loading={model.antimapActing === 'deploy-' + row.id} onClick={() => void model.antimapDeploy(row)}>部署</Button>}
+                <StatusPill label={row.antimap ? '已部署' : !antimapOK(row) ? '不支持' : '未部署'} tone={row.antimap ? 'ok' : 'neutral'} />
+                {row.antimap ? <Button size="sm" type="danger-ghost" loading={model.antimapActing === 'remove-' + row.id} onClick={() => void model.antimapRemove(row)}>移除</Button> : <Button size="sm" type="primary" disabled={!antimapOK(row)} loading={model.antimapActing === 'deploy-' + row.id} onClick={() => void model.antimapDeploy(row)}>部署</Button>}
               </div>
             </div>
           ))}
@@ -191,7 +237,7 @@ export default function WebsitePage() {
         <Panel title="运维操作" dense><div className="flex flex-wrap items-end gap-2"><FormField label="同步 CNAME 的 DNS 账户"><SelectField className="w-60" value={model.cdnSyncAccount} onChange={(value) => model.setCdnSyncAccount(String(value))} options={dnsOptions} /></FormField><Button size="sm" onClick={() => void model.syncCname()}>同步 CNAME</Button><Button size="sm" loading={model.cdnRefreshing} onClick={() => void model.refreshCdnCache()}>刷新缓存</Button><Button size="sm" type="danger" onClick={() => void model.destroyCdn()}>删除 CDN 站点</Button></div></Panel>
       </Drawer>
 
-      <Drawer open={model.hdrDlg} title={`请求头（CDN 真实 IP）· ${model.hdrSite?.name || ''}`} width={560} busy={model.hdrSaving} onOpenChange={model.setHdrDlg} footer={<><Button type="text" disabled={model.hdrSaving} onClick={() => model.setHdrDlg(false)}>取消</Button><Button type="primary" loading={model.hdrSaving} onClick={() => void model.saveHeaders()}>保存并重载 Nginx</Button></>}>
+      <Drawer open={model.hdrDlg} title={`请求头（CDN 真实 IP）· ${model.hdrSite?.name || ''}`} width={560} busy={model.hdrSaving} onOpenChange={model.setHdrDlg} footer={<><Button type="text" disabled={model.hdrSaving} onClick={() => model.setHdrDlg(false)}>取消</Button><Button type="primary" loading={model.hdrSaving} onClick={() => void model.saveHeaders()}>保存并重载 {engineLabelOf(model.hdrSite?.web_server)}</Button></>}>
         <Alert tone="info" title="配合 CDN 获取访客真实 IP">站点经 CDN 回源后，Nginx 看到的来源地址是 CDN 回源 IP。配置后按所选请求头还原真实访客 IP：访问日志、流量统计与反代上游收到的 IP 均为真实值。每个站点独立配置，互不影响。</Alert>
         <div className="mt-3 flex flex-col gap-3">
           <FormField label="客户端真实 IP 请求头" help={model.hdrHeader ? '保存后生成 set_real_ip_from / real_ip_header / real_ip_recursive on 指令并重载 Nginx。' : '选择「不启用（关闭）」即移除该站点的真实 IP 还原。'}>

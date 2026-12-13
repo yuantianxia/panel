@@ -49,7 +49,7 @@ func (m *Module) siteBackup(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Minute)
 	defer cancel()
 	paths := []string{s.Root}
-	if cp := confPath(s.Name, true); cp != "" {
+	if cp := confPath(&s, true); cp != "" {
 		if _, e := os.Stat(cp); e == nil {
 			paths = append(paths, cp)
 		}
@@ -221,7 +221,7 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 			}
 		}
 	}
-	confFile := filepath.Join(tmpDir, strings.TrimPrefix(confPath(s.Name, true), "/"))
+	confFile := filepath.Join(tmpDir, strings.TrimPrefix(confPath(&s, true), "/"))
 	if _, err := os.Stat(confFile); err == nil {
 		data, err := os.ReadFile(confFile)
 		if err != nil {

@@ -1,4 +1,6 @@
-// NGINX 接管：服务启停、系统站点扫描导入、配置文件查看/编辑（宝塔式管理）。
+// 站点配置管理：服务启停、系统站点扫描导入、配置文件查看/编辑（宝塔式管理）。
+// nginx 形态的 legacy 路由（/sites/nginx/*）与多引擎路由（/sites/webservers/*）
+// 共用同一组实现，仅引擎参数不同。
 package website
 
 import (
@@ -13,66 +15,34 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
-	"cnb.cool/hanyuxin/panel/internal/execx"
-	"cnb.cool/hanyuxin/panel/internal/nginxcoord"
+	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
-// nginxAction 服务控制：start | stop | restart | reload。
+// nginxAction 服务控制（legacy /sites/nginx/action）：等价于
+// /sites/webservers/nginx/action。
 func nginxAction(c *gin.Context) {
-	nginxLifecycleMu.Lock()
-	defer nginxLifecycleMu.Unlock()
-	var req struct {
-		Action string `binding:"required,oneof=start stop restart reload"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		core.BindErr(c, err)
-		return
-	}
-	var out string
-	var code int
-	var err error
-	// reload 前置探测：nginx 明确未运行时报明确错误，而非必败的 nginx -s
-	// reload 的难懂输出（Debian 的 nginx -t 会顺手创建空 /run/nginx.pid，
-	// 随后 reload 报 invalid PID ""）；状态未知（容器等）→ 真实执行。
-	if req.Action == "reload" {
-		if running, known := nginxcoord.IsRunning(); known && !running {
-			core.Err(c, 400, "nginx 未运行，无法重载（请先启动 nginx）")
-			return
-		}
-	}
-	switch req.Action {
-	case "start":
-		out, code, err = execx.Run("website", 60*time.Second, "systemctl", "start", "nginx")
-	case "stop":
-		out, code, err = execx.Run("website", 60*time.Second, "systemctl", "stop", "nginx")
-	case "restart":
-		out, code, err = execx.Run("website", 60*time.Second, "systemctl", "restart", "nginx")
-	case "reload":
-		out, code, err = execx.Run("website", 30*time.Second, "nginx", "-s", "reload")
-	}
-	if err != nil {
-		core.Err(c, 500, fmt.Sprintf("%s 失败(exit %d): %s", req.Action, code, strings.TrimSpace(out)))
-		return
-	}
-	slog.Info("nginx 服务操作", "action", req.Action, "by", c.GetString("user"))
-	core.OK(c, gin.H{"ok": true, "action": req.Action})
+	c.Params = append(c.Params, gin.Param{Key: "name", Value: websrv.Nginx})
+	engineAction(c)
 }
 
-// confDirs 扫描的配置目录（conf.d + sites-enabled）。
-var confDirs = []string{"/etc/nginx/conf.d", "/etc/nginx/sites-enabled"}
-
-// confDirExists 兼容不同发行版的 include 目录。
-func confDirExists(dir string) bool {
-	st, err := os.Stat(dir)
-	return err == nil && st.IsDir()
-}
-
-// nginxConfigList 配置文件清单（conf.d 与 sites-enabled）。
+// nginxConfigList 配置文件清单（legacy /sites/nginx/configs）：
+// 与 /sites/webservers/nginx/configs 同口径。
 func (m *Module) nginxConfigList(c *gin.Context) {
+	c.Params = append(c.Params, gin.Param{Key: "name", Value: websrv.Nginx})
+	m.engineConfigList(c)
+}
+
+// engineConfigList 配置文件清单（GET /sites/webservers/:name/configs）：
+// 扫描该引擎允许编辑的全部目录。
+func (m *Module) engineConfigList(c *gin.Context) {
+	e, err := websrv.Resolve(c.Param("name"))
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return
+	}
 	items := []gin.H{}
-	for _, dir := range confDirs {
+	for _, dir := range e.EditorDirs {
 		if !confDirExists(dir) {
 			continue
 		}
@@ -80,60 +50,89 @@ func (m *Module) nginxConfigList(c *gin.Context) {
 		if err != nil {
 			continue
 		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+		for _, f := range entries {
+			if f.IsDir() || !confNameAllowed(e, f.Name()) {
 				continue
 			}
-			info, _ := e.Info()
+			info, _ := f.Info()
 			items = append(items, gin.H{
-				"file":    e.Name(),
+				"file":    f.Name(),
 				"dir":     dir,
 				"size":    info.Size(),
 				"time":    info.ModTime().Format("2006-01-02 15:04:05"),
-				"system":  strings.HasPrefix(e.Name(), "clupanel_"),
-				"managed": m.managedConf(e.Name()),
+				"system":  strings.HasPrefix(f.Name(), "clupanel_"),
+				"managed": m.managedConf(f.Name()),
 			})
 		}
 	}
 	core.OK(c, items)
 }
 
-// managedConf 判断 conf 是否由面板站点生成（clupanel_<name>.conf）。
-func (m *Module) managedConf(fileName string) bool {
-	if !strings.HasPrefix(fileName, "clupanel_") {
+// confNameAllowed 引擎下允许展示/编辑的配置文件名。
+func confNameAllowed(e websrv.Engine, name string) bool {
+	if strings.HasPrefix(name, ".") || strings.Contains(name, ".bak") {
 		return false
 	}
-	var cnt int64
-	m.db.Model(&Site{}).Where("system = ?", false).Count(&cnt)
-	_ = cnt
+	if e.Family == websrv.FamilyCaddy && name == "Caddyfile" {
+		return true
+	}
+	return strings.HasSuffix(name, e.SiteConfExt)
+}
+
+// managedConf 判断 conf 是否由面板站点生成（clupanel_<name>.conf）。
+func (m *Module) managedConf(fileName string) bool {
 	rows := []Site{}
 	m.db.Find(&rows)
-	for _, r := range rows {
-		if confPath(r.Name, true) == filepath.Join("/etc/nginx/conf.d", fileName) {
+	for i := range rows {
+		if filepath.Base(confPath(&rows[i], true)) == fileName {
 			return true
 		}
 	}
 	return false
 }
 
-// nginxConfigRead 读取配置文件内容。
-func nginxConfigRead(c *gin.Context) {
-	file := c.Query("file")
-	dir := c.Query("dir")
-	if !isSafeConfName(file) || !isConfDirAllowed(dir) {
-		core.Err(c, 400, "路径非法")
+// nginxConfigRead 读取配置文件内容（legacy /sites/nginx/config）。
+func (m *Module) nginxConfigRead(c *gin.Context) {
+	c.Params = append(c.Params, gin.Param{Key: "name", Value: websrv.Nginx})
+	m.engineConfigRead(c)
+}
+
+func (m *Module) engineConfigRead(c *gin.Context) {
+	e, ok := engineFromConfigReq(c, c.Query("file"), c.Query("dir"))
+	if !ok {
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(dir, file))
+	data, err := os.ReadFile(filepath.Join(c.Query("dir"), c.Query("file")))
 	if err != nil {
 		core.Err(c, 404, "文件不存在")
 		return
 	}
-	core.OK(c, gin.H{"file": file, "dir": dir, "content": string(data)})
+	core.OK(c, gin.H{"file": c.Query("file"), "dir": c.Query("dir"), "engine": e.Name, "content": string(data)})
 }
 
-// nginxConfigSave 保存配置文件：nginx -t 校验（失败不写入）→ 写入 → reload。
-func nginxConfigSave(c *gin.Context) {
+// engineFromConfigReq 校验引擎存在 + 目录在引擎白名单 + 文件名安全。
+// 校验失败时已写响应，返回 ok=false。
+func engineFromConfigReq(c *gin.Context, file, dir string) (websrv.Engine, bool) {
+	e, err := websrv.Resolve(c.Param("name"))
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return e, false
+	}
+	if !isSafeConfName(e, file) || !isConfDirAllowed(dir) {
+		core.Err(c, 400, "路径非法")
+		return e, false
+	}
+	return e, true
+}
+
+// engineConfigSave 保存配置文件：引擎校验（失败不写入）→ 写入 → reload。
+// legacy /sites/nginx/config/save 与 /sites/webservers/:name/config/save 共用。
+func (m *Module) nginxConfigSave(c *gin.Context) {
+	c.Params = append(c.Params, gin.Param{Key: "name", Value: websrv.Nginx})
+	m.engineConfigSave(c)
+}
+
+func (m *Module) engineConfigSave(c *gin.Context) {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
 	var req struct {
@@ -146,12 +145,12 @@ func nginxConfigSave(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	if !isSafeConfName(req.File) || !isConfDirAllowed(req.Dir) {
-		core.Err(c, 400, "路径非法")
+	e, ok := engineFromConfigReq(c, req.File, req.Dir)
+	if !ok {
 		return
 	}
 	full := filepath.Join(req.Dir, req.File)
-	// nginx -t 校验：写入临时文件并临时 include 校验不可行——直接备份原文件后写入，nginx -t 失败则回滚
+	// 校验临时文件不可行（include 关系在主配置里）：备份原文件后写入，校验失败则回滚
 	bak := full + ".bak-" + strconv.FormatInt(time.Now().Unix(), 10)
 	orig, origErr := os.ReadFile(full)
 	if origErr == nil {
@@ -161,48 +160,59 @@ func nginxConfigSave(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if out, code, err := execx.Run("website", 30*time.Second, "nginx", "-t"); err != nil {
+	if out, err := e.CheckConfig(); err != nil {
 		// 回滚
 		if origErr == nil {
 			_ = os.WriteFile(full, orig, 0o644)
 		} else {
 			_ = os.Remove(full)
 		}
-		core.Err(c, 400, fmt.Sprintf("nginx -t 校验失败(exit %d)，已回滚: %s", code, strings.TrimSpace(out)))
+		core.Err(c, 400, fmt.Sprintf("%s 校验失败，已回滚: %s", e.Label, strings.TrimSpace(out+" "+err.Error())))
 		return
 	}
-	// reload 前置探测：nginx 明确未运行时跳过（配置已保存，启动后生效），
-	// 避免必败的 nginx -s reload 报难懂的 invalid PID ""（Debian 的 nginx -t
-	// 会顺手创建空 /run/nginx.pid）；状态未知/运行中 → 真实执行 reload。
+	// reload 前置探测：引擎明确未运行时跳过（配置已保存，启动后生效）；
+	// 状态未知/运行中 → 真实执行 reload。
 	pending := false
 	if req.Reload {
-		if running, known := nginxcoord.IsRunning(); known && !running {
+		if running, known := e.Active(); known && !running {
 			pending = true
-		} else if out, err := reloadNginx(); err != nil {
+		} else if out, err := e.ReloadSignal(); err != nil {
 			core.Err(c, 400, out+" "+err.Error())
 			return
 		}
 	}
-	slog.Info("nginx 配置已保存", "file", req.File, "by", c.GetString("user"), "pending_reload", pending)
+	slog.Info("Web 服务器配置已保存", "engine", e.Name, "file", req.File, "by", c.GetString("user"), "pending_reload", pending)
 	core.OK(c, gin.H{"ok": true, "pending_reload": pending})
 }
 
-// isSafeConfName 配置文件名防穿越。
-func isSafeConfName(name string) bool {
+// isSafeConfName 配置文件名防穿越（按引擎扩展名白名单）。
+func isSafeConfName(e websrv.Engine, name string) bool {
 	if name == "" || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") || strings.HasPrefix(name, ".") {
 		return false
 	}
-	return strings.HasSuffix(name, ".conf") && filepath.Base(name) == name
+	return confNameAllowed(e, name) && filepath.Base(name) == name
 }
 
-// isConfDirAllowed 只允许系统 nginx 配置目录。
+// isConfDirAllowed 只允许各引擎登记的配置目录（全部引擎白名单并集）。
 func isConfDirAllowed(dir string) bool {
-	for _, d := range confDirs {
-		if dir == d {
-			return true
+	for _, name := range websrv.Names() {
+		e, err := websrv.Resolve(name)
+		if err != nil {
+			continue
+		}
+		for _, d := range e.EditorDirs {
+			if dir == d {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// confDirExists 兼容不同发行版的 include 目录。
+func confDirExists(dir string) bool {
+	st, err := os.Stat(dir)
+	return err == nil && st.IsDir()
 }
 
 // ---- 系统站点扫描导入 ----
@@ -275,9 +285,36 @@ func parseServers(content string) []parsedServer {
 	return out
 }
 
-// nginxImportScan 扫描系统 nginx 配置（conf.d + sites-enabled），解析 server 块导入为面板站点。
-// 已导入（同名）跳过；面板自管 conf（clupanel_ 前缀）跳过；80 跳转段与 443 段合并为一个站点。
+// importScan 扫描系统 Web 服务器配置，解析 server 块导入为面板站点
+// （POST /sites/import，body {engine}）。已导入（同名）跳过；面板自管 conf
+// （clupanel_ 前缀）跳过；80 跳转段与 443 段合并为一个站点。
+// 暂仅支持 nginx 家族（caddy/apache 配置形态差异大，不做文本解析导入）。
+func (m *Module) importScan(c *gin.Context) {
+	var req struct {
+		Engine string `json:"engine"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	m.runImportScan(c, req.Engine)
+}
+
+// nginxImportScan 扫描系统 nginx 配置导入（legacy /sites/nginx/import）。
 func (m *Module) nginxImportScan(c *gin.Context) {
+	m.runImportScan(c, websrv.Nginx)
+}
+
+func (m *Module) runImportScan(c *gin.Context, engineName string) {
+	if engineName == "" {
+		engineName = websrv.Nginx
+	}
+	e, err := websrv.Resolve(engineName)
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return
+	}
+	if e.Family != websrv.FamilyNginx {
+		core.Err(c, 400, "站点扫描导入暂仅支持 nginx/openresty")
+		return
+	}
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
 	type importItem struct {
@@ -290,7 +327,7 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 	results := []importItem{}
 	imported := 0
 	exists := 0
-	for _, dir := range confDirs {
+	for _, dir := range e.EditorDirs {
 		if !confDirExists(dir) {
 			continue
 		}
@@ -298,11 +335,11 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 		if err != nil {
 			continue
 		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") || strings.HasPrefix(e.Name(), "clupanel_") {
+		for _, f := range entries {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), e.SiteConfExt) || strings.HasPrefix(f.Name(), "clupanel_") {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			data, err := os.ReadFile(filepath.Join(dir, f.Name()))
 			if err != nil {
 				continue
 			}
@@ -318,7 +355,7 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 					break
 				}
 			}
-			name := strings.TrimSuffix(e.Name(), ".conf")
+			name := strings.TrimSuffix(f.Name(), e.SiteConfExt)
 			name = strings.ReplaceAll(name, ".", "-")
 			if !nameRe.MatchString(name) {
 				name = "site-" + strconv.Itoa(imported+exists+1)
@@ -327,7 +364,7 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 			m.db.Model(&Site{}).Where("name = ?", name).Count(&cnt)
 			if cnt > 0 {
 				exists++
-				results = append(results, importItem{File: e.Name(), Name: name, Domain: main.ServerName, Status: "exists"})
+				results = append(results, importItem{File: f.Name(), Name: name, Domain: main.ServerName, Status: "exists"})
 				continue
 			}
 			typ := "proxy"
@@ -345,22 +382,21 @@ func (m *Module) nginxImportScan(c *gin.Context) {
 				Upstream: main.ProxyPass,
 				SSLCert:  main.SSLCert, SSLKey: main.SSLKey,
 				ForceHTTPS: main.ForceHTTPS,
+				WebServer:  e.Name,
 				Enabled:    true,
 				System:     false,
 				// CLOUD-14：记录源配置归属——导入后原文件保持生效（只读发现），
 				// 用户第一次经面板修改时才原子接管（原文件备份，面板 conf 生效）。
-				SourceFile: filepath.Join(dir, e.Name()),
+				SourceFile: filepath.Join(dir, f.Name()),
 			}
 			if err := m.db.Create(&row).Error; err != nil {
-				results = append(results, importItem{File: e.Name(), Name: name, Domain: main.ServerName, Status: "error"})
+				results = append(results, importItem{File: f.Name(), Name: name, Domain: main.ServerName, Status: "error"})
 				continue
 			}
 			imported++
-			results = append(results, importItem{File: e.Name(), Name: name, Domain: main.ServerName, Type: typ, Status: "imported"})
+			results = append(results, importItem{File: f.Name(), Name: name, Domain: main.ServerName, Type: typ, Status: "imported"})
 		}
 	}
-	slog.Info("系统站点扫描完成", "imported", imported, "exists", exists)
+	slog.Info("系统站点扫描完成", "engine", e.Name, "imported", imported, "exists", exists)
 	core.OK(c, gin.H{"imported": imported, "exists": exists, "items": results})
 }
-
-var _ = archive.ZipAt

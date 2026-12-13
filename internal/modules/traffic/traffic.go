@@ -72,7 +72,8 @@ type TrafficOffset struct {
 
 // siteRef sites 表的轻量只读映射（只取需要的列，避免 import website 模块）。
 type siteRef struct {
-	Name string `gorm:"column:name"`
+	Name      string `gorm:"column:name"`
+	WebServer string `gorm:"column:web_server"`
 }
 
 // Module 流量统计模块。

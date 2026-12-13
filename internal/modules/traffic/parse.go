@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"encoding/json"
 	"net"
 	"regexp"
 	"strconv"
@@ -60,4 +61,43 @@ func realIP(remote, xff string) string {
 		}
 	}
 	return remote
+}
+
+// parseCaddyJSON 解析 Caddy JSON 访问日志一行（logging.logs.* access logger，
+// file output 单行 JSON）。统计只需 ip/at/day/bytes，字段缺失或格式不符丢弃。
+//   {"ts":1733..., "request":{"client_ip":"1.2.3.4","remote_ip":"5.6.7.8","headers":{...}}, "size":123}
+// Caddy ≥2.7 写 client_ip（可被 trusted_proxies 还原），旧版只有 remote_ip；
+// CDN 场景 XFF 取 headers 里的 X-Forwarded-For（与 nginx combined 的 xff 字段同口径）。
+func parseCaddyJSON(line string) (logLine, bool) {
+	var rec struct {
+		Ts      float64 `json:"ts"`
+		Size    int64   `json:"size"`
+		Request struct {
+			ClientIP string                     `json:"client_ip"`
+			RemoteIP string                     `json:"remote_ip"`
+			Headers  map[string][]string        `json:"headers"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		return logLine{}, false
+	}
+	if rec.Ts <= 0 {
+		return logLine{}, false
+	}
+	remote := rec.Request.ClientIP
+	if remote == "" {
+		remote = rec.Request.RemoteIP
+	}
+	if remote == "" {
+		return logLine{}, false
+	}
+	xff := ""
+	for k, vs := range rec.Request.Headers {
+		if strings.EqualFold(k, "X-Forwarded-For") && len(vs) > 0 {
+			xff = vs[0]
+			break
+		}
+	}
+	at := time.Unix(int64(rec.Ts), 0)
+	return logLine{ip: realIP(remote, xff), at: at, day: at.Format("2006-01-02"), bytes: rec.Size}, true
 }

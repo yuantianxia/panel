@@ -8,23 +8,40 @@ import { confirmBox, toast } from '../../feedback'
 export interface Site {
   id: number; name: string; type: 'static' | 'php' | 'proxy'; sub_type?: string; domains: string; root: string; php_socket?: string; upstream?: string
   locations?: string; ssl_cert?: string; ssl_key?: string; force_https?: boolean; dns_account_id?: number; access_mode?: string; enabled?: boolean; conf_exists?: boolean
-  real_ip_header?: string; real_ip_from?: string
+  real_ip_header?: string; real_ip_from?: string; web_server?: string
 }
 export interface SiteForm {
   id: number; name: string; type: Site['type']; sub_type: string; domains: string; root: string; php_socket: string; upstream: string
-  extra: Array<{ prefix: string; target: string }>; ssl_cert: string; force_https: boolean; dns_account_id: number; access_mode: string
+  extra: Array<{ prefix: string; target: string }>; ssl_cert: string; force_https: boolean; dns_account_id: number; access_mode: string; web_server: string
 }
 export interface CDNConfig { package_id: number | null; sold_package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; dns_account_id: number }
 export interface AccessRow { domain: string; dns: string; cdn: string; ok: boolean; msg: string }
 export interface CertResult { ok: boolean; text: string }
-export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean }
+export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean; web_server?: string }
+export interface EngineRow { name: string; label: string; family: string; unit: string; installed: boolean; version: string; conf_dir: string; conf_dir_ok: boolean; log_dir: string; running: boolean; running_known: boolean }
+
+// 引擎展示名与派生状态（/sites/webservers 行 → 状态条 / 徽标 / 校验提示文案）
+export function engineLabelOf(name?: string): string {
+  return ({ nginx: 'Nginx', openresty: 'OpenResty', caddy: 'Caddy', apache: 'Apache' } as Record<string, string>)[name || 'nginx'] || name || 'Nginx'
+}
+export function engineStatusLabel(e?: EngineRow | null): string {
+  if (!e || !e.installed) return `${engineLabelOf(e?.name)} 未安装`
+  return `${engineLabelOf(e.name)} ${e.running ? '运行中' : '已停止'}`
+}
+export function engineTone(e?: EngineRow | null): 'ok' | 'warn' | 'danger' {
+  if (!e || !e.installed) return 'danger'
+  return e.running ? 'ok' : 'warn'
+}
+export function engineCheckHint(name?: string): string {
+  return ({ nginx: 'nginx -t', openresty: 'nginx -t', caddy: 'caddy validate', apache: 'apachectl configtest' } as Record<string, string>)[name || 'nginx'] || '配置校验'
+}
 
 // 请求头（CDN 真实 IP）预设：覆盖主流 CDN 透传头，其余走「自定义…」
 export const realIPPresets = ['X-Forwarded-For', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP']
 export const REALIP_CUSTOM = '__custom__'
 
 const AUTO_CERT = '__auto__'
-const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct' })
+const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct', web_server: 'nginx' })
 const emptyCDN = (): CDNConfig => ({ package_id: null, sold_package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 })
 const actionNames: Record<string, string> = { create: '新建', update: '已更新', skip: '无变更', delete: '已删除', failed: '失败' }
 
@@ -66,7 +83,9 @@ function phpSocketOf(runtime: any): string {
 export function useWebsiteModel() {
   const page = usePage()
   const auth = useStore(authStore)
-  const [nginx, setNginx] = useState<any>({})
+  const [engines, setEngines] = useState<EngineRow[]>([])
+  const [defaultEngine, setDefaultEngine] = useState('nginx')
+  const [engDlg, setEngDlg] = useState(false)
   const [sites, setSites] = useState<Site[]>([])
   const [seg, setSeg] = useState('all')
   const [subFilter, setSubFilter] = useState('')
@@ -82,8 +101,8 @@ export function useWebsiteModel() {
   const [dlg, setDlg] = useState(false)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<SiteForm>(emptyForm)
-  const [acting, setActing] = useState('')
-  const [installing, setInstalling] = useState(false)
+  const [acting, setActing] = useState('') // `${engine}/${action}`：per-engine 操作 loading
+  const [installing, setInstalling] = useState('') // 正在安装的引擎名，'' = 空闲
   const [importing, setImporting] = useState(false)
   const [arDlg, setArDlg] = useState(false)
   const [arRows, setArRows] = useState<AccessRow[]>([])
@@ -93,10 +112,12 @@ export function useWebsiteModel() {
   const [logSite, setLogSite] = useState('')
   const [logSiteId, setLogSiteId] = useState(0)
   const [logType, setLogType] = useState('access')
+  const [logEngine, setLogEngine] = useState('nginx')
   const [logContent, setLogContent] = useState('')
   const [logLoading, setLogLoading] = useState(false)
   const logSequence = useRef(0)
   const [confDlg, setConfDlg] = useState(false)
+  const [confEngine, setConfEngine] = useState('nginx') // 配置弹窗当前浏览的引擎
   const [confList, setConfList] = useState<any[]>([])
   const [confLoading, setConfLoading] = useState(false)
   const [confEditDlg, setConfEditDlg] = useState(false)
@@ -149,6 +170,8 @@ export function useWebsiteModel() {
   const [hdrSaving, setHdrSaving] = useState(false)
 
   const typeFilter = subFilter || seg
+  const engineOf = (name?: string) => engines.find((engine) => engine.name === (name || 'nginx'))
+  const logDirOf = (name?: string) => engineOf(name)?.log_dir || '/var/log/nginx'
   const filteredSites = typeFilter === 'all' ? sites : sites.filter((site) => siteCategory(site) === typeFilter)
   const catCounts = sites.reduce<Record<string, number>>((counts, site) => { const category = siteCategory(site); counts[category] = (counts[category] || 0) + 1; return counts }, { all: sites.length })
   const cdnTotal = Object.values(cdnMap).reduce((total, list) => total + (Array.isArray(list) ? list.length : 0), 0)
@@ -187,7 +210,11 @@ export function useWebsiteModel() {
   const load = async () => {
     setLoading(true)
     try {
-      setNginx(await api.get('/sites/nginx/status'))
+      try {
+        const ws = await api.get('/sites/webservers') as { engines?: EngineRow[]; default?: string }
+        setEngines(ws.engines || [])
+        setDefaultEngine(ws.default || 'nginx')
+      } catch { setEngines([]) }
       const raw = await api.get('/sites') as any[]
       setSites((raw || []).map((entry) => entry?.site ? { ...entry.site, conf_exists: entry.conf_exists } : entry))
       try { setCerts(await api.get('/certs') as Array<{ domain: string }>) } catch { setCerts([]) }
@@ -208,7 +235,7 @@ export function useWebsiteModel() {
   const updateExtra = (index: number, key: 'prefix' | 'target', value: string) => setForm((current) => ({ ...current, extra: current.extra.map((item, itemIndex) => itemIndex === index ? { ...item, [key]: value } : item) }))
   const openCreate = (category = 'all') => {
     beginEditor()
-    const next = { ...emptyForm(), access_mode: dnsAccounts.length ? 'direct' : 'none', php_socket: phpOptions[0]?.value || '' }
+    const next = { ...emptyForm(), access_mode: dnsAccounts.length ? 'direct' : 'none', php_socket: phpOptions[0]?.value || '', web_server: engines.find((engine) => engine.installed)?.name || defaultEngine }
     if (category === 'html') next.type = 'static'
     else if (category === 'php') next.type = 'php'
     else if (category === 'proxy') next.type = 'proxy'
@@ -223,7 +250,7 @@ export function useWebsiteModel() {
     let extra: Array<{ prefix: string; target: string }> = []
     try { extra = site.locations ? JSON.parse(site.locations) : [] } catch { extra = [] }
     const ssl = site.ssl_cert ? site.ssl_cert.replace(/.*certs-managed\//, '').replace(/\/fullchain\.pem$/, '') : ''
-    setForm({ ...emptyForm(), id: site.id, name: site.name, type: site.type, sub_type: site.sub_type || '', domains: site.domains, root: site.root, php_socket: site.php_socket || '', upstream: site.upstream || '', extra, ssl_cert: ssl, force_https: !!site.force_https, dns_account_id: site.dns_account_id || 0, access_mode: site.access_mode || ((cdnMap[site.id] || []).length ? 'cdn' : site.dns_account_id ? 'direct' : 'none') })
+    setForm({ ...emptyForm(), id: site.id, name: site.name, type: site.type, sub_type: site.sub_type || '', domains: site.domains, root: site.root, php_socket: site.php_socket || '', upstream: site.upstream || '', extra, ssl_cert: ssl, force_https: !!site.force_https, dns_account_id: site.dns_account_id || 0, access_mode: site.access_mode || ((cdnMap[site.id] || []).length ? 'cdn' : site.dns_account_id ? 'direct' : 'none'), web_server: site.web_server || 'nginx' })
     setCDNCfg(emptyCDN())
     setDlg(true)
   }
@@ -234,7 +261,9 @@ export function useWebsiteModel() {
       name: form.name, type: form.type, sub_type: form.type === 'proxy' ? form.sub_type : '', domains: form.domains, root: form.root,
       php_socket: form.php_socket, upstream: form.upstream, locations: JSON.stringify(locations),
       ssl_cert: certDomain ? `/opt/clupanel/data/certs-managed/${certDomain}/fullchain.pem` : '', ssl_key: certDomain ? `/opt/clupanel/data/certs-managed/${certDomain}/privkey.pem` : '',
-      force_https: form.force_https, dns_account_id: form.access_mode === 'none' ? 0 : form.dns_account_id || 0, access_mode: form.access_mode
+      force_https: form.force_https, dns_account_id: form.access_mode === 'none' ? 0 : form.dns_account_id || 0, access_mode: form.access_mode,
+      // 引擎只在创建时提交（编辑接口不改动引擎归属）
+      ...(form.id ? {} : { web_server: form.web_server || 'nginx' })
     }
   }
   const cdnPayload = (config: CDNConfig) => ({ package_id: config.package_id || 0, sold_package_id: config.sold_package_id || 0, origin_addr: config.origin_addr.trim(), origin_protocol: config.origin_protocol, force_https: config.force_https, dns_account_id: config.dns_account_id || 0 })
@@ -257,7 +286,7 @@ export function useWebsiteModel() {
       let siteId = snapshot.id
       if (siteId) await api.put(`/sites/${siteId}`, snapshot.body)
       else siteId = ((await api.post('/sites', snapshot.body)) as { id: number }).id
-      if (current()) { setDlg(false); toast.success('已保存并重载 Nginx'); void load() }
+      if (current()) { setDlg(false); toast.success(`已保存并重载 ${engineLabelOf(form.web_server)}`); void load() }
       if (mode === 'direct') {
         try { accessRows = buildAccessRows('direct', await api.post('/dns/resolve-site', { site_id: siteId, dns_account_id: snapshot.dnsAccountId })) } catch (error) { warn(`站点已保存，但解析执行失败：${(error as Error).message}。可在站点行「CDN」弹窗或「域名解析」页重试`) }
       } else if (mode === 'cdn') {
@@ -305,8 +334,9 @@ export function useWebsiteModel() {
   const toggle = async (site: Site) => { await api.post(`/sites/${site.id}/toggle`); void load() }
   const del = async (site: Site) => {
     const root = String(site.root || '').replace(/\/+$/, '')
+    const engineName = engineLabelOf(site.web_server)
     const filesInBase = (site.type === 'static' || site.type === 'php') && root.startsWith('/www/wwwroot/') && root.length > '/www/wwwroot/'.length
-    const message = filesInBase ? `确认删除站点「${site.name}」？（将删除网站文件 ${root}、移除 Nginx 配置，并自动清理 DNS 解析记录与恒枢云 CDN 站点，不可恢复）` : `确认删除站点「${site.name}」？（移除 Nginx 配置，自动清理 DNS 解析记录与恒枢云 CDN 站点；根目录不在 /www/wwwroot 下，网站文件保持不动）`
+    const message = filesInBase ? `确认删除站点「${site.name}」？（将删除网站文件 ${root}、移除 ${engineName} 配置，并自动清理 DNS 解析记录与恒枢云 CDN 站点，不可恢复）` : `确认删除站点「${site.name}」？（移除 ${engineName} 配置，自动清理 DNS 解析记录与恒枢云 CDN 站点；根目录不在 /www/wwwroot 下，网站文件保持不动）`
     try { await confirmBox({ title: '删除站点', content: message, okText: '删除', cancelText: '取消', danger: true }) } catch { return }
     const result = await api.delete(`/sites/${site.id}`, { params: filesInBase ? { files: 1 } : {} }) as { warn?: string; cdn_errors?: string[] }
     const warnings = [...(result?.warn ? [result.warn] : []), ...(result?.cdn_errors?.length ? ['恒枢云 CDN 清理：' + result.cdn_errors.join('；')] : [])]
@@ -322,7 +352,7 @@ export function useWebsiteModel() {
     } catch { if (sequence === logSequence.current) setLogDlg(false) } finally { if (sequence === logSequence.current) setLogLoading(false) }
   }
   const viewLog = (site: Site, type: string) => {
-    setLogSiteId(site.id); setLogSite(site.name); setLogType(type); setLogContent('加载中…'); setLogDlg(true)
+    setLogSiteId(site.id); setLogSite(site.name); setLogType(type); setLogEngine(site.web_server || 'nginx'); setLogContent('加载中…'); setLogDlg(true)
     void fetchLog(site.id, type)
   }
   // 弹窗内刷新：按当前记录的站点/类型重新拉取（弹窗开着点击，不重置状态）
@@ -330,26 +360,34 @@ export function useWebsiteModel() {
   // 日志导出下载：走后端流式接口（window.open 触发浏览器下载，会话 Cookie 自动携带）
   const downloadLog = () => { if (logSiteId) window.open(`/api/sites/${logSiteId}/log/download?type=${logType}`) }
   const openRoot = (site: Site) => void page.navigate('/files?path=' + encodeURIComponent(String(site.root || '')))
-  const nginxDo = async (action: string) => {
-    if (action === 'stop') { try { await confirmBox({ title: '停止确认', content: '停止 Nginx 后所有网站将无法访问，继续？', okText: '停止', cancelText: '取消', danger: true }) } catch { return } }
-    setActing(action)
-    try { await api.post('/sites/nginx/action', { action }, { timeout: 120000 }); toast.success(action === 'start' ? '已启动' : action === 'stop' ? '已停止' : action === 'restart' ? '已重启' : '已重载'); void load() } finally { setActing('') }
+  const isActing = (name: string, action: string) => acting === `${name}/${action}`
+  const isInstalling = (name: string) => installing === name
+  const engineDo = async (name: string, action: string) => {
+    const label = engineLabelOf(name)
+    if (action === 'stop') { try { await confirmBox({ title: '停止确认', content: `停止 ${label} 后由其托管的网站将无法访问，继续？`, okText: '停止', cancelText: '取消', danger: true }) } catch { return } }
+    else if (action === 'restart') { try { await confirmBox({ title: '重启确认', content: `重启 ${label} 期间网站会短暂中断，继续？`, okText: '重启', cancelText: '取消' }) } catch { return } }
+    else if (action === 'activate') { try { await confirmBox({ title: '切换确认', content: `切换到 ${label} 前会自动停止占用 80/443 端口的其他引擎，确认切换？`, okText: '切换', cancelText: '取消' }) } catch { return } }
+    setActing(`${name}/${action}`)
+    try { await api.post(`/sites/webservers/${name}/action`, { action }, { timeout: 120000 }); toast.success(`${label} ${({ start: '已启动', stop: '已停止', restart: '已重启', reload: '已重载', activate: '已切换' } as Record<string, string>)[action] || '操作完成'}`); void load() } finally { setActing('') }
   }
-  const installNginx = async () => { setInstalling(true); try { await api.post('/sites/nginx/install', {}, { timeout: 600000 }); toast.success('安装完成'); void load() } finally { setInstalling(false) } }
-  const importScan = async () => {
-    try { await confirmBox({ title: '同步系统站点', content: '扫描系统 Nginx 配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过）。继续？', okText: '继续', cancelText: '取消' }) } catch { return }
+  const installEngine = async (name: string) => {
+    setInstalling(name)
+    try { await api.post(`/sites/webservers/${name}/install`, {}, { timeout: 600000 }); toast.success(`${engineLabelOf(name)} 安装完成`); void load() } finally { setInstalling('') }
+  }
+  const importScan = async (engine = 'nginx') => {
+    try { await confirmBox({ title: '同步系统站点', content: '扫描系统 Nginx 家族配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过，仅 nginx / openresty 支持）。继续？', okText: '继续', cancelText: '取消' }) } catch { return }
     setImporting(true)
-    try { const result = await api.post('/sites/import', {}, { timeout: 120000 }) as { imported?: number; exists?: number }; toast.success(`导入 ${result?.imported ?? 0} 个站点，已存在 ${result?.exists ?? 0} 个`); void load() } finally { setImporting(false) }
+    try { const result = await api.post('/sites/import', { engine }, { timeout: 120000 }) as { imported?: number; exists?: number }; toast.success(`导入 ${result?.imported ?? 0} 个站点，已存在 ${result?.exists ?? 0} 个`); void load() } finally { setImporting(false) }
   }
-  const loadConfigs = async () => { setConfLoading(true); try { setConfList(await api.get('/sites/nginx/configs') as any[]) } catch { setConfList([]) } finally { setConfLoading(false) } }
-  const openConfigs = () => { setConfDlg(true); void loadConfigs() }
+  const loadConfigs = async (engine = confEngine) => { setConfLoading(true); try { setConfList(await api.get(`/sites/webservers/${engine}/configs`) as any[]) } catch { setConfList([]) } finally { setConfLoading(false) } }
+  const openConfigs = (engine = 'nginx') => { setConfEngine(engine); setConfDlg(true); void loadConfigs(engine) }
   const editConf = async (row: any) => {
     const sequence = ++confSequence.current
-    const result = await api.get('/sites/nginx/config', { params: { file: row.file, dir: row.dir } }) as { content: string }
+    const result = await api.get(`/sites/webservers/${confEngine}/config`, { params: { file: row.file, dir: row.dir } }) as { content: string }
     if (sequence !== confSequence.current) return
     setConfEditFile(row); setConfContent(result.content); setConfEditDlg(true)
   }
-  const saveConf = async () => { setConfSaving(true); try { await api.post('/sites/nginx/config/save', { file: confEditFile.file, dir: confEditFile.dir, content: confContent, reload: true }, { timeout: 120000 }); toast.success('已保存并重载'); setConfEditDlg(false); void loadConfigs() } finally { setConfSaving(false) } }
+  const saveConf = async () => { setConfSaving(true); try { await api.post(`/sites/webservers/${confEngine}/config/save`, { file: confEditFile.file, dir: confEditFile.dir, content: confContent, reload: true }, { timeout: 120000 }); toast.success('已保存并重载'); setConfEditDlg(false); void loadConfigs(confEngine) } finally { setConfSaving(false) } }
 
   const loadSiteCdnBindings = async (site = cdnSite) => {
     if (!site?.id) return
@@ -458,7 +496,8 @@ export function useWebsiteModel() {
     setHdrSaving(true)
     try {
       await api.post(`/sites/${hdrSite.id}/realip`, { header, from: hdrFrom })
-      toast.success(header ? '请求头配置已保存并重载 Nginx' : '请求头功能已关闭并重载 Nginx')
+      const engineName = engineLabelOf(hdrSite.web_server)
+      toast.success(header ? `请求头配置已保存并重载 ${engineName}` : `请求头功能已关闭并重载 ${engineName}`)
       setHdrDlg(false); void load()
     } finally { setHdrSaving(false) }
   }
@@ -472,9 +511,9 @@ export function useWebsiteModel() {
   const toggleTraffic = async (enabled: boolean) => { try { await api.post('/traffic/enabled', { enabled }); setTrafficSummary((current: any) => ({ ...current, enabled })); toast.success(enabled ? '流量统计已开启' : '流量统计已停用') } catch { /* 拦截器已提示 */ } }
 
   return {
-    auth, nginx, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
-    loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, refreshLog, downloadLog, logDlg, setLogDlg, logSite, logType, logContent, logLoading, openRoot,
-    acting, installing, importing, nginxDo, installNginx, importScan, confDlg, setConfDlg, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
+    auth, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
+    loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, refreshLog, downloadLog, logDlg, setLogDlg, logSite, logType, logContent, logLoading, logEngine, logDirOf, openRoot,
+    acting, importing, engineDo, isActing, installEngine, isInstalling, installing, engines, defaultEngine, engineOf, nginx, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
@@ -483,8 +522,6 @@ export function useWebsiteModel() {
     hdrDlg, setHdrDlg, hdrSite, hdrHeader, setHdrHeader, hdrCustom, setHdrCustom, hdrFrom, setHdrFrom, hdrSaving, openHeaders, saveHeaders,
     dnsProviderName: (id: string) => dnsProviders.find((provider) => provider.id === id)?.name || id,
     pkgLabel: (item: any) => `${item.package_name}（${item.traffic_remain_gb == null ? '' : Number(item.traffic_remain_gb) < 0 ? '流量不限' : `剩 ${item.traffic_remain_gb}GB`}${item.expires_at ? `，至 ${String(item.expires_at).slice(0, 10)}` : ''}${item.id ? `，#${item.id}` : ''}）`,
-    pkgOptionValue, cdnPackageValue, setCDNPackage,
-    nginxLabel: !nginx.installed ? 'Nginx 未安装' : nginx.running ? 'Nginx 运行中' : 'Nginx 已停止',
-    nginxTone: !nginx.installed ? 'danger' as const : nginx.running ? 'ok' as const : 'warn' as const
+    pkgOptionValue, cdnPackageValue, setCDNPackage
   }
 }
