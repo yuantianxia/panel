@@ -17,21 +17,29 @@ func TestEngineShellScriptsParse(t *testing.T) {
 		t.Skip("bash 不可用，跳过脚本语法检查")
 	}
 	scripts := map[string]string{
-		"nginx-install-stable-official": nginxInstallScript(branchStable, srcOfficial),
-		"nginx-install-stable-mirror":   nginxInstallScript(branchStable, srcMirror),
-		"nginx-install-mainline-offic":  nginxInstallScript(branchMainline, srcOfficial),
-		"nginx-install-mainline-mirror": nginxInstallScript(branchMainline, srcMirror),
-		"openresty-install-official":    openRestyInstallScript(srcOfficial),
-		"openresty-install-mirror":      openRestyInstallScript(srcMirror),
-		"tengine-install-stable":        tengineInstallScript(branchStable),
-		"tengine-install-mainline":      tengineInstallScript(branchMainline),
-		"caddy-install":                 caddyInstallScript,
-		"apache-install":                apacheInstallScript,
+		"nginx-install-pin-official":    nginxInstallScript(srcOfficial, "1.30.9"),
+		"nginx-install-pin-mirror":      nginxInstallScript(srcMirror, "1.31.11"),
+		"nginx-install-latest-official": nginxInstallScript(srcOfficial, ""),
+		"nginx-install-latest-mirror":   nginxInstallScript(srcMirror, ""),
+		"openresty-install-official":    openRestyInstallScript(srcOfficial, ""),
+		"openresty-install-mirror-pin":  openRestyInstallScript(srcMirror, "1.31.9.1"),
+		"tengine-install-310":           tengineInstallScript("3.1.0"),
+		"tengine-install-321":           tengineInstallScript("3.2.1"),
+		"tengine-install-default":       tengineInstallScript(""),
+		"caddy-install":                 caddyInstallScript(""),
+		"caddy-install-pin":             caddyInstallScript("2.11.9"),
+		"apache-install":                apacheInstallScript(""),
+		"apache-install-pin":            apacheInstallScript("2.4.63"),
 		"nginx-uninstall":               nginxUninstallScript,
 		"openresty-uninst":              openRestyUninstallScript,
 		"tengine-uninst":                tengineUninstallScript,
 		"caddy-uninstall":               caddyUninstallScript,
 		"apache-uninstall":              apacheUninstallScript,
+		"nginx-versions-official":       mustVersionsScript(t, websrv.Nginx, srcOfficial),
+		"nginx-versions-mirror":         mustVersionsScript(t, websrv.Nginx, srcMirror),
+		"openresty-versions-mirror":     mustVersionsScript(t, websrv.OpenResty, srcMirror),
+		"caddy-versions":                mustVersionsScript(t, websrv.Caddy, srcOfficial),
+		"apache-versions":               mustVersionsScript(t, websrv.Apache, srcOfficial),
 	}
 	for name, script := range scripts {
 		cmd := exec.Command(bash, "-n")
@@ -42,28 +50,26 @@ func TestEngineShellScriptsParse(t *testing.T) {
 	}
 }
 
-// TestInstallBranchSourceOptions 版本分支 × 安装源：选项清单、枚举校验、
-// 按地域选源、脚本内容按分支/源分发。
-func TestInstallBranchSourceOptions(t *testing.T) {
-	if n := len(installBranchOptions(websrv.Nginx)); n != 2 {
-		t.Fatalf("nginx 应有 stable/mainline 两个分支选项，got %d", n)
+// mustVersionsScript 生成版本清单脚本（未知引擎直接失败）。
+func mustVersionsScript(t *testing.T, name, source string) string {
+	t.Helper()
+	s, ok := versionsScriptFor(name, source)
+	if !ok {
+		t.Fatalf("versionsScriptFor(%s) 应返回脚本", name)
 	}
-	if n := len(installBranchOptions(websrv.Tengine)); n != 2 {
-		t.Fatalf("tengine 应有 stable/mainline 两个分支选项，got %d", n)
+	return s
+}
+
+// TestInstallVersionSourceOptions 版本号钉装 × 安装源：版本白名单、按地域选源、
+// 脚本内容按版本/源分发、tengine 直链选择。
+func TestInstallVersionSourceOptions(t *testing.T) {
+	if !validInstallVersion("") || !validInstallVersion("1.30.9") || !validInstallVersion("3.2.1") {
+		t.Fatal("空与常规版本号应通过校验")
 	}
-	for _, name := range []string{websrv.OpenResty, websrv.Caddy, websrv.Apache} {
-		if n := len(installBranchOptions(name)); n != 1 {
-			t.Fatalf("%s 应只有最新版一个选项，got %d", name, n)
+	for _, bad := range []string{"1.30.9; rm -rf /", "latest", "1.x", ".9", "1.", "v1.2", "1 2"} {
+		if validInstallVersion(bad) {
+			t.Fatalf("非法版本号 %q 应被拒绝", bad)
 		}
-	}
-	if !validInstallBranch(websrv.Nginx, branchMainline) || !validInstallBranch(websrv.Nginx, branchStable) {
-		t.Fatal("nginx stable/mainline 应通过校验")
-	}
-	if validInstallBranch(websrv.Nginx, branchLatest) || validInstallBranch(websrv.Nginx, "1.29.0; rm -rf /") {
-		t.Fatal("nginx 传入 latest 或任意字符串应被拒绝")
-	}
-	if defaultInstallBranch(websrv.Nginx) != branchStable || defaultInstallBranch(websrv.Tengine) != branchStable || defaultInstallBranch(websrv.Caddy) != branchLatest {
-		t.Fatal("默认分支应为各引擎首选项（stable/latest）")
 	}
 
 	// 选源：有镜像的引擎国内走镜像、海外/未知走官方；手动指定优先；
@@ -87,47 +93,144 @@ func TestInstallBranchSourceOptions(t *testing.T) {
 		t.Fatalf("apache 用发行版镜像，指定镜像站应回落官方源，got %s", got)
 	}
 
-	// 脚本按分支/源分发：nginx 分支=URL 路径段，镜像=USTC 域名
-	off := nginxInstallScript(branchStable, srcOfficial)
-	if !strings.Contains(off, `deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $codename nginx`) {
-		t.Fatalf("nginx stable+official 仓库行不符:\n%s", off)
+	// nginx 双仓库：stable+mainline 仓库行都在（版本列表才能同时看到两条线），
+	// 镜像=USTC 域名
+	off := nginxInstallScript(srcOfficial, "1.30.9")
+	if !strings.Contains(off, `https://nginx.org/packages/$ID $codename nginx`) ||
+		!strings.Contains(off, `https://nginx.org/packages/mainline/$ID $codename nginx`) {
+		t.Fatalf("nginx official 脚本应同时写入 stable+mainline 仓库行:\n%s", off)
 	}
-	if strings.Contains(off, "/mainline") {
-		t.Fatal("nginx stable 脚本不应包含 /mainline 路径")
+	if !strings.Contains(off, `apt-get install -y "nginx=$DEBVER"`) || !strings.Contains(off, `UPVER="1.30.9"`) {
+		t.Fatalf("nginx 钉版安装应解析 madison 后 nginx=$DEBVER:\n%s", off)
 	}
-	mainMir := nginxInstallScript(branchMainline, srcMirror)
-	if !strings.Contains(mainMir, "https://mirrors.ustc.edu.cn/nginx/mainline/$ID $codename nginx") {
-		t.Fatalf("nginx mainline+mirror 仓库行不符:\n%s", mainMir)
+	mir := nginxInstallScript(srcMirror, "")
+	if !strings.Contains(mir, "https://mirrors.ustc.edu.cn/nginx/$ID $codename nginx") ||
+		!strings.Contains(mir, "https://mirrors.ustc.edu.cn/nginx/mainline/$ID $codename nginx") ||
+		!strings.Contains(mir, "https://mirrors.ustc.edu.cn/nginx/mainline/centos/$releasever/$basearch/") {
+		t.Fatalf("nginx mirror 脚本双仓库行不符:\n%s", mir)
 	}
-	if !strings.Contains(mainMir, "https://mirrors.ustc.edu.cn/nginx/mainline/centos/$releasever/$basearch/") {
-		t.Fatal("nginx mainline+mirror yum baseurl 不符")
+	if strings.Contains(mir, "https://nginx.org/packages/") {
+		t.Fatal("nginx mirror 脚本不应回退官方域名")
 	}
 
-	orm := openRestyInstallScript(srcMirror)
+	orm := openRestyInstallScript(srcMirror, "1.31.9.1")
 	if !strings.Contains(orm, "https://mirrors.ustc.edu.cn/openresty/$repo $codename $comp") ||
-		!strings.Contains(orm, "https://mirrors.ustc.edu.cn/openresty/pubkey.gpg") {
-		t.Fatalf("openresty mirror 脚本未指向 USTC:\n%s", orm)
-	}
-	oroff := openRestyInstallScript(srcOfficial)
-	if !strings.Contains(oroff, "https://openresty.org/package/$repo $codename $comp") {
-		t.Fatalf("openresty official 脚本仓库行不符:\n%s", oroff)
+		!strings.Contains(orm, "https://mirrors.ustc.edu.cn/openresty/pubkey.gpg") ||
+		!strings.Contains(orm, `UPVER="1.31.9.1"`) {
+		t.Fatalf("openresty mirror 钉版脚本不符:\n%s", orm)
 	}
 
-	ten := tengineInstallScript(branchStable)
-	if !strings.Contains(ten, "TE_VER=3.1.0") || !strings.Contains(ten, "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz") {
-		t.Fatal("tengine stable 应为 3.1.0 + taobao.org")
+	ten := tengineInstallScript("3.1.0")
+	if !strings.Contains(ten, `TE_VER="3.1.0"`) || !strings.Contains(ten, "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz") {
+		t.Fatal("tengine 3.1.0 应为 taobao.org 直链")
 	}
-	tenMain := tengineInstallScript(branchMainline)
-	if !strings.Contains(tenMain, "TE_VER=3.2.1") || !strings.Contains(tenMain, "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz") {
-		t.Fatal("tengine mainline 应为 3.2.1 + GitHub tag tarball")
+	tenMain := tengineInstallScript("3.2.1")
+	if !strings.Contains(tenMain, `TE_VER="3.2.1"`) ||
+		!strings.Contains(tenMain, "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz") ||
+		!strings.Contains(tenMain, "https://ghfast.top/https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz") ||
+		!strings.Contains(tenMain, "gzip -t /tmp/tengine.tar.gz") {
+		t.Fatal("tengine 3.2.1 应为 GitHub 直链 + CDN 回退链 + gzip 校验")
+	}
+	if !strings.Contains(tengineInstallScript(""), `TE_VER="3.1.0"`) {
+		t.Fatal("tengine 空版本应默认 3.1.0")
+	}
+	if got := tengineTarballURL("3.1.0"); got != "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz" {
+		t.Fatalf("tengineTarballURL(3.1.0) = %s", got)
+	}
+	if got := tengineTarballURL("3.2.1"); got != "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz" {
+		t.Fatalf("tengineTarballURL(3.2.1) = %s", got)
+	}
+	if tengineOnGitHub("3.1.0") || !tengineOnGitHub("3.2.0") || tengineOnGitHub("2.2.2") {
+		t.Fatal("tengineOnGitHub 版本线判定不符")
+	}
+
+	// apache 双包名钉版：deb apache2 / rpm httpd（+mod_ssl）
+	ap := apacheInstallScript("2.4.63")
+	if !strings.Contains(ap, `apt-get install -y "apache2=$DEBVER"`) ||
+		!strings.Contains(ap, `dnf install -y "$PKGVER" mod_ssl`) {
+		t.Fatalf("apache 钉版脚本应区分 apache2/httpd 包名:\n%s", ap)
 	}
 
 	// installScriptFor 分发：非法引擎报错；合法引擎脚本非空
-	if s, ok := installScriptFor(websrv.Nginx, branchStable, srcMirror); !ok || s == "" {
+	if s, ok := installScriptFor(websrv.Nginx, srcMirror, "1.30.9"); !ok || s == "" {
 		t.Fatal("installScriptFor(nginx) 应返回脚本")
 	}
-	if _, ok := installScriptFor("lighttpd", branchLatest, srcAuto); ok {
+	if _, ok := installScriptFor("lighttpd", srcAuto, ""); ok {
 		t.Fatal("未知引擎应返回 false")
+	}
+
+	// versionsScriptFor：nginx/openresty/caddy/apache 生成清单脚本
+	if _, ok := versionsScriptFor("lighttpd", srcAuto); ok {
+		t.Fatal("未知引擎的版本清单脚本应返回 false")
+	}
+	vs := mustVersionsScript(t, websrv.Nginx, srcMirror)
+	if !strings.Contains(vs, "apt-cache madison nginx") && !strings.Contains(vs, "dnf --showduplicates list nginx") {
+		t.Fatalf("nginx 版本清单应拉 madison/dnf:\n%s", vs)
+	}
+}
+
+// TestParseRepoVersions madison / dnf 清单解析：提上游版本、去后缀与 epoch、
+// 去重、降序。
+func TestParseRepoVersions(t *testing.T) {
+	madison := `nginx | 1.31.11-1~bookworm | https://nginx.org/packages/mainline/debian
+nginx | 1.30.9-1~bookworm | https://nginx.org/packages/debian
+nginx | 1.30.9-1~bullseye | https://nginx.org/packages/debian
+`
+	got := parseRepoVersions(madison)
+	want := []string{"1.31.11", "1.30.9"}
+	if len(got) != len(want) {
+		t.Fatalf("madison 解析去重失败: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("madison 解析 = %v, want %v", got, want)
+		}
+	}
+
+	dnf := `Last metadata expiration check: 0:01:01 ago.
+Available Packages
+nginx.x86_64                1.31.11-1.el9.ngx        clupanel-nginx-mainline
+nginx.x86_64                1.30.9-1.el9.ngx         clupanel-nginx-stable
+`
+	got = parseRepoVersions(dnf)
+	if len(got) != 2 || got[0] != "1.31.11" || got[1] != "1.30.9" {
+		t.Fatalf("dnf 清单解析 = %v", got)
+	}
+
+	epoch := `apache2 | 2:2.4.63-1ubuntu2 | http://archive.ubuntu.com/ubuntu
+`
+	got = parseRepoVersions(epoch)
+	if len(got) != 1 || got[0] != "2.4.63" {
+		t.Fatalf("epoch 前缀应被剥离: %v", got)
+	}
+
+	if got := parseRepoVersions("Available Packages\nnginx.x86_64 (none)"); len(got) != 0 {
+		t.Fatalf("非版本行应被跳过: %v", got)
+	}
+}
+
+// TestVersionLess 数字段逐段比较。
+func TestVersionLess(t *testing.T) {
+	if !versionLess("1.30.9", "1.31.11") || !versionLess("1.9", "1.10") || versionLess("2.0", "1.30") {
+		t.Fatal("versionLess 数字比较不符")
+	}
+	if !versionLess("1.2", "1.2.1") || versionLess("1.2.1", "1.2") {
+		t.Fatal("缺段应视为更小")
+	}
+}
+
+// TestValidInstallVersionNginxPin nginx 钉版脚本运行时解析段防注入：版本号白名单
+// 已在 Go 侧校验，这里确认脚本对正常版本号的 madison 匹配逻辑形态正确。
+func TestValidInstallVersionNginxPin(t *testing.T) {
+	s := nginxInstallScript(srcOfficial, "1.30.9")
+	for _, want := range []string{
+		`apt-cache madison nginx | awk -F'|' -v want="$UPVER"`,
+		`if ($2==want || $2 ~ "^"want"[-~+]")`,
+		`仓库中不存在版本 $UPVER`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("nginx 钉版解析段缺 %q", want)
+		}
 	}
 }
 

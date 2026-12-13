@@ -435,55 +435,50 @@ func TestResolveNativeURL(t *testing.T) {
 	p := map[string]string{}
 	const myAccel = "https://my-gh-accel.example"
 
-	// auto + GitHub → 内置加速前缀（未配置自定义加速）
-	u, note, err := resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, "")
-	if err != nil || !strings.HasPrefix(u, "https://ghfast.top/https://github.com/") || note == "" {
-		t.Errorf("auto github: u=%q note=%q err=%v", u, note, err)
-	}
-	// auto + GitHub + 自定义加速 → 自定义前缀优先
-	u, note, err = resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, myAccel)
-	if err != nil || !strings.HasPrefix(u, "https://my-gh-accel.example/https://github.com/") || note != "自动 → GitHub 加速（自定义）" {
-		t.Errorf("auto 自定义加速优先: u=%q note=%q err=%v", u, note, err)
+	// auto + GitHub → 返回原始官方直链（下载时自动检测 CDN 加速）
+	u, note, raw, err := resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, "")
+	if err != nil || u != urls["amd64"] || raw != urls["amd64"] || note == "" {
+		t.Errorf("auto github: u=%q raw=%q note=%q err=%v", u, raw, note, err)
 	}
 	// official
-	u, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "official", p, "")
+	u, _, raw, err = resolveNativeURL(urls, mirrorPaths, "amd64", "official", p, "")
 	if err != nil || !strings.HasPrefix(u, "https://github.com/") {
 		t.Errorf("official: u=%q err=%v", u, err)
 	}
-	// github 自定义指定：已配置 / 未配置
-	u, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "github", p, myAccel)
-	if err != nil || !strings.HasPrefix(u, "https://my-gh-accel.example/https://github.com/") {
-		t.Errorf("github 自定义: u=%q err=%v", u, err)
+	// github 自定义指定：已配置（自定义直链首选）/ 未配置（报错）
+	u, _, raw, err = resolveNativeURL(urls, mirrorPaths, "amd64", "github", p, myAccel)
+	if err != nil || !strings.HasPrefix(u, "https://my-gh-accel.example/https://github.com/") || raw != urls["amd64"] {
+		t.Errorf("github 自定义: u=%q raw=%q err=%v", u, raw, err)
 	}
-	if _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "github", p, ""); err == nil {
+	if _, _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "github", p, ""); err == nil {
 		t.Errorf("未配置自定义加速选 github 应报错")
 	}
-	// ghfast 指定
-	u, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "ghfast", p, "")
-	if err != nil || !strings.HasPrefix(u, "https://ghfast.top/") {
-		t.Errorf("ghfast: u=%q err=%v", u, err)
+	// ghfast 指定：直链首选 + 原始链回退
+	u, _, raw, err = resolveNativeURL(urls, mirrorPaths, "amd64", "ghfast", p, "")
+	if err != nil || !strings.HasPrefix(u, "https://ghfast.top/") || raw != urls["amd64"] {
+		t.Errorf("ghfast: u=%q raw=%q err=%v", u, raw, err)
 	}
 	// 镜像站命中（注意 node 的 x64 命名由 MirrorPaths 值本身承载）
 	nodeURLs := map[string]string{"amd64": "https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-x64.tar.gz"}
-	u, note, err = resolveNativeURL(nodeURLs, mirrorPaths, "amd64", "aliyun", p, "")
+	u, note, _, err = resolveNativeURL(nodeURLs, mirrorPaths, "amd64", "aliyun", p, "")
 	if err != nil || u != "https://mirrors.aliyun.com/nodejs-release/v20.18.1/node-v20.18.1-linux-x64.tar.gz" {
 		t.Errorf("aliyun: u=%q err=%v", u, err)
 	}
 	_ = note
 	// 未收录镜像站
-	if _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "tuna", p, ""); err == nil {
+	if _, _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "tuna", p, ""); err == nil {
 		t.Errorf("tuna 未收录应报错")
 	}
 	// 镜像站无该架构
-	if _, _, err = resolveNativeURL(nodeURLs, map[string]map[string]string{"aliyun": {"arm64": "x"}}, "amd64", "aliyun", p, ""); err == nil {
+	if _, _, _, err = resolveNativeURL(nodeURLs, map[string]map[string]string{"aliyun": {"arm64": "x"}}, "amd64", "aliyun", p, ""); err == nil {
 		t.Errorf("无架构应报错")
 	}
 	// 非 GitHub 应用选 GitHub 加速 → 报错
-	if _, _, err = resolveNativeURL(map[string]string{"amd64": "https://dl.min.io/a"}, nil, "amd64", "ghfast", p, ""); err == nil {
+	if _, _, _, err = resolveNativeURL(map[string]string{"amd64": "https://dl.min.io/a"}, nil, "amd64", "ghfast", p, ""); err == nil {
 		t.Errorf("非 GitHub 选加速应报错")
 	}
 	// 非 GitHub 原生应用可通过专用镜像站解析指定版本路径。
-	u, note, err = resolveNativeURL(
+	u, note, _, err = resolveNativeURL(
 		map[string]string{"amd64": "https://dl.min.io/server/minio/release/linux-amd64/archive/minio.RELEASE.2025-01-01T00-00-00Z"},
 		map[string]map[string]string{"minio-cn": {"amd64": "server/minio/release/linux-amd64/archive/minio.{{ver}}"}},
 		"amd64", "minio-cn", map[string]string{"ver": "RELEASE.2025-01-01T00-00-00Z"}, "",
@@ -492,7 +487,7 @@ func TestResolveNativeURL(t *testing.T) {
 		t.Errorf("MinIO 镜像版本路径: u=%q note=%q err=%v", u, note, err)
 	}
 	// 参数替换
-	if u, _, _ = resolveNativeURL(map[string]string{"amd64": "https://mirrors.aliyun.com/golang/go{{ver}}.tar.gz"},
+	if u, _, _, _ = resolveNativeURL(map[string]string{"amd64": "https://mirrors.aliyun.com/golang/go{{ver}}.tar.gz"},
 		map[string]map[string]string{"aliyun": {"amd64": "golang/go{{ver}}.tar.gz"}}, "amd64", "aliyun", map[string]string{"ver": "1.23.4"}, ""); u != "https://mirrors.aliyun.com/golang/go1.23.4.tar.gz" {
 		t.Errorf("参数替换失败: %q", u)
 	}

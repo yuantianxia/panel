@@ -710,25 +710,18 @@ func (m *Module) ensureApacheAssets(e websrv.Engine) error {
 
 // ---- 安装 ----
 
-// nginxInstallScript 从 nginx.org 仓库安装 nginx（branch: stable 稳定分支 /
-// mainline 主线分支；source: official 官方源 / mirror 中科大 USTC 镜像）。
-// 分支与镜像都以仓库 URL 路径区分：官方 https://nginx.org/packages[/mainline]/<distro>，
+// nginxRepoSetupShell 配置 nginx.org 仓库（stable+mainline 双仓库都接入，供
+// 版本列表与安装共用）：官方 https://nginx.org/packages[/mainline]/<distro>，
 // 镜像 https://mirrors.ustc.edu.cn/nginx[/mainline]/<distro>。nginx.org 包与
-// 发行版包同名同路径（/etc/nginx、conf.d、nginx.service），站点目录语义不变；
-// 版本号高于发行版包，apt/dnf 自然选中。branch/source 是枚举校验后的常量，直接拼接无注入面。
-func nginxInstallScript(branch, source string) string {
+// 发行版包同名同路径（/etc/nginx、conf.d、nginx.service），站点目录语义不变。
+func nginxRepoSetupShell(source string) string {
 	base := "https://nginx.org/packages"
 	key := base + "/keys/nginx_signing.key"
 	if source == srcMirror {
 		base = "https://mirrors.ustc.edu.cn/nginx"
 		key = base + "/keys/nginx_signing.key"
 	}
-	if branch == branchMainline {
-		base += "/mainline"
-	}
-	return `set -e
-if command -v nginx >/dev/null 2>&1; then echo "nginx 已安装"; exit 0; fi
-if command -v apt-get >/dev/null 2>&1; then
+	return `if command -v apt-get >/dev/null 2>&1; then
   . /etc/os-release
   case "${ID:-}" in ubuntu|debian) ;; *) echo "nginx.org 仓库仅支持 ubuntu/debian（当前: ${ID:-unknown}）"; exit 1 ;; esac
   codename="${VERSION_CODENAME:-$(lsb_release -sc 2>/dev/null)}"
@@ -737,30 +730,57 @@ if command -v apt-get >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y curl gnupg2 ca-certificates
   install -d /usr/share/keyrings
   curl -fsSL ` + key + ` | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
-  echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] ` + base + `/$ID $codename nginx" > /etc/apt/sources.list.d/nginx.list
+  printf "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] ` + base + `/$ID $codename nginx\ndeb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] ` + base + `/mainline/$ID $codename nginx\n" > /etc/apt/sources.list.d/nginx.list
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   rpm --import ` + key + `
-  printf '[clupanel-nginx]\nname=CluPanel nginx repo\nbaseurl=` + base + `/centos/$releasever/$basearch/\ngpgcheck=1\nenabled=1\nmodule_hotfixes=true\n' > /etc/yum.repos.d/clupanel-nginx.repo
-  if command -v dnf >/dev/null 2>&1; then dnf install -y nginx; else yum install -y nginx; fi
+  printf '[clupanel-nginx-stable]\nname=CluPanel nginx stable\nbaseurl=` + base + `/centos/$releasever/$basearch/\ngpgcheck=1\nenabled=1\nmodule_hotfixes=true\n\n[clupanel-nginx-mainline]\nname=CluPanel nginx mainline\nbaseurl=` + base + `/mainline/centos/$releasever/$basearch/\ngpgcheck=1\nenabled=1\nmodule_hotfixes=true\n' > /etc/yum.repos.d/clupanel-nginx.repo
 else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
 }
 
-// openRestyInstallScript 安装 OpenResty（source: official openresty.org /
-// mirror 中科大 USTC 镜像；官方不区分主线/稳定分支，只发最新版）。
-func openRestyInstallScript(source string) string {
+// pkgInstallSh 按上游版本号钉版安装的运行时解析段：deb 用 apt-cache madison
+// 把上游版本解析成仓库全版本（want 精确命中或后缀 -~+），rpm 用 dnf/yum
+// --showduplicates 解析成 NVR；找不到时报错。UPVER 为空则装最新版。
+// UPVER 已过 ^[0-9][0-9.]*$ 校验，进入 awk -v 与 shell 拼接无注入面。
+func pkgInstallSh(debPkg, rpmPkg, extraRPM string) string {
+	return `if [ -n "$UPVER" ]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBVER=$(apt-cache madison ` + debPkg + ` | awk -F'|' -v want="$UPVER" '{gsub(/ /,"",$2); gsub(/^[0-9]+:/,"",$2); if ($2==want || $2 ~ "^"want"[-~+]") {print $2; exit}}')
+    [ -n "$DEBVER" ] || { echo "仓库中不存在版本 $UPVER（可安装版本见版本下拉列表）"; exit 1; }
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "` + debPkg + `=$DEBVER"
+  else
+    PKGVER=$( (dnf --showduplicates list ` + rpmPkg + ` 2>/dev/null || yum list --showduplicates ` + rpmPkg + ` 2>/dev/null) | awk -v want="$UPVER" '$1 ~ /^` + rpmPkg + `\./ && $2 ~ "^"want"-" {n=$1; sub(/\.[^.]*$/, "", n); print n"-"$2; exit}')
+    [ -n "$PKGVER" ] || { echo "仓库中不存在版本 $UPVER（可安装版本见版本下拉列表）"; exit 1; }
+    if command -v dnf >/dev/null 2>&1; then dnf install -y "$PKGVER"` + extraRPM + ` 2>/dev/null || dnf downgrade -y "$PKGVER"; else yum install -y "$PKGVER"` + extraRPM + ` 2>/dev/null || yum downgrade -y "$PKGVER"; fi
+  fi
+else
+  if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y ` + debPkg + `
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y ` + rpmPkg + extraRPM + `
+  else yum install -y ` + rpmPkg + extraRPM + `; fi
+fi`
+}
+
+// nginxInstallScript 安装 nginx（source 选源；version 指定上游版本号，空 = 最新版）。
+func nginxInstallScript(source, version string) string {
+	return `set -e
+UPVER="` + version + `"
+if [ -z "$UPVER" ] && command -v nginx >/dev/null 2>&1; then echo "nginx 已安装"; exit 0; fi
+` + nginxRepoSetupShell(source) + `
+` + pkgInstallSh("nginx", "nginx", "")
+}
+
+// openRestyRepoSetupShell 配置 OpenResty 仓库（official openresty.org /
+// mirror 中科大 USTC 镜像），供版本列表与安装共用。
+func openRestyRepoSetupShell(source string) string {
 	base := "https://openresty.org/package"
 	key := base + "/pubkey.gpg"
 	if source == srcMirror {
 		base = "https://mirrors.ustc.edu.cn/openresty"
 		key = base + "/pubkey.gpg"
 	}
-	return `set -e
-if command -v openresty >/dev/null 2>&1; then echo "OpenResty 已安装"; exit 0; fi
-if command -v apt-get >/dev/null 2>&1; then
+	return `if command -v apt-get >/dev/null 2>&1; then
   . /etc/os-release
   # openresty.org 2026-12 重构 debian 仓库：组件名 main→openresty（ubuntu 未变），取错组件 apt 装不到包
   case "${ID:-}" in
@@ -775,60 +795,110 @@ if command -v apt-get >/dev/null 2>&1; then
   gpg --dearmor --yes -o /usr/share/keyrings/openresty.gpg /tmp/openresty.pubkey
   echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] ` + base + `/$repo $codename $comp" > /etc/apt/sources.list.d/openresty.list
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y openresty
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   elver=$(rpm -E '%{rhel}' 2>/dev/null)
   case "$elver" in 7|8|9) ;; *) echo "不支持的 EL 版本: $elver，请手动安装 OpenResty"; exit 1 ;; esac
   printf '[openresty]\nname=OpenResty Repository\nbaseurl=` + base + `/centos/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=` + key + `\n' "$elver" > /etc/yum.repos.d/openresty.repo
-  if command -v dnf >/dev/null 2>&1; then dnf install -y openresty; else yum install -y openresty; fi
 else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
 }
 
-const caddyInstallScript = `set -e
-if command -v apt-get >/dev/null 2>&1; then
+// openRestyInstallScript 安装 OpenResty（source 选源；version 指定上游版本号，空 = 最新版）。
+func openRestyInstallScript(source, version string) string {
+	return `set -e
+UPVER="` + version + `"
+if [ -z "$UPVER" ] && command -v openresty >/dev/null 2>&1; then echo "OpenResty 已安装"; exit 0; fi
+` + openRestyRepoSetupShell(source) + `
+` + pkgInstallSh("openresty", "openresty", "")
+}
+
+// caddyRepoSetupShell 配置 Caddy 官方 Cloudsmith 仓库，供版本列表与安装共用。
+func caddyRepoSetupShell() string {
+	return `if command -v apt-get >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   printf '[caddy-stable]\nname=Caddy Stable Repository\nbaseurl=https://dl.cloudsmith.io/public/caddy/stable/rpm/redhat/$releasever/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=https://dl.cloudsmith.io/public/caddy/stable/gpg.key\n' > /etc/yum.repos.d/caddy.repo
-  if command -v dnf >/dev/null 2>&1; then dnf install -y caddy; else yum install -y caddy; fi
-else
-  echo "未找到 apt-get/dnf/yum"; exit 1
-fi
-install -d -m 0755 /var/log/caddy; chown caddy:caddy /var/log/caddy 2>/dev/null || true`
-
-const apacheInstallScript = `set -e
-if command -v apt-get >/dev/null 2>&1; then
-  apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y apache2
-  a2enmod -q ssl proxy proxy_http proxy_fcgi rewrite headers remoteip
-elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y httpd mod_ssl
-elif command -v yum >/dev/null 2>&1; then
-  yum install -y httpd mod_ssl
 else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
+}
 
-// tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。branch: stable=
-// 长期维护版 3.1.0（官方 tengine.taobao.org，国内直连快）；mainline=主线版
-// 3.2.x（官方只发 GitHub tarball，国内网络可能较慢，无镜像可用）。固定前缀
+// caddyInstallScript 安装 Caddy（version 指定上游版本号，空 = 最新版）。
+func caddyInstallScript(version string) string {
+	return `set -e
+UPVER="` + version + `"
+if [ -z "$UPVER" ] && command -v caddy >/dev/null 2>&1; then echo "Caddy 已安装"; exit 0; fi
+` + caddyRepoSetupShell() + `
+` + pkgInstallSh("caddy", "caddy", "") + `
+install -d -m 0755 /var/log/caddy; chown caddy:caddy /var/log/caddy 2>/dev/null || true`
+}
+
+// apacheInstallScript 安装 Apache（version 指定上游版本号，空 = 最新版；
+// deb 包名 apache2 / rpm 包名 httpd，rpm 侧补装 mod_ssl）。
+func apacheInstallScript(version string) string {
+	return `set -e
+UPVER="` + version + `"
+if [ -z "$UPVER" ] && command -v apache2 >/dev/null 2>&1; then echo "Apache 已安装"; exit 0; fi
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update
+elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+  :
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+` + pkgInstallSh("apache2", "httpd", " mod_ssl") + `
+if command -v apt-get >/dev/null 2>&1; then
+  a2enmod -q ssl proxy proxy_http proxy_fcgi rewrite headers remoteip
+fi`
+}
+
+// tengineTarballURL 返回指定版本的源码包直链：3.2 起官方只发 GitHub
+// （archive tag tarball），更早版本挂 tengine.taobao.org（国内直连快）。
+func tengineTarballURL(ver string) string {
+	if tengineOnGitHub(ver) {
+		return "https://github.com/alibaba/tengine/archive/refs/tags/" + ver + ".tar.gz"
+	}
+	return "https://tengine.taobao.org/download/tengine-" + ver + ".tar.gz"
+}
+
+// tengineOnGitHub 判断该版本是否只有 GitHub tarball（3.2 及以上主线线）。
+func tengineOnGitHub(ver string) bool {
+	parts := strings.SplitN(ver, ".", 3)
+	if len(parts) < 2 || parts[0] != "3" {
+		return false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	return err == nil && minor >= 2
+}
+
+// tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。version 指定版本
+// 号（空 = 3.1.0 长期维护版）；3.2+ 走 GitHub 直链并内置「官方直链 → CDN 加速
+// 直链」自动检测（ghfast/gh-proxy），gzip 完整性校验通过才算成功。固定前缀
 // /usr/local/tengine、站点 conf.d 与日志目录由面板接管；装完不启动（安装≠启动），
 // systemd unit 由脚本生成。
-func tengineInstallScript(branch string) string {
-	ver := "3.1.0"
-	url := "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz"
-	if branch == branchMainline {
-		ver = "3.2.1"
-		url = "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz"
+func tengineInstallScript(version string) string {
+	if version == "" {
+		version = "3.1.0"
+	}
+	url := tengineTarballURL(version)
+	candidates := []string{url}
+	if tengineOnGitHub(version) {
+		candidates = append(candidates, "https://ghfast.top/"+url, "https://gh-proxy.com/"+url)
+	}
+	dlList := ""
+	for i, u := range candidates {
+		if i > 0 {
+			dlList += " "
+		}
+		dlList += `"` + u + `"`
 	}
 	return `set -e
+TE_VER="` + version + `"
 if [ -x /usr/local/tengine/sbin/nginx ]; then echo "Tengine 已安装"; exit 0; fi
-TE_VER=` + ver + `
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y gcc make libpcre2-dev zlib1g-dev libssl-dev curl ca-certificates
@@ -841,7 +911,16 @@ else
 fi
 mkdir -p /usr/local/src && cd /usr/local/src
 rm -rf "tengine-$TE_VER"
-curl -fsSL -o /tmp/tengine.tar.gz "` + url + `"
+dl_ok=""
+for u in ` + dlList + `; do
+  rm -f /tmp/tengine.tar.gz
+  curl -fSL --retry 2 --connect-timeout 15 --max-time 600 -o /tmp/tengine.tar.gz "$u" 2>/dev/null || continue
+  [ "$(stat -c%s /tmp/tengine.tar.gz 2>/dev/null || echo 0)" -gt 100000 ] || continue
+  gzip -t /tmp/tengine.tar.gz 2>/dev/null || continue
+  dl_ok="$u"; break
+done
+[ -n "$dl_ok" ] || { echo "所有下载直链均失败（官方直链与 CDN 加速已自动检测）"; exit 1; }
+echo "使用直链: $dl_ok"
 tar xzf /tmp/tengine.tar.gz -C /usr/local/src && rm -f /tmp/tengine.tar.gz
 cd "/usr/local/src/tengine-$TE_VER"
 ./configure --prefix=/usr/local/tengine \
@@ -876,47 +955,13 @@ systemctl daemon-reload
 echo "Tengine 安装完成"`
 }
 
-// ---- 安装选项：版本分支 × 安装源 ----
+// ---- 安装源与版本 ----
 
 const (
-	branchStable   = "stable"
-	branchMainline = "mainline"
-	branchLatest   = "latest"
-	srcAuto        = "auto"
-	srcOfficial    = "official"
-	srcMirror      = "mirror"
+	srcAuto     = "auto"
+	srcOfficial = "official"
+	srcMirror   = "mirror"
 )
-
-// engineInstallOption 安装选项：版本分支（branch 严格枚举，杜绝脚本注入）。
-type engineInstallOption struct {
-	Branch string `json:"branch"`
-	Label  string `json:"label"`
-	Desc   string `json:"desc"`
-}
-
-// installBranchOptions 每引擎可选版本分支。nginx 官方分 stable/mainline 两分支；
-// tengine 按发布线分长期维护版/主线版；openresty/caddy/apache 只发最新版。
-func installBranchOptions(name string) []engineInstallOption {
-	switch name {
-	case websrv.Nginx:
-		return []engineInstallOption{
-			{Branch: branchStable, Label: "稳定版", Desc: "nginx.org 稳定分支，长期维护，生产推荐"},
-			{Branch: branchMainline, Label: "主线版", Desc: "nginx.org 主线分支，新功能先上"},
-		}
-	case websrv.Tengine:
-		return []engineInstallOption{
-			{Branch: branchStable, Label: "长期维护版", Desc: "Tengine 3.1.0，官方源 tengine.taobao.org 直连快"},
-			{Branch: branchMainline, Label: "主线版", Desc: "Tengine 3.2.x，官方只发 GitHub，国内网络可能较慢"},
-		}
-	case websrv.OpenResty:
-		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "官方仓库当前版本，不区分主线/稳定"}}
-	case websrv.Caddy:
-		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "官方 Cloudsmith 仓库当前版本"}}
-	case websrv.Apache:
-		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "发行版仓库当前版本"}}
-	}
-	return nil
-}
 
 // engineMirrorSite 有国内镜像站（中科大 USTC）的引擎。tengine 官方源本身在国内、
 // caddy 无成熟镜像、apache 用发行版自带镜像，均不参与镜像切换。
@@ -947,38 +992,61 @@ func resolveInstallSource(name, source, region string) string {
 	}
 }
 
-// defaultInstallBranch 默认分支 = 该引擎的首个选项（nginx/tengine 为 stable）。
-func defaultInstallBranch(name string) string {
-	if opts := installBranchOptions(name); len(opts) > 0 {
-		return opts[0].Branch
-	}
-	return branchLatest
-}
-
-// validInstallBranch 用户传入分支必须在选项列表内（严格枚举）。
-func validInstallBranch(name, branch string) bool {
-	for _, o := range installBranchOptions(name) {
-		if o.Branch == branch {
-			return true
-		}
-	}
-	return false
-}
-
-func installScriptFor(name, branch, source string) (string, bool) {
+func installScriptFor(name, source, version string) (string, bool) {
 	switch name {
 	case websrv.Nginx:
-		return nginxInstallScript(branch, source), true
+		return nginxInstallScript(source, version), true
 	case websrv.OpenResty:
-		return openRestyInstallScript(source), true
+		return openRestyInstallScript(source, version), true
 	case websrv.Caddy:
-		return caddyInstallScript, true
+		return caddyInstallScript(version), true
 	case websrv.Apache:
-		return apacheInstallScript, true
+		return apacheInstallScript(version), true
 	case websrv.Tengine:
-		return tengineInstallScript(branch), true
+		return tengineInstallScript(version), true
 	}
 	return "", false
+}
+
+// versionsScriptFor 输出「仓库实际可安装版本」的原始清单脚本（madison /
+// dnf --showduplicates），由 parseRepoVersions 解析。仓库配置与安装脚本共用。
+func versionsScriptFor(name, source string) (string, bool) {
+	var setup string
+	switch name {
+	case websrv.Nginx:
+		setup = nginxRepoSetupShell(source)
+	case websrv.OpenResty:
+		setup = openRestyRepoSetupShell(source)
+	case websrv.Caddy:
+		setup = caddyRepoSetupShell()
+	case websrv.Apache:
+		setup = ""
+	default:
+		return "", false
+	}
+	pkg := "nginx"
+	if name == websrv.OpenResty {
+		pkg = "openresty"
+	} else if name == websrv.Caddy {
+		pkg = "caddy"
+	} else if name == websrv.Apache {
+		pkg = "apache2"
+	}
+	rpmPkg := pkg
+	if name == websrv.Apache {
+		rpmPkg = "httpd"
+	}
+	return `set -e
+` + setup + `
+if command -v apt-get >/dev/null 2>&1; then
+  apt-cache madison ` + pkg + `
+elif command -v dnf >/dev/null 2>&1; then
+  dnf --showduplicates list ` + rpmPkg + ` 2>/dev/null || true
+elif command -v yum >/dev/null 2>&1; then
+  yum list --showduplicates ` + rpmPkg + ` 2>/dev/null || true
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi`, true
 }
 
 // ---- 卸载 ----

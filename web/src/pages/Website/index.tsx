@@ -4,7 +4,7 @@ import { Switch } from '@heroui/react/switch'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
 import { chartPalette, fmtBytes } from '../../utils'
-import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, installRegionText, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
+import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, installRegionText, versionNote, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
 
 const AUTO_CERT = '__auto__'
 const backendTypes = [{ id: 'java', name: 'Java' }, { id: 'node', name: 'Node' }, { id: 'go', name: 'Go' }, { id: 'python', name: 'Python' }, { id: 'dotnet', name: '.Net' }, { id: 'other', name: '其他' }]
@@ -209,20 +209,24 @@ export default function WebsitePage() {
       </Dialog>
 
       <Dialog open={model.instDlg} title={`安装 ${engineLabelOf(model.instEngine)}`} width={560} okText={model.instOpts ? '开始安装' : '加载中…'} confirmLoading={model.instBusy} onOpenChange={model.setInstDlg} onOk={() => void model.confirmInstall()}>
-        <Alert tone="info" title="安装源按服务器位置自动选择">检测到国内出口 IP 时使用镜像站（中科大 USTC），海外使用官方源；也可手动指定。安装完成不会自动切换当前运行中的引擎。</Alert>
+        <Alert tone="info" title="版本号任选，安装源按服务器位置自动选择">版本下拉列出仓库/官方页中实际可安装的版本，可精确安装到指定版本号；检测到国内出口 IP 时使用镜像站（中科大 USTC），海外使用官方源，也可手动指定。安装完成不会自动切换当前运行中的引擎。</Alert>
         {model.instEngineMeta && !model.instEngineMeta.mirror ? (
           <p className="mt-3 text-xs text-muted">该引擎不区分镜像站与官方源，安装时直接使用官方源。</p>
         ) : null}
-        {model.instEngineMeta && model.instEngineMeta.options.length > 1 ? (
-          <div className="mt-3">
-            <p className="mb-2 text-sm font-medium">版本</p>
-            <RadioGroup label="版本" options={model.instEngineMeta.options.map((option) => ({ value: option.branch, label: option.label }))} value={model.instBranch} onChange={model.setInstBranch} />
-            <p className="mt-1.5 text-xs text-muted">{model.instEngineMeta.options.find((option) => option.branch === model.instBranch)?.desc}</p>
-          </div>
-        ) : model.instEngineMeta ? (
-          <p className="mt-3 text-xs text-muted">版本：{model.instEngineMeta.options[0]?.label}（{model.instEngineMeta.options[0]?.desc}）</p>
-        ) : null}
-        {model.instEngineMeta && model.instEngineMeta.mirror && model.instEngineMeta.options.length > 0 ? (
+        <div className="mt-3">
+          <p className="mb-2 text-sm font-medium">版本</p>
+          {model.instVersions ? (
+            <SelectField
+              className="w-full"
+              value={model.instVersion}
+              onChange={(value) => model.setInstVersion(String(value))}
+              options={[{ value: '', label: model.instEngine === 'tengine' ? '最新版（默认长期维护线）' : '最新版（默认推荐）' }, ...model.instVersions.versions.map((v) => ({ value: v, label: versionNote(model.instEngine, v) ? `${v}（${versionNote(model.instEngine, v)}）` : v }))]}
+            />
+          ) : (
+            <p className="text-xs text-muted">正在获取可安装版本列表…（获取失败时仍可安装最新版）</p>
+          )}
+        </div>
+        {model.instEngineMeta && model.instEngineMeta.mirror ? (
           <div className="mt-4">
             <p className="mb-2 text-sm font-medium">安装源</p>
             <RadioGroup label="安装源" options={[{ value: 'auto', label: '自动（推荐）' }, { value: 'official', label: '官方源' }, { value: 'mirror', label: '镜像站' }]} value={model.instSource} onChange={model.setInstSource} />

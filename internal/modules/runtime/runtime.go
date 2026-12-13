@@ -25,6 +25,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/dl"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
 
@@ -143,9 +144,7 @@ var goSources = []sourceDef{
 
 var pythonSources = []sourceDef{
 	{ID: "npmmirror", Name: "npmmirror 镜像（推荐）", Base: "https://registry.npmmirror.com/-/binary/python-build-standalone"},
-	{ID: "official", Name: "官方 GitHub Releases"},
-	{ID: "ghfast", Name: "GitHub 加速 ghfast"},
-	{ID: "ghproxy", Name: "GitHub 加速 gh-proxy"},
+	{ID: "official", Name: "官方 GitHub（自动检测 CDN 加速）", Base: "https://github.com/astral-sh/python-build-standalone"},
 }
 
 type jdkSourceDef struct {
@@ -323,14 +322,15 @@ func resolveGo(version, source, goarch, vendor string) (string, error) {
 	}
 }
 
-// listPython 走 python-build-standalone GitHub Releases（清单固定官方 API，下载可加速）。
+// listPython 走 python-build-standalone GitHub Releases：官方 API 优先，
+// 国内不可达时自动回退 npmmirror 镜像清单（下载同样自动检测加速）。
 func listPython(source, goarch, vendor string) ([]runtimeVersion, error) {
 	if source == "npmmirror" {
 		return listPythonNpmmirror(vendor)
 	}
 	data, err := httpGet("https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=50", 30*time.Second, httpLimit)
 	if err != nil {
-		return nil, err
+		return listPythonNpmmirror(vendor)
 	}
 	var arr []struct {
 		TagName   string `json:"tag_name"`
@@ -366,15 +366,6 @@ func listPython(source, goarch, vendor string) ([]runtimeVersion, error) {
 			break
 		}
 	}
-	if source == "ghfast" || source == "ghproxy" {
-		for i := range out {
-			for _, s := range []struct{ ID, Prefix string }{{"ghfast", "https://ghfast.top/"}, {"ghproxy", "https://gh-proxy.com/"}} {
-				if s.ID == source && strings.Contains(out[i].URL, "github.com/") {
-					out[i].URL = s.Prefix + out[i].URL
-				}
-			}
-		}
-	}
 	return out, nil
 }
 
@@ -387,17 +378,11 @@ func resolvePython(version, source, goarch, vendor string) (string, error) {
 	if source == "npmmirror" {
 		return "https://registry.npmmirror.com/-/binary/python-build-standalone/" + tag + "/" + file, nil
 	}
-	u := "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/" + file
-	if source == "ghfast" || source == "ghproxy" {
-		prefix := "https://ghfast.top/"
-		if source == "ghproxy" {
-			prefix = "https://gh-proxy.com/"
-		}
-		u = prefix + u
-	} else if source != "official" && source != "" {
+	// official（及兼容旧源 ID ghfast/ghproxy）→ 官方直链，下载时自动检测 CDN 加速
+	if source != "official" && source != "" && source != "ghfast" && source != "ghproxy" {
 		return "", fmt.Errorf("未知 Python 下载源: %s", source)
 	}
-	return u, nil
+	return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/" + file, nil
 }
 
 // listOpenJDK 从清华/中科大 Adoptium 目录解析：先列主版本，再列各主版本文件。
@@ -777,8 +762,17 @@ func (m *Module) installed(c *gin.Context) {
 	core.OK(c, items)
 }
 
-// execDownload 通过 curl 下载文件（统一走执行层，超时 15 分钟）。
-func execDownload(local, url string) (string, int, error) {
+// execDownload 下载文件到 local（统一走执行层，超时 15 分钟）：GitHub 直链
+// 自动检测——官方直链优先，失败依次切自定义加速前缀与内置 CDN 加速直链。
+func execDownload(m *Module, local, url string) (string, int, error) {
+	if dl.IsGitHubURL(url) {
+		used, err := dl.CurlFallback("runtime", local, url, url, core.GetSetting(m.db, core.KGithubAccel), 15*time.Minute)
+		if err != nil {
+			return "", 1, err
+		}
+		slog.Info("运行时制品下载完成", "url", used)
+		return "", 0, nil
+	}
 	return execx.Run("runtime", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", local, url)
 }
 
@@ -850,7 +844,7 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 		return err
 	}
 	local := filepath.Join(dir, "download.tmp")
-	if _, code, derr := execDownload(local, url); derr != nil {
+	if _, code, derr := execDownload(m, local, url); derr != nil {
 		return nil, fail(fmt.Errorf("下载失败(exit %d): %s", code, url))
 	}
 	defer os.Remove(local)

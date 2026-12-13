@@ -113,6 +113,7 @@ func (m *Module) Register(api gin.IRouter) {
 	//（静态段 webservers 优先于 :id 参数段，与 /panel-proxy 同段共存先例一致）
 	g.GET("/webservers", webserversStatus)
 	g.GET("/webservers/install-options", m.engineInstallOptions)
+	g.GET("/webservers/:name/versions", m.engineVersions)
 	g.POST("/webservers/:name/action", engineAction)
 	g.POST("/webservers/:name/install", m.engineInstall)
 	g.POST("/webservers/:name/uninstall", m.engineUninstall)
@@ -335,10 +336,9 @@ func engineAction(c *gin.Context) {
 }
 
 func (m *Module) nginxInstall(c *gin.Context) {
-	// legacy /sites/nginx/install：与多引擎安装同语义（默认稳定分支 + 按地域选源）
-	branch := defaultInstallBranch(websrv.Nginx)
+	// legacy /sites/nginx/install：与多引擎安装同语义（最新版 + 按地域选源）
 	source := resolveInstallSource(websrv.Nginx, srcAuto, detectRegion().Code)
-	out, code, err := execx.RunShell("website:install", 10*time.Minute, nginxInstallScript(branch, source))
+	out, code, err := execx.RunShell("website:install", 10*time.Minute, nginxInstallScript(source, ""))
 	if err != nil {
 		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
 		return
@@ -351,23 +351,42 @@ func (m *Module) nginxInstall(c *gin.Context) {
 	}
 }
 
-// engineInstallOptions 各引擎可选版本分支、是否支持镜像站，以及按当前服务器
-// 出口地域解析出的实际安装源（GET /sites/webservers/install-options）。
+// engineInstallOptions 各引擎是否支持镜像站，以及按当前服务器出口地域解析出的
+// 实际安装源（GET /sites/webservers/install-options）。可选版本号列表由
+// GET /sites/webservers/:name/versions 单独提供（拉取较慢，前端并行请求）。
 func (m *Module) engineInstallOptions(c *gin.Context) {
 	region := detectRegion()
 	engines := map[string]gin.H{}
 	for _, name := range websrv.Names() {
 		engines[name] = gin.H{
-			"options": installBranchOptions(name),
-			"mirror":  engineMirrorSite(name),
-			"source":  resolveInstallSource(name, srcAuto, region.Code),
+			"mirror": engineMirrorSite(name),
+			"source": resolveInstallSource(name, srcAuto, region.Code),
 		}
 	}
 	core.OK(c, gin.H{"region": region.Code, "ip": region.IP, "engines": engines})
 }
 
+// engineVersions 可安装版本号清单（GET /sites/webservers/:name/versions）：
+// 仓库型引擎从 apt madison / dnf --showduplicates 拉取（自动配置官方/镜像仓库），
+// tengine 解析官方下载页 + GitHub 标签；10 分钟缓存。
+func (m *Module) engineVersions(c *gin.Context) {
+	name := c.Param("name")
+	if _, err := websrv.Resolve(name); err != nil {
+		core.Err(c, 404, "未知的 Web 服务器引擎: "+name)
+		return
+	}
+	region := detectRegion()
+	source := resolveInstallSource(name, srcAuto, region.Code)
+	versions, err := m.engineVersionsList(name, source)
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"versions": versions, "source": source, "mirror": engineMirrorSite(name)})
+}
+
 // engineInstall 安装指定引擎（POST /sites/webservers/:name/install）。
-// body 可选 {branch, source}：branch 为版本分支（默认各引擎首选项），source 为
+// body 可选 {version, source}：version 为精确版本号（空 = 最新版），source 为
 // auto（按服务器出口地域，国内镜像站/海外官方源）、official、mirror。
 // 耗时较长（apt/yum 外呼 + 官方源配置；tengine 为源码编译），超时 10 分钟。
 // openresty 的 apt postinst 会自动起服务：80/443 被其他引擎占用时 postinst 失败
@@ -376,8 +395,8 @@ func (m *Module) engineInstallOptions(c *gin.Context) {
 func (m *Module) engineInstall(c *gin.Context) {
 	name := c.Param("name")
 	var req struct {
-		Branch string `json:"branch"`
-		Source string `json:"source"`
+		Version string `json:"version"`
+		Source  string `json:"source"`
 	}
 	if body, err := io.ReadAll(c.Request.Body); err == nil && len(strings.TrimSpace(string(body))) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -385,12 +404,8 @@ func (m *Module) engineInstall(c *gin.Context) {
 			return
 		}
 	}
-	branch := req.Branch
-	if branch == "" {
-		branch = defaultInstallBranch(name)
-	}
-	if !validInstallBranch(name, branch) {
-		core.Err(c, 400, "不支持的版本分支: "+branch)
+	if !validInstallVersion(req.Version) {
+		core.Err(c, 400, "版本号非法: "+req.Version)
 		return
 	}
 	if req.Source == "" {
@@ -402,7 +417,7 @@ func (m *Module) engineInstall(c *gin.Context) {
 	}
 	region := detectRegion()
 	source := resolveInstallSource(name, req.Source, region.Code)
-	script, ok := installScriptFor(name, branch, source)
+	script, ok := installScriptFor(name, source, req.Version)
 	if !ok {
 		core.Err(c, 404, "未知的 Web 服务器引擎: "+name)
 		return
@@ -441,7 +456,7 @@ func (m *Module) engineInstall(c *gin.Context) {
 		m.postInstall(e)
 	}
 	warns = append(warns, m.restoreEngines(restore)...)
-	core.OK(c, gin.H{"restore_warnings": warns, "branch": branch, "source": source})
+	core.OK(c, gin.H{"restore_warnings": warns, "version": req.Version, "source": source})
 }
 
 // restoreEngines 恢复安装前处于运行状态的引擎（best-effort，失败进告警不阻断）。

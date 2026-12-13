@@ -172,6 +172,10 @@ func (m *Module) acmeDir() string { return filepath.Join(m.dataDir, "acme") }
 func (m *Module) list(c *gin.Context) {
 	items, _ := m.scan()
 	sort.Slice(items, func(i, j int) bool { return items[i].NotAfter.Before(items[j].NotAfter) })
+	if items == nil {
+		// 空库序列化成 [] 而非 null：前端直接 .map，null 会把整个页面崩掉
+		items = []Info{}
+	}
 	core.OK(c, items)
 }
 

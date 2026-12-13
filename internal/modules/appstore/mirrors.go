@@ -276,22 +276,27 @@ func effectiveSoftSources(ghAccel string) []SoftwareSource {
 	return out
 }
 
-// resolveNativeURL 按软件源解析原生应用下载地址。
-//   - auto：GitHub 发布走加速前缀（优先用户自定义，其次内置公共加速），其余官方直连
-//   - github：用户自定义 GitHub 加速前缀（未配置或非 GitHub 发布报错）
-//   - ghfast/ghproxy：内置 GitHub 加速前缀（非 GitHub 发布报错）
+// resolveNativeURL 按软件源解析原生应用下载地址。GitHub 直链一律返回原始官方
+// URL（primary=raw），实际下载由 dl.CurlFallback 自动检测：官方直链优先、失败
+// 依次切自定义/内置 CDN 加速直链；显式指定 ghfast/ghproxy/github 加速时把该前
+// 缀直链作为 primary 首选，回退链仍然生效。
+//   - auto：GitHub 发布官方直链优先+CDN 自动加速，其余官方直连/镜像命中
+//   - official：官方直连（GitHub 下载失败时自动切 CDN）
+//   - github：用户自定义 GitHub 加速前缀直链首选（未配置或非 GitHub 发布报错）
+//   - ghfast/ghproxy：内置 GitHub 加速前缀直链首选（非 GitHub 发布报错）
 //   - aliyun/tencent/tuna/ustc：查模板 MirrorPaths[源ID][架构]，未收录报错
-func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string, ghAccel string) (string, string, error) {
+// 返回 primary（首选直链）、note（来源说明）、raw（未加速原始直链）。
+func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string, ghAccel string) (string, string, string, error) {
 	raw := substitute(urls[arch], p)
 	if raw == "" {
-		return "", "", fmt.Errorf("模板不支持架构 %s", arch)
+		return "", "", "", fmt.Errorf("模板不支持架构 %s", arch)
 	}
+	isGh := strings.Contains(raw, "github.com/")
+	ghNote := "官方直连（失败自动切 CDN 加速）"
 	switch srcID {
 	case "", "auto":
-		for _, s := range effectiveSoftSources(ghAccel) {
-			if s.GitHub != "" && strings.Contains(raw, "github.com/") {
-				return applyGitHubMirror(raw, s.GitHub), "自动 → " + s.Name, nil
-			}
+		if isGh {
+			return raw, "官方直连优先 → CDN 自动加速", raw, nil
 		}
 		for _, s := range softwareSources {
 			if s.Base == "" {
@@ -302,48 +307,51 @@ func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]
 				if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
 					path = strings.TrimRight(s.Base, "/") + "/" + strings.TrimLeft(path, "/")
 				}
-				return path, "自动 → " + s.Name, nil
+				return path, "自动 → " + s.Name, raw, nil
 			}
 		}
-		return raw, "官方直连", nil
+		return raw, "官方直连", raw, nil
 	case "official":
-		return raw, "官方直连", nil
+		if isGh {
+			return raw, ghNote, raw, nil
+		}
+		return raw, "官方直连", raw, nil
 	case "github":
-		if !strings.Contains(raw, "github.com/") {
-			return "", "", fmt.Errorf("该应用不从 GitHub 发布，请选择官方直连或镜像站")
+		if !isGh {
+			return "", "", "", fmt.Errorf("该应用不从 GitHub 发布，请选择官方直连或镜像站")
 		}
 		if ghAccel == "" {
-			return "", "", fmt.Errorf("未配置 GitHub 加速地址：软件商店「下载源」页设置后再选此项，或改用内置加速源/官方直连")
+			return "", "", "", fmt.Errorf("未配置 GitHub 加速地址：软件商店「下载源」页设置后再选此项，或改用内置加速源/官方直连")
 		}
-		return applyGitHubMirror(raw, ghAccel), "GitHub 加速（自定义）", nil
+		return applyGitHubMirror(raw, ghAccel), "GitHub 加速（自定义）→ CDN 自动加速", raw, nil
 	case "ghfast", "ghproxy":
 		for _, s := range softwareSources {
 			if s.ID == srcID {
-				if !strings.Contains(raw, "github.com/") {
-					return "", "", fmt.Errorf("该应用不从 GitHub 发布，请选择官方直连或镜像站")
+				if !isGh {
+					return "", "", "", fmt.Errorf("该应用不从 GitHub 发布，请选择官方直连或镜像站")
 				}
-				return applyGitHubMirror(raw, s.GitHub), s.Name, nil
+				return applyGitHubMirror(raw, s.GitHub), s.Name + "（失败自动切其他加速）", raw, nil
 			}
 		}
-		return "", "", fmt.Errorf("未知软件源: %s", srcID)
+		return "", "", "", fmt.Errorf("未知软件源: %s", srcID)
 	default:
 		for _, s := range softwareSources {
 			if s.ID == srcID && s.Base != "" {
 				paths, ok := mirrorPaths[srcID]
 				if !ok {
-					return "", "", fmt.Errorf("%s 未收录此软件（该源无对应目录），请改用 GitHub 加速或官方直连", s.Name)
+					return "", "", "", fmt.Errorf("%s 未收录此软件（该源无对应目录），请改用 GitHub 加速或官方直连", s.Name)
 				}
 				u, ok := paths[arch]
 				if !ok || u == "" {
-					return "", "", fmt.Errorf("%s 未收录架构 %s 的此软件", s.Name, arch)
+					return "", "", "", fmt.Errorf("%s 未收录架构 %s 的此软件", s.Name, arch)
 				}
 				u = substitute(u, p)
 				if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 					u = strings.TrimRight(s.Base, "/") + "/" + strings.TrimLeft(u, "/")
 				}
-				return u, s.Name, nil
+				return u, s.Name, raw, nil
 			}
 		}
-		return "", "", fmt.Errorf("未知软件源: %s", srcID)
+		return "", "", "", fmt.Errorf("未知软件源: %s", srcID)
 	}
 }

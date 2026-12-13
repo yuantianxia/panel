@@ -32,6 +32,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/dl"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
 
@@ -2529,17 +2530,27 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 
 // ---- native 安装 ----
 
+// resolvedArtifact native 制品解析结果：Primary 首选直链（可能已带加速前缀）、
+// Raw 未加速原始直链（GitHub 链接用于派生 CDN 回退候选）、Custom 用户自定义
+// GitHub 加速前缀、Note 来源说明（安装结果向用户展示）。
+type resolvedArtifact struct {
+	Primary string
+	Raw     string
+	Custom  string
+	Note    string
+}
+
 // resolveNativeArtifact 解析 native 制品下载地址（安装与升级共用）。
-func (m *Module) resolveNativeArtifact(tpl *Template, version, arch string, p map[string]string, srcID string) (string, string, error) {
+func (m *Module) resolveNativeArtifact(tpl *Template, version, arch string, p map[string]string, srcID string) (resolvedArtifact, error) {
 	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
 	spec := tpl.Native
 	if version != "" && tpl.NativeVersionURL != nil && (version != tpl.DefaultVersion || tpl.Key == "minio") {
 		if !versionTokenRe.MatchString(version) {
-			return "", "", fmt.Errorf("版本号非法: %s", version)
+			return resolvedArtifact{}, fmt.Errorf("版本号非法: %s", version)
 		}
 		u, uerr := tpl.NativeVersionURL(version, arch)
 		if uerr != nil {
-			return "", "", uerr
+			return resolvedArtifact{}, uerr
 		}
 		versionParams := cloneParams(p)
 		versionParams["ver"] = version
@@ -2547,18 +2558,27 @@ func (m *Module) resolveNativeArtifact(tpl *Template, version, arch string, p ma
 		if version != "latest" && len(spec.VersionMirrorPaths) > 0 {
 			paths = spec.VersionMirrorPaths
 		}
-		return resolveNativeURL(map[string]string{arch: u}, paths, arch, srcID, versionParams, ghAccel)
+		return resolveArtifact(map[string]string{arch: u}, paths, arch, srcID, versionParams, ghAccel)
 	}
-	return resolveNativeURL(spec.URLs, spec.MirrorPaths, arch, srcID, p, ghAccel)
+	return resolveArtifact(spec.URLs, spec.MirrorPaths, arch, srcID, p, ghAccel)
 }
 
-// downloadNativeArtifact 下载制品到 localPath；下载源提供旁车 .sha256 时校验
-// （RUN-10：区分「已验证」与「仅下载成功」，无摘要如实记录未验证）。
-func downloadNativeArtifact(rawURL, localPath, tplKey, arch string) error {
-	if _, code, err := execx.Run("appstore", 15*time.Minute, "curl", "-fSL", "--retry", "3", "--connect-timeout", "30", "-o", localPath, rawURL); err != nil {
-		return fmt.Errorf("下载失败(exit %d): %s", code, rawURL)
+func resolveArtifact(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string, ghAccel string) (resolvedArtifact, error) {
+	primary, note, raw, err := resolveNativeURL(urls, mirrorPaths, arch, srcID, p, ghAccel)
+	if err != nil {
+		return resolvedArtifact{}, err
 	}
-	if sumOut, _, serr := execx.Run("appstore", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", rawURL+".sha256"); serr == nil {
+	return resolvedArtifact{Primary: primary, Raw: raw, Custom: ghAccel, Note: note}, nil
+}
+
+// downloadNativeArtifact 下载制品到 localPath：GitHub 直链按「官方直链 → CDN 加速
+// 直链」自动检测（dl.CurlFallback）；下载源提供旁车 .sha256 时校验
+// （RUN-10：区分「已验证」与「仅下载成功」，无摘要如实记录未验证）。
+func downloadNativeArtifact(ra resolvedArtifact, localPath, tplKey, arch string) error {
+	if _, err := dl.CurlFallback("appstore", localPath, ra.Primary, ra.Raw, ra.Custom, 15*time.Minute); err != nil {
+		return fmt.Errorf("下载失败: %w", err)
+	}
+	if sumOut, _, serr := execx.Run("appstore", 90*time.Second, "curl", "-fsSL", "--connect-timeout", "30", "--max-time", "60", ra.Primary+".sha256"); serr == nil {
 		fields := strings.Fields(strings.TrimSpace(sumOut))
 		if len(fields) > 0 {
 			f, err := os.Open(localPath)
@@ -2578,7 +2598,7 @@ func downloadNativeArtifact(rawURL, localPath, tplKey, arch string) error {
 			slog.Info("native 应用制品完整性校验通过", "app", tplKey, "arch", arch)
 		}
 	} else {
-		slog.Warn("native 应用制品来源未提供摘要，跳过完整性校验（未验证）", "app", tplKey, "arch", arch, "url", rawURL)
+		slog.Warn("native 应用制品来源未提供摘要，跳过完整性校验（未验证）", "app", tplKey, "arch", arch, "url", ra.Primary)
 	}
 	return nil
 }
@@ -2607,7 +2627,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 	}
 	spec := tpl.Native
 	arch := runtime.GOARCH
-	rawURL, sourceNote, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
+	ra, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
 	if rerr != nil {
 		return "", rerr
 	}
@@ -2630,7 +2650,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 
 	// 1. 下载与校验
 	local := filepath.Join(dir, "download.tmp")
-	if err := downloadNativeArtifact(rawURL, local, tpl.Key, arch); err != nil {
+	if err := downloadNativeArtifact(ra, local, tpl.Key, arch); err != nil {
 		return "", fail(err)
 	}
 
@@ -2700,7 +2720,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		if err := os.Symlink(dst, link); err != nil {
 			return "", fail(fmt.Errorf("创建软链失败: %w", err))
 		}
-		return fmt.Sprintf("工具已安装: %s → /usr/local/bin/%s（下载源: %s）", dst, spec.Binary, sourceNote), nil
+		return fmt.Sprintf("工具已安装: %s → /usr/local/bin/%s（下载源: %s）", dst, spec.Binary, ra.Note), nil
 	}
 
 	// 4. systemd 单元
@@ -2724,7 +2744,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		logs, _, _ := execx.Run("appstore", 15*time.Second, "journalctl", "-u", m.unitName(name), "-n", "30", "--no-pager")
 		return "", fail(fmt.Errorf("服务未进入 active 状态（当前 %s），最近日志:\n%s", state, tailOf(logs)))
 	}
-	return fmt.Sprintf("服务已启动（%s，目录 %s，下载源: %s）", m.unitName(name), dir, sourceNote), nil
+	return fmt.Sprintf("服务已启动（%s，目录 %s，下载源: %s）", m.unitName(name), dir, ra.Note), nil
 }
 
 // rollbackBinary RUN-05 恢复点：把暂存的旧二进制放回原位（hadBin=false 时
@@ -2751,7 +2771,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 	}
 	spec := tpl.Native
 	arch := runtime.GOARCH
-	rawURL, sourceNote, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
+	ra, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
 	if rerr != nil {
 		return "", rerr
 	}
@@ -2768,7 +2788,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 
 	// 1. 候选制品：下载、校验、解压到暂存区；此阶段失败不影响线上任何文件。
 	local := filepath.Join(stage, "download.tmp")
-	if err := downloadNativeArtifact(rawURL, local, tpl.Key, arch); err != nil {
+	if err := downloadNativeArtifact(ra, local, tpl.Key, arch); err != nil {
 		return "", err
 	}
 	alias := arch
@@ -2837,7 +2857,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 			rollbackBinary(binPath, stage, hadBin)
 			return "", fmt.Errorf("工具二进制已更新但实例记录写入失败，已回滚旧版本: %w", err)
 		}
-		return fmt.Sprintf("工具已升级: %s → /usr/local/bin/%s（%s，下载源: %s）", binPath, spec.Binary, version, sourceNote), nil
+		return fmt.Sprintf("工具已升级: %s → /usr/local/bin/%s（%s，下载源: %s）", binPath, spec.Binary, version, ra.Note), nil
 	}
 
 	// 3. 服务类发布。
@@ -2907,7 +2927,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 		restore()
 		return "", fmt.Errorf("新版本已健康但实例记录写入失败，已回滚旧版本: %w", err)
 	}
-	return fmt.Sprintf("升级完成并确认服务健康（%s → %s，下载源: %s）", unitName, version, sourceNote), nil
+	return fmt.Sprintf("升级完成并确认服务健康（%s → %s，下载源: %s）", unitName, version, ra.Note), nil
 }
 
 func buildUnit(tpl *Template, name, dir, binary string, spec *NativeSpec, p map[string]string) string {
