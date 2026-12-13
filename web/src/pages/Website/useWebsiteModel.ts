@@ -22,7 +22,7 @@ export interface EngineRow { name: string; label: string; family: string; unit: 
 
 // 引擎展示名与派生状态（/sites/webservers 行 → 状态条 / 徽标 / 校验提示文案）
 export function engineLabelOf(name?: string): string {
-  return ({ nginx: 'Nginx', openresty: 'OpenResty', caddy: 'Caddy', apache: 'Apache' } as Record<string, string>)[name || 'nginx'] || name || 'Nginx'
+  return ({ nginx: 'Nginx', openresty: 'OpenResty', tengine: 'Tengine', caddy: 'Caddy', apache: 'Apache' } as Record<string, string>)[name || 'nginx'] || name || 'Nginx'
 }
 export function engineStatusLabel(e?: EngineRow | null): string {
   if (!e || !e.installed) return `${engineLabelOf(e?.name)} 未安装`
@@ -33,7 +33,7 @@ export function engineTone(e?: EngineRow | null): 'ok' | 'warn' | 'danger' {
   return e.running ? 'ok' : 'warn'
 }
 export function engineCheckHint(name?: string): string {
-  return ({ nginx: 'nginx -t', openresty: 'nginx -t', caddy: 'caddy validate', apache: 'apachectl configtest' } as Record<string, string>)[name || 'nginx'] || '配置校验'
+  return ({ nginx: 'nginx -t', openresty: 'nginx -t', tengine: 'nginx -t', caddy: 'caddy validate', apache: 'apachectl configtest' } as Record<string, string>)[name || 'nginx'] || '配置校验'
 }
 
 // 请求头（CDN 真实 IP）预设：覆盖主流 CDN 透传头，其余走「自定义…」
@@ -376,12 +376,13 @@ export function useWebsiteModel() {
   }
   const uninstallEngine = async (name: string) => {
     const label = engineLabelOf(name)
-    try { await confirmBox({ title: `卸载 ${label}`, content: `将从系统卸载 ${label}（包管理器 purge，并清理面板添加的软件源），网站文件与证书保留。仍有站点托管在该引擎时会被拒绝，需先删除或迁移站点。继续？`, okText: '卸载', cancelText: '取消', danger: true }) } catch { return }
+    const how = name === 'tengine' ? '将删除 Tengine 程序目录（/usr/local/tengine）与源码目录，并停用其 systemd 服务' : '将从系统卸载（包管理器 purge，并清理面板添加的软件源）'
+    try { await confirmBox({ title: `卸载 ${label}`, content: `${how}，网站文件与证书保留。仍有站点托管在该引擎时会被拒绝，需先删除或迁移站点。继续？`, okText: '卸载', cancelText: '取消', danger: true }) } catch { return }
     setActing(`${name}/uninstall`)
     try { await api.post(`/sites/webservers/${name}/uninstall`, {}, { timeout: 600000 }); toast.success(`${label} 已卸载`); void load() } finally { setActing('') }
   }
   const importScan = async (engine = 'nginx') => {
-    try { await confirmBox({ title: '同步系统站点', content: '扫描系统 Nginx 家族配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过，仅 nginx / openresty 支持）。继续？', okText: '继续', cancelText: '取消' }) } catch { return }
+    try { await confirmBox({ title: '同步系统站点', content: '扫描系统 Nginx 家族配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过，仅 nginx / openresty / tengine 支持）。继续？', okText: '继续', cancelText: '取消' }) } catch { return }
     setImporting(true)
     try { const result = await api.post('/sites/import', { engine }, { timeout: 120000 }) as { imported?: number; exists?: number }; toast.success(`导入 ${result?.imported ?? 0} 个站点，已存在 ${result?.exists ?? 0} 个`); void load() } finally { setImporting(false) }
   }

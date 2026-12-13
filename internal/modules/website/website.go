@@ -47,7 +47,7 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$`)
 type Site struct {
 	ID           uint      `gorm:"primaryKey" json:"id"`
 	Name         string    `gorm:"uniqueIndex;size:64" json:"name"` // 小写域名式标识
-	WebServer    string    `gorm:"size:16" json:"web_server"`       // 所属引擎：nginx|openresty|caddy|apache（''=历史数据，按 nginx 处理）
+	WebServer    string    `gorm:"size:16" json:"web_server"`       // 所属引擎：nginx|openresty|tengine|caddy|apache（''=历史数据，按 nginx 处理）
 	Type         string    `gorm:"size:16" json:"type"`             // static | php | proxy
 	Root         string    `gorm:"size:256" json:"root"`            // 静态/PHP 站根目录
 	PHPSocket    string    `gorm:"size:128" json:"php_socket"`      // unix:/run/php/php-fpm.sock 或 127.0.0.1:9000
@@ -347,7 +347,7 @@ func (m *Module) nginxInstall(c *gin.Context) {
 }
 
 // engineInstall 安装指定引擎（POST /sites/webservers/:name/install）。
-// 耗时较长（apt/yum 外呼 + 官方源配置），超时 10 分钟。
+// 耗时较长（apt/yum 外呼 + 官方源配置；tengine 为源码编译），超时 10 分钟。
 // openresty 的 apt postinst 会自动起服务：80/443 被其他引擎占用时 postinst 失败
 // → apt exit 100，安装被误判失败。装前停其他引擎、装后恢复原状（安装不切换）；
 // 其余引擎的 postinst 不自动启动（0.42.190 真机实测），不打扰在役站点。

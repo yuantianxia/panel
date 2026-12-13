@@ -44,7 +44,7 @@ func validEngineName(name string) bool {
 // pickDefaultEngine 面板自建站点（容器反代等）的默认引擎：nginx 优先（历史
 // 行为锚定），未安装时回退到任一已装引擎。
 func pickDefaultEngine() string {
-	for _, name := range []string{websrv.Nginx, websrv.OpenResty, websrv.Caddy, websrv.Apache} {
+	for _, name := range []string{websrv.Nginx, websrv.OpenResty, websrv.Tengine, websrv.Caddy, websrv.Apache} {
 		e, err := websrv.Resolve(name)
 		if err == nil && e.Installed() {
 			return name
@@ -458,28 +458,30 @@ func (m *Module) ensureEngineAssets(e websrv.Engine) error {
 }
 
 // ensureNginxFamilyAssets nginx 家族：日志目录 + clupanel 日志格式文件；
-// 仅 nginx 主引擎执行存量站点 conf 的 access_log 升级（openresty 无存量）。
+// 仅 nginx 主引擎执行存量站点 conf 的 access_log 升级（其余引擎无存量）。
 func (m *Module) ensureNginxFamilyAssets(e websrv.Engine) error {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
-	if e.Name == websrv.OpenResty {
-		// 官方 openresty 包的 nginx.conf 默认不含 conf.d include（Debian nginx 自带），
+	if e.Name == websrv.OpenResty || e.Name == websrv.Tengine {
+		// 这两家 nginx.conf 默认不含 conf.d include（Debian nginx 自带），
 		// 缺它面板写入 conf/conf.d 的站点配置全部不生效（真机 0.42.191 验证）
-		if err := m.ensureOpenRestyInclude(e); err != nil {
+		if err := m.ensureNginxMainConfInclude(e); err != nil {
 			return err
 		}
 	}
 	return m.ensureLogFormatFor(e, e.Name == websrv.Nginx)
 }
 
-// openRestyHTTPBlockRe 定位 nginx.conf 的 http { 块首；includeRe 判定 include 已存在。
+// mainConfHTTPBlockRe 定位 nginx.conf 的 http { 块首；nginxConfIncludeRe 判定 include 已存在。
 var (
-	openRestyHTTPBlockRe = regexp.MustCompile(`(?m)^[\t ]*http\b[^\{]*\{`)
-	nginxConfIncludeRe   = regexp.MustCompile(`(?m)^\s*include\s+conf\.d/\*\.conf\s*;`)
+	mainConfHTTPBlockRe = regexp.MustCompile(`(?m)^[\t ]*http\b[^\{]*\{`)
+	nginxConfIncludeRe  = regexp.MustCompile(`(?m)^\s*include\s+conf\.d/\*\.conf\s*;`)
 )
 
-// ensureOpenRestyInclude 往 openresty 的 nginx.conf http 块首幂等插入 include conf.d/*.conf。
-func (m *Module) ensureOpenRestyInclude(e websrv.Engine) error {
+// ensureNginxMainConfInclude 往引擎主 nginx.conf 的 http 块首幂等插入
+// include conf.d/*.conf。相对路径按主配置文件所在目录解析（nginx conf_prefix），
+// openresty（/usr/local/openresty/nginx/conf）与 tengine（/usr/local/tengine/conf）同构。
+func (m *Module) ensureNginxMainConfInclude(e websrv.Engine) error {
 	confFile := strings.TrimSuffix(e.SiteConfDir, "/conf.d") + "/nginx.conf"
 	data, err := os.ReadFile(confFile)
 	if err != nil {
@@ -492,7 +494,7 @@ func (m *Module) ensureOpenRestyInclude(e websrv.Engine) error {
 	if nginxConfIncludeRe.MatchString(content) {
 		return nil
 	}
-	loc := openRestyHTTPBlockRe.FindStringIndex(content)
+	loc := mainConfHTTPBlockRe.FindStringIndex(content)
 	if loc == nil {
 		return fmt.Errorf("%s 中未找到 http 块，无法插入 conf.d include", confFile)
 	}
@@ -765,6 +767,59 @@ else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
 
+// tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。固定前缀
+// /usr/local/tengine、站点 conf.d 与日志目录由面板接管；装完不启动（安装≠启动），
+// systemd unit 由脚本生成。版本钉 3.1.0：官方 taobao.org 源国内可达且页面在挂，
+// 3.2.x 尚未发布官方 tarball（GitHub 源国内服务器不可靠）。
+const tengineInstallScript = `set -e
+if [ -x /usr/local/tengine/sbin/nginx ]; then echo "Tengine 已安装"; exit 0; fi
+TE_VER=3.1.0
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y gcc make libpcre2-dev zlib1g-dev libssl-dev curl ca-certificates
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y gcc make pcre2-devel zlib-devel openssl-devel curl
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y gcc make pcre-devel zlib-devel openssl-devel curl
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+mkdir -p /usr/local/src && cd /usr/local/src
+rm -rf "tengine-$TE_VER"
+curl -fsSL -o /tmp/tengine.tar.gz "https://tengine.taobao.org/download/tengine-$TE_VER.tar.gz"
+tar xzf /tmp/tengine.tar.gz -C /usr/local/src && rm -f /tmp/tengine.tar.gz
+cd "/usr/local/src/tengine-$TE_VER"
+./configure --prefix=/usr/local/tengine \
+  --with-http_ssl_module --with-http_v2_module --with-http_realip_module \
+  --with-http_stub_status_module --with-http_sub_module --with-http_gzip_static_module \
+  --with-threads
+make -j"$(nproc)"
+make install
+mkdir -p /usr/local/tengine/conf/conf.d /var/log/tengine
+if id www-data >/dev/null 2>&1; then
+  sed -i 's/^#\s*user\s*nobody;/user  www-data;/' /usr/local/tengine/conf/nginx.conf
+fi
+cat > /etc/systemd/system/tengine.service <<'UNIT'
+[Unit]
+Description=Tengine Web Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/usr/local/tengine/logs/nginx.pid
+ExecStartPre=/usr/local/tengine/sbin/nginx -t -q
+ExecStart=/usr/local/tengine/sbin/nginx
+ExecReload=/usr/local/tengine/sbin/nginx -s reload
+ExecStop=/usr/local/tengine/sbin/nginx -s quit
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+echo "Tengine 安装完成"`
+
 func installScriptFor(name string) (string, bool) {
 	switch name {
 	case websrv.Nginx:
@@ -775,6 +830,8 @@ func installScriptFor(name string) (string, bool) {
 		return caddyInstallScript, true
 	case websrv.Apache:
 		return apacheInstallScript, true
+	case websrv.Tengine:
+		return tengineInstallScript, true
 	}
 	return "", false
 }
@@ -848,6 +905,16 @@ else
 fi
 rm -f /etc/apache2/conf-enabled/clupanel_*.conf /etc/httpd/conf.d/clupanel_*.conf 2>/dev/null || true`
 
+// tengineUninstallScript 卸载源码编译的 Tengine：停服务 + 删 unit + 整树删除
+// /usr/local/tengine 与源码目录。构建依赖（gcc 等）不回滚——可能本来就在系统里。
+const tengineUninstallScript = `set -e
+systemctl disable --now tengine 2>/dev/null || true
+rm -f /etc/systemd/system/tengine.service
+systemctl daemon-reload 2>/dev/null || true
+rm -rf /usr/local/tengine
+rm -rf /usr/local/src/tengine-*
+echo "Tengine 卸载完成"`
+
 func uninstallScriptFor(name string) (string, bool) {
 	switch name {
 	case websrv.Nginx:
@@ -858,6 +925,8 @@ func uninstallScriptFor(name string) (string, bool) {
 		return caddyUninstallScript, true
 	case websrv.Apache:
 		return apacheUninstallScript, true
+	case websrv.Tengine:
+		return tengineUninstallScript, true
 	}
 	return "", false
 }

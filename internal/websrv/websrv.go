@@ -1,4 +1,4 @@
-// Package websrv Web 服务器引擎抽象层（nginx / openresty / caddy / apache）。
+// Package websrv Web 服务器引擎抽象层（nginx / openresty / tengine / caddy / apache）。
 // 服务探测、启停、配置校验与重载的统一入口；站点配置文件的目录与扩展名
 // 约定也定义在此，网站模块按引擎分发配置生成。
 // 生命周期全局锁与原 nginxcoord 同源：所有引擎共享一把锁，站点编辑、
@@ -20,6 +20,7 @@ import (
 const (
 	Nginx     = "nginx"
 	OpenResty = "openresty"
+	Tengine   = "tengine"
 	Caddy     = "caddy"
 	Apache    = "apache"
 )
@@ -75,6 +76,16 @@ var specs = []spec{
 		},
 	},
 	{
+		name: Tengine, label: "Tengine", family: FamilyNginx,
+		// 阿里系 nginx 分支：无发行版仓库，面板源码编译安装到固定前缀
+		//（二进制名 nginx 但不在 PATH，不会与系统 nginx 探测撞车）
+		binaries: []string{"/usr/local/tengine/sbin/nginx"},
+		resolve: func(bin string) (string, string, string, string, []string) {
+			return "tengine", "/usr/local/tengine/conf/conf.d", ".conf", "/var/log/tengine",
+				[]string{"/usr/local/tengine/conf", "/usr/local/tengine/conf/conf.d"}
+		},
+	},
+	{
 		name: Caddy, label: "Caddy", family: FamilyCaddy,
 		binaries: []string{"caddy", "/usr/bin/caddy"},
 		resolve: func(bin string) (string, string, string, string, []string) {
@@ -123,7 +134,7 @@ func lookup(candidates []string) string {
 	return ""
 }
 
-// Names 全部引擎规范名（固定顺序：nginx, openresty, caddy, apache）。
+// Names 全部引擎规范名（固定顺序：nginx, openresty, tengine, caddy, apache）。
 func Names() []string {
 	out := make([]string, 0, len(specs))
 	for _, s := range specs {

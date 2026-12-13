@@ -19,10 +19,12 @@ func TestEngineShellScriptsParse(t *testing.T) {
 	scripts := map[string]string{
 		"nginx-install":     nginxInstallScript,
 		"openresty-install": openRestyInstallScript,
+		"tengine-install":   tengineInstallScript,
 		"caddy-install":     caddyInstallScript,
 		"apache-install":    apacheInstallScript,
 		"nginx-uninstall":   nginxUninstallScript,
 		"openresty-uninst":  openRestyUninstallScript,
+		"tengine-uninst":    tengineUninstallScript,
 		"caddy-uninstall":   caddyUninstallScript,
 		"apache-uninstall":  apacheUninstallScript,
 	}
@@ -188,6 +190,7 @@ func TestConfPathPerEngine(t *testing.T) {
 		ext       string
 	}{
 		{websrv.Nginx, "/etc/nginx/conf.d", ".conf"},
+		{websrv.Tengine, "/usr/local/tengine/conf/conf.d", ".conf"},
 		{websrv.Caddy, "/etc/caddy/conf.d", ".caddy"},
 	}
 	for _, tc := range cases {
@@ -237,7 +240,26 @@ func TestEngineNameHelpers(t *testing.T) {
 	if got := engineNameOf(&s); got != websrv.Nginx {
 		t.Fatalf("未知引擎应回退 nginx，got %s", got)
 	}
-	if !validEngineName("") || !validEngineName(websrv.OpenResty) || validEngineName("lighttpd") {
+	if !validEngineName("") || !validEngineName(websrv.OpenResty) || !validEngineName(websrv.Tengine) || validEngineName("lighttpd") {
 		t.Fatal("validEngineName 判定不符")
+	}
+}
+
+// TestGenNginxConfTengine tengine 站点走 nginx 家族模板，日志路径按引擎
+// 解析到 /var/log/tengine（conf 里的路径必须与引擎侧实际目录一致）。
+func TestGenNginxConfTengine(t *testing.T) {
+	s := Site{WebServer: websrv.Tengine, Name: "demo", Domains: "a.com", Type: "static", Root: "/www/wwwroot/demo"}
+	out := genConf(&s)
+	for _, want := range []string{
+		"/var/log/tengine/clupanel_demo.access.log",
+		"/var/log/tengine/clupanel_demo.error.log",
+		"root /www/wwwroot/demo",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("tengine 站点 conf 缺 %q，got:\n%s", want, out)
+		}
+	}
+	if got := siteLogPathFor(&s, "access"); got != filepath.Join("/var/log/tengine", "clupanel_demo.access.log") {
+		t.Fatalf("tengine 日志路径 = %s", got)
 	}
 }

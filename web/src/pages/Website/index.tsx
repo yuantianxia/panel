@@ -51,7 +51,7 @@ const accessModeHint: Record<string, string> = {
 export default function WebsitePage() {
   const model = useWebsiteModel()
   const anyEngine = model.engines.some((engine) => engine.installed)
-  const antimapOK = (row: AntimapSiteRow) => row.type !== 'proxy' && ['nginx', 'openresty'].includes(row.web_server || 'nginx')
+  const antimapOK = (row: AntimapSiteRow) => row.type !== 'proxy' && ['nginx', 'openresty', 'tengine'].includes(row.web_server || 'nginx')
   const dnsOptions = model.dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${model.dnsProviderName(account.provider)}）` }))
   const certOptions = [{ value: '', label: '不启用 SSL' }, { value: AUTO_CERT, label: '自动申请 Let’s Encrypt（DNS-01）' }, ...model.certs.map((cert) => ({ value: cert.domain, label: cert.domain }))]
   const trafficOption = useMemo(() => {
@@ -96,8 +96,8 @@ export default function WebsitePage() {
 
   return (
     <main className="flex min-w-0 flex-col gap-4">
-      <PageHeader title="网站管理" description="多引擎站点（Nginx / OpenResty / Caddy / Apache）、域名解析、SSL、CDN、备份与流量" actions={<div className="flex flex-wrap gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button><Button size="sm" type="primary" icon={Plus} onClick={() => model.openCreate()}>创建站点</Button></div>} />
-      {model.engines.length > 0 && !anyEngine ? <Alert tone="warn" title="未安装 Web 服务器">请先在「引擎管理」安装任一引擎（Nginx / OpenResty / Caddy / Apache），才能创建和管理网站。<div className="mt-3"><Button type="primary" onClick={() => model.setEngDlg(true)}>打开引擎管理</Button></div></Alert> : null}
+      <PageHeader title="网站管理" description="多引擎站点（Nginx / OpenResty / Tengine / Caddy / Apache）、域名解析、SSL、CDN、备份与流量" actions={<div className="flex flex-wrap gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.load()}>刷新</Button><Button size="sm" type="primary" icon={Plus} onClick={() => model.openCreate()}>创建站点</Button></div>} />
+      {model.engines.length > 0 && !anyEngine ? <Alert tone="warn" title="未安装 Web 服务器">请先在「引擎管理」安装任一引擎（Nginx / OpenResty / Tengine / Caddy / Apache），才能创建和管理网站。<div className="mt-3"><Button type="primary" onClick={() => model.setEngDlg(true)}>打开引擎管理</Button></div></Alert> : null}
       <Panel dense actions={
         <div className="flex flex-wrap items-center gap-2">
           {model.engines.map((engine) => <StatusPill key={engine.name} label={engineStatusLabel(engine)} tone={engineTone(engine)} />)}
@@ -184,7 +184,7 @@ export default function WebsitePage() {
       <Dialog open={model.arDlg} title="域名接入结果" width={900} showFooter={false} onOpenChange={model.setArDlg}>{model.arCert ? <Alert tone={model.arCert.ok ? 'ok' : 'danger'} title={model.arCert.ok ? '证书处理完成' : '证书处理未完成'}>{model.arCert.text}</Alert> : null}<DataTable columns={accessColumns} rows={model.arRows} rowKey={(row) => row.domain} emptyTitle="没有接入明细" ariaLabel="域名接入结果" /></Dialog>
 
       <Dialog open={model.engDlg} title="Web 服务器引擎" width={820} showFooter={false} onOpenChange={model.setEngDlg}>
-        <Alert tone="info" title="多引擎并存，80/443 端口同一时刻只有一个引擎运行">面板支持 Nginx / OpenResty / Caddy / Apache。站点在创建时选择托管引擎，之后由该引擎专属管理；「切换到此引擎」会先停止占用端口的其他引擎再启动所选引擎。</Alert>
+        <Alert tone="info" title="多引擎并存，80/443 端口同一时刻只有一个引擎运行">面板支持 Nginx / OpenResty / Tengine / Caddy / Apache。站点在创建时选择托管引擎，之后由该引擎专属管理；「切换到此引擎」会先停止占用端口的其他引擎再启动所选引擎。</Alert>
         <div className="relative mt-3 flex flex-col divide-y divide-separator rounded-2xl border border-separator">
           {model.engines.map((engine) => (
             <div key={engine.name} className="flex flex-wrap items-center gap-3 px-4 py-3">
