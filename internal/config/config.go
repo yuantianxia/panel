@@ -101,6 +101,18 @@ func Load(path string) (*Config, error) {
 	}
 	listenWasEmpty := cfg.Server.Listen == ""
 	applyDefaults(cfg)
+	// 相对 data_dir/log_dir 按 CWD 解析成绝对路径：dataDir 会写进站点 ssl_cert/ssl_key
+	// 与引擎 conf（如 caddy 的 tls 行），引擎进程 CWD 与面板不同，相对路径在引擎侧指错位置。
+	if !filepath.IsAbs(cfg.DataDir) {
+		if abs, err := filepath.Abs(cfg.DataDir); err == nil {
+			cfg.DataDir = abs
+		}
+	}
+	if !filepath.IsAbs(cfg.LogDir) {
+		if abs, err := filepath.Abs(cfg.LogDir); err == nil {
+			cfg.LogDir = abs
+		}
+	}
 	// listen 原为空时把生成的随机端口持久化，避免每次重启端口漂移
 	if listenWasEmpty && cfg.Server.Listen != "" {
 		if err := cfg.Save(path); err != nil {

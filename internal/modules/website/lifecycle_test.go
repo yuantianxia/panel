@@ -603,16 +603,19 @@ func TestAtomicConfigWriteCreatesMissingDir(t *testing.T) {
 	}
 }
 
-// TestHealCaddyLogOwnershipCreatesDir 日志目录缺失时 heal 应先建目录再归还
-// 属主（caddy 用户不存在/Windows 下 chown 静默跳过，不视为失败）。
-func TestHealCaddyLogOwnershipCreatesDir(t *testing.T) {
-	logDir := filepath.Join(t.TempDir(), "logs", "caddy")
-	m := &Module{}
+// TestHealCaddyOwnershipCreatesDirs 日志目录与 certs-managed 缺失时 heal 应
+// 先建目录再归还属主（caddy 用户不存在/Windows 下 chown 静默跳过，不视为失败）。
+func TestHealCaddyOwnershipCreatesDirs(t *testing.T) {
+	base := t.TempDir()
+	logDir := filepath.Join(base, "logs", "caddy")
+	m := &Module{dataDir: base}
 	e := websrv.Engine{Name: websrv.Caddy, Family: websrv.FamilyCaddy, LogDir: logDir}
-	m.healCaddyLogOwnership(e)
-	m.healCaddyLogOwnership(e) // 幂等重复调用
-	if _, err := os.Stat(logDir); err != nil {
-		t.Fatalf("heal 应创建日志目录: %v", err)
+	m.healCaddyOwnership(e)
+	m.healCaddyOwnership(e) // 幂等重复调用
+	for _, dir := range []string{logDir, filepath.Join(base, "certs-managed")} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("heal 应创建 %s: %v", dir, err)
+		}
 	}
 }
 

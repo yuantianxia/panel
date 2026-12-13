@@ -348,21 +348,67 @@ func (m *Module) nginxInstall(c *gin.Context) {
 
 // engineInstall 安装指定引擎（POST /sites/webservers/:name/install）。
 // 耗时较长（apt/yum 外呼 + 官方源配置），超时 10 分钟。
+// openresty 的 apt postinst 会自动起服务：80/443 被其他引擎占用时 postinst 失败
+// → apt exit 100，安装被误判失败。装前停其他引擎、装后恢复原状（安装不切换）；
+// 其余引擎的 postinst 不自动启动（0.42.190 真机实测），不打扰在役站点。
 func (m *Module) engineInstall(c *gin.Context) {
-	script, ok := installScriptFor(c.Param("name"))
+	name := c.Param("name")
+	script, ok := installScriptFor(name)
 	if !ok {
-		core.Err(c, 404, "未知的 Web 服务器引擎: "+c.Param("name"))
+		core.Err(c, 404, "未知的 Web 服务器引擎: "+name)
 		return
 	}
+	wasActive := false
+	if e, err := websrv.Resolve(name); err == nil {
+		if running, known := e.Active(); known && running {
+			wasActive = true
+		}
+	}
+	var warns []string
+	var restore []string
+	nginxLifecycleMu.Lock()
+	if name == websrv.OpenResty && !wasActive {
+		restore = websrv.StopOthers(name)
+	}
 	out, code, err := execx.RunShell("website:install", 10*time.Minute, script)
+	if err == nil && !wasActive {
+		// postinst 自动拉起的新引擎（如 openresty）停回原位：安装≠启动
+		if e, rerr := websrv.Resolve(name); rerr == nil {
+			if running, known := e.Active(); known && running {
+				if _, serr := e.Action("stop"); serr != nil {
+					warns = append(warns, e.Label+" 安装后自动启动但停止失败: "+serr.Error())
+				}
+			}
+		}
+	}
+	nginxLifecycleMu.Unlock()
 	if err != nil {
+		m.restoreEngines(restore)
 		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
 		return
 	}
-	core.OK(c, nil)
-	if e, rerr := websrv.Resolve(c.Param("name")); rerr == nil {
+	// postInstall 的 nginx 家族资产初始化自取 lifecycleMu，必须放锁外（非重入）
+	if e, rerr := websrv.Resolve(name); rerr == nil {
 		m.postInstall(e)
 	}
+	warns = append(warns, m.restoreEngines(restore)...)
+	core.OK(c, gin.H{"restore_warnings": warns})
+}
+
+// restoreEngines 恢复安装前处于运行状态的引擎（best-effort，失败进告警不阻断）。
+func (m *Module) restoreEngines(names []string) []string {
+	var warns []string
+	for _, name := range names {
+		e, err := websrv.Resolve(name)
+		if err != nil {
+			continue
+		}
+		if _, err := e.Action("start"); err != nil {
+			slog.Warn("安装后恢复引擎失败", "engine", name, "err", err)
+			warns = append(warns, e.Label+" 恢复启动失败: "+err.Error())
+		}
+	}
+	return warns
 }
 
 // engineUninstall 卸载指定引擎（POST /sites/webservers/:name/uninstall）。

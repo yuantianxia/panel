@@ -1,12 +1,39 @@
 package website
 
 import (
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
+
+// TestEngineShellScriptsParse 全部安装/卸载脚本过 bash -n 语法门：bash 的语法错误
+// 只在远端执行时才炸（如 openresty 脚本漏分号在 Debian 真机上 exit 2），必须前移。
+func TestEngineShellScriptsParse(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash 不可用，跳过脚本语法检查")
+	}
+	scripts := map[string]string{
+		"nginx-install":     nginxInstallScript,
+		"openresty-install": openRestyInstallScript,
+		"caddy-install":     caddyInstallScript,
+		"apache-install":    apacheInstallScript,
+		"nginx-uninstall":   nginxUninstallScript,
+		"openresty-uninst":  openRestyUninstallScript,
+		"caddy-uninstall":   caddyUninstallScript,
+		"apache-uninstall":  apacheUninstallScript,
+	}
+	for name, script := range scripts {
+		cmd := exec.Command(bash, "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s 脚本语法错误: %v\n%s", name, err, out)
+		}
+	}
+}
 
 func caddyEngine() websrv.Engine {
 	return websrv.Engine{Name: websrv.Caddy, Family: websrv.FamilyCaddy, LogDir: "/var/log/caddy", SiteConfDir: "/etc/caddy/conf.d", SiteConfExt: ".caddy"}

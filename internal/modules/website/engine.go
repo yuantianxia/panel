@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -378,7 +379,9 @@ type confRunner struct {
 // 非 nginx 引擎在生产路径上按引擎构造命令。
 func (m *Module) engineRunner(e websrv.Engine) confRunner {
 	r := m.siteRuntime()
-	if e.Family == websrv.FamilyNginx {
+	// 仅 nginx 主引擎走 siteRuntime（legacy 语义锚定系统 nginx 的二进制与 conf 目录）；
+	// openresty 同属 nginx 家族但二进制/conf 目录各是各的，走下方引擎自身路径
+	if e.Name == websrv.Nginx {
 		return confRunner{
 			dir:     r.dir,
 			check:   func() error { return r.run("-t") },
@@ -405,7 +408,7 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 		dir: e.SiteConfDir,
 		check: func() error {
 			if e.Family == websrv.FamilyCaddy {
-				m.healCaddyLogOwnership(e) // validate（root）要打开日志 writer，先保目录在
+				m.healCaddyOwnership(e) // validate（root）要打开日志 writer，先保目录在
 			}
 			out, err := e.CheckConfig()
 			if err != nil {
@@ -416,7 +419,7 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 		signal: func() error {
 			if e.Family == websrv.FamilyCaddy {
 				// validate 刚以 root 属主创建/打开过日志文件，reload 前归还 caddy
-				m.healCaddyLogOwnership(e)
+				m.healCaddyOwnership(e)
 			}
 			out, err := e.ReloadSignal()
 			if err != nil {
@@ -459,7 +462,42 @@ func (m *Module) ensureEngineAssets(e websrv.Engine) error {
 func (m *Module) ensureNginxFamilyAssets(e websrv.Engine) error {
 	nginxLifecycleMu.Lock()
 	defer nginxLifecycleMu.Unlock()
+	if e.Name == websrv.OpenResty {
+		// 官方 openresty 包的 nginx.conf 默认不含 conf.d include（Debian nginx 自带），
+		// 缺它面板写入 conf/conf.d 的站点配置全部不生效（真机 0.42.191 验证）
+		if err := m.ensureOpenRestyInclude(e); err != nil {
+			return err
+		}
+	}
 	return m.ensureLogFormatFor(e, e.Name == websrv.Nginx)
+}
+
+// openRestyHTTPBlockRe 定位 nginx.conf 的 http { 块首；includeRe 判定 include 已存在。
+var (
+	openRestyHTTPBlockRe = regexp.MustCompile(`(?m)^[\t ]*http\b[^\{]*\{`)
+	nginxConfIncludeRe   = regexp.MustCompile(`(?m)^\s*include\s+conf\.d/\*\.conf\s*;`)
+)
+
+// ensureOpenRestyInclude 往 openresty 的 nginx.conf http 块首幂等插入 include conf.d/*.conf。
+func (m *Module) ensureOpenRestyInclude(e websrv.Engine) error {
+	confFile := strings.TrimSuffix(e.SiteConfDir, "/conf.d") + "/nginx.conf"
+	data, err := os.ReadFile(confFile)
+	if err != nil {
+		if m.runtime != nil {
+			return nil // 测试注入且文件缺失：保持资产保障静默跳过语义
+		}
+		return err
+	}
+	content := string(data)
+	if nginxConfIncludeRe.MatchString(content) {
+		return nil
+	}
+	loc := openRestyHTTPBlockRe.FindStringIndex(content)
+	if loc == nil {
+		return fmt.Errorf("%s 中未找到 http 块，无法插入 conf.d include", confFile)
+	}
+	updated := content[:loc[1]] + "\n    include conf.d/*.conf;" + content[loc[1]:]
+	return atomicConfigWrite(confFile, []byte(updated), 0o644)
 }
 
 // ensureLogFormatFor 写入/校准日志格式定义文件并按需升级存量 conf（幂等）。
@@ -538,33 +576,65 @@ func (m *Module) ensureLogFormatFor(e websrv.Engine, legacyUpgrade bool) error {
 	return nil
 }
 
-// healCaddyLogOwnership 把 caddy 日志目录整体归还 caddy 用户（幂等、best-effort）。
-// 面板以 root 跑 caddy validate 时会以 root 属主创建站点访问日志文件，reload
-// 把配置发给 caddy 实例（caddy 用户）后打开该文件即 permission denied——
-// 这是「check 通过但 reload 失败」的根因。check/reload 前都调用本函数归还。
-func (m *Module) healCaddyLogOwnership(e websrv.Engine) {
+// healCaddyOwnership 把 caddy 进程（caddy 用户）需要读取的面板资产归还 caddy
+// （幂等、best-effort，check/reload 前都调用）：
+// ① 日志目录——check 时 validate（面板 root 身份）会以 root 属主创建站点日志
+//
+//	文件，reload 前不归还实例就打不开（permission denied）；
+//
+// ② certs-managed 证书托管树——写入侧统一 root 私密权限（0700/0600），站点
+//
+//	conf 的 tls 行引用证书路径，caddy 实例加载证书必须可读。
+//
+// nginx/openresty/apache 主进程以 root 运行，不受属主影响。
+func (m *Module) healCaddyOwnership(e websrv.Engine) {
 	if m.runtime != nil {
 		return // 测试注入不碰真实 FS
 	}
-	if err := os.MkdirAll(e.LogDir, 0o755); err != nil {
-		return
+	uid, gid, ok := caddyUIDGID()
+	if !ok {
+		uid, gid = -1, -1 // caddy 未装（或无此用户）：只保目录存在
 	}
+	healTreeOwner(e.LogDir, uid, gid)
+	healTreeOwner(filepath.Join(m.dataDir, "certs-managed"), uid, gid)
+}
+
+// caddyUIDGID 解析 caddy 用户 uid/gid；用户不存在（未安装）时返回 false。
+func caddyUIDGID() (int, int, bool) {
 	u, err := user.Lookup("caddy")
 	if err != nil {
-		return
+		return 0, 0, false
 	}
 	uid, uerr := strconv.Atoi(u.Uid)
 	gid, gerr := strconv.Atoi(u.Gid)
 	if uerr != nil || gerr != nil {
+		return 0, 0, false
+	}
+	return uid, gid, true
+}
+
+// healTreeOwner 整棵目录树 chown 给目标用户（目录缺失先创建；uid<0 仅建目录
+// 不改属主），单点失败不阻断。
+func healTreeOwner(dir string, uid, gid int) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	_ = os.Chown(e.LogDir, uid, gid)
-	entries, err := os.ReadDir(e.LogDir)
+	if uid >= 0 {
+		_ = os.Chown(dir, uid, gid)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, en := range entries {
-		_ = os.Chown(filepath.Join(e.LogDir, en.Name()), uid, gid)
+		p := filepath.Join(dir, en.Name())
+		if en.IsDir() {
+			healTreeOwner(p, uid, gid)
+			continue
+		}
+		if uid >= 0 {
+			_ = os.Chown(p, uid, gid)
+		}
 	}
 }
 
@@ -573,7 +643,7 @@ func (m *Module) healCaddyLogOwnership(e websrv.Engine) {
 // conf.d import 行（缺失时追加，校验失败回滚）。
 func (m *Module) ensureCaddyAssets(e websrv.Engine) error {
 	_ = os.MkdirAll(e.SiteConfDir, 0o755)
-	m.healCaddyLogOwnership(e)
+	m.healCaddyOwnership(e)
 	mainConf := "/etc/caddy/Caddyfile"
 	data, err := os.ReadFile(mainConf)
 	if err != nil {
@@ -644,17 +714,18 @@ const nginxInstallScript = `if command -v apt-get >/dev/null 2>&1; then apt-get 
 const openRestyInstallScript = `set -e
 if command -v apt-get >/dev/null 2>&1; then
   . /etc/os-release
+  # openresty.org 2026-12 重构 debian 仓库：组件名 main→openresty（ubuntu 未变），取错组件 apt 装不到包
   case "${ID:-}" in
-    ubuntu) repo="ubuntu" ;;
-    debian) repo="debian" ;;
+    ubuntu) repo="ubuntu"; comp="main" ;;
+    debian) repo="debian"; comp="openresty" ;;
     *) echo "OpenResty 官方仓库仅支持 ubuntu/debian（当前: ${ID:-unknown}），请手动安装"; exit 1 ;;
   esac
   codename="${VERSION_CODENAME:-$(lsb_release -sc 2>/dev/null)}"
-  [ -n "$codename" ] || { echo "无法识别发行版代号"; exit 1 }
+  [ -n "$codename" ] || { echo "无法识别发行版代号"; exit 1; }
   install -d /usr/share/keyrings
   curl -fsSL https://openresty.org/package/pubkey.gpg -o /tmp/openresty.pubkey
   gpg --dearmor --yes -o /usr/share/keyrings/openresty.gpg /tmp/openresty.pubkey
-  echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/$repo $codename main" > /etc/apt/sources.list.d/openresty.list
+  echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/$repo $codename $comp" > /etc/apt/sources.list.d/openresty.list
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y openresty
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then

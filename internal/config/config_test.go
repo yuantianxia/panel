@@ -1,7 +1,6 @@
 package config
 
 import (
-
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,6 +49,7 @@ func TestLoadAcmeFirstBoot(t *testing.T) {
 		t.Fatal("Save(false) 后重新 Load 应为 false")
 	}
 }
+
 // SEC-09：空/截断配置与缺少安全入口的配置必须拒绝静默降级，不以默认值无声启动。
 func TestLoadRejectsBlankAndEntranceless(t *testing.T) {
 	dir := t.TempDir()
@@ -81,6 +81,34 @@ func TestLoadRejectsBlankAndEntranceless(t *testing.T) {
 	data, rerr := os.ReadFile(p1)
 	if rerr != nil || string(data) != "   \n" {
 		t.Fatal("拒绝启动后原配置文件应保持不变")
+	}
+}
+
+// 相对 data_dir 在 Load 时解析成绝对路径：证书路径会写进站点表与引擎 conf，
+// 引擎进程 CWD 与面板不同，相对路径在引擎侧打不开文件（0.42.190 真机 bug）。
+func TestLoadResolvesRelativeDataDir(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte("server:\n  listen: :27958\n  entrance: 02b93ca4\ndata_dir: data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(origWD)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(cfg.DataDir) {
+		t.Fatalf("相对 data_dir 应解析为绝对路径，实际 %q", cfg.DataDir)
+	}
+	if want := filepath.Join(dir, "data"); cfg.DataDir != want {
+		t.Fatalf("data_dir 应按 CWD 解析为 %q，实际 %q", want, cfg.DataDir)
 	}
 }
 
