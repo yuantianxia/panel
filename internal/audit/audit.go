@@ -177,6 +177,7 @@ var opRules = []struct {
 	{regexp.MustCompile(`^POST /api/sites/nginx/install$`), "安装 Nginx"},
 	{regexp.MustCompile(`^POST /api/sites/webservers/[^/]+/action$`), "Web 服务器服务操作"},
 	{regexp.MustCompile(`^POST /api/sites/webservers/[^/]+/install$`), "安装 Web 服务器"},
+	{regexp.MustCompile(`^POST /api/sites/webservers/[^/]+/uninstall$`), "卸载 Web 服务器"},
 	{regexp.MustCompile(`^POST /api/sites/webservers/[^/]+/config/save$`), "保存 Web 服务器配置"},
 	{regexp.MustCompile(`^POST /api/sites/import$`), "扫描导入网站"},
 	{regexp.MustCompile(`^(POST|DELETE|PUT) /api/dbmgr/`), "数据库管理操作"},

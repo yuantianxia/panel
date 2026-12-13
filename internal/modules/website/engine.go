@@ -524,16 +524,18 @@ func (m *Module) ensureLogFormatFor(e websrv.Engine, legacyUpgrade bool) error {
 		return fmt.Errorf("配置校验失败，已回滚: %v", err)
 	}
 	if running, known := r.running(); known && !running {
-		slog.Warn(e.Label+" 未运行，日志格式升级已写入（启动后生效），跳过 reload")
+		slog.Warn(e.Label + " 未运行，日志格式升级已写入（启动后生效），跳过 reload")
 	} else if err := r.signal(); err != nil {
 		slog.Warn("日志格式升级后 reload 失败（重启后生效）", "engine", e.Name, "err", err)
 	}
 	return nil
 }
 
-// ensureCaddyAssets Caddy：日志目录（caddy 用户可写）+ 主 Caddyfile 的
+// ensureCaddyAssets Caddy：站点 conf 目录（官方包不预置 conf.d，缺失会让
+// 站点保存的暂存写入直接失败）+ 日志目录（caddy 用户可写）+ 主 Caddyfile 的
 // conf.d import 行（缺失时追加，校验失败回滚）。
 func (m *Module) ensureCaddyAssets(e websrv.Engine) error {
+	_ = os.MkdirAll(e.SiteConfDir, 0o755)
 	_ = os.MkdirAll(e.LogDir, 0o755)
 	if u, err := user.Lookup("caddy"); err == nil {
 		if uid, uerr := strconv.Atoi(u.Uid); uerr == nil {
@@ -582,6 +584,7 @@ LogFormat "%a %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agenti}\" xff=\"%{
 // conf.d 按字典序加载，clupanel-logformat 先于 clupanel_<site> 生效）+ Debian
 // 必需模块启用。
 func (m *Module) ensureApacheAssets(e websrv.Engine) error {
+	_ = os.MkdirAll(e.SiteConfDir, 0o755)
 	_ = os.MkdirAll(e.LogDir, 0o755)
 	if strings.Contains(e.Binary, "apache2") {
 		if out, code, err := execx.Run("website", 30*time.Second, "a2enmod", "-q", "ssl", "proxy", "proxy_http", "proxy_fcgi", "rewrite", "headers", "remoteip"); err != nil || code != 0 {
@@ -670,6 +673,89 @@ func installScriptFor(name string) (string, bool) {
 		return caddyInstallScript, true
 	case websrv.Apache:
 		return apacheInstallScript, true
+	}
+	return "", false
+}
+
+// ---- 卸载 ----
+// 卸载脚本：停服务 → 包管理器逐包 purge（候选包逐个尝试，避免单个不存在的
+// 包名让整条 apt 命令中止）→ 清理面板添加的软件源 → 清理面板生成的站点 conf。
+// 不动网站根目录/证书/日志；面板站点仍绑定时后端先拒绝（见 engineUninstall）。
+
+const nginxUninstallScript = `set -e
+systemctl disable --now nginx 2>/dev/null || true
+if command -v apt-get >/dev/null 2>&1; then
+  for p in nginx nginx-common nginx-core nginx-full nginx-light nginx-extras nginx-data; do DEBIAN_FRONTEND=noninteractive apt-get purge -y "$p" 2>/dev/null || true; done
+  DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || true
+elif command -v dnf >/dev/null 2>&1; then
+  dnf remove -y nginx || true
+elif command -v yum >/dev/null 2>&1; then
+  yum remove -y nginx || true
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+rm -f /etc/nginx/conf.d/clupanel_*.conf /etc/nginx/conf.d/clupanel_*.conf.off 2>/dev/null || true`
+
+const openRestyUninstallScript = `set -e
+systemctl disable --now openresty 2>/dev/null || true
+if command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get purge -y openresty 2>/dev/null || true
+  DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || true
+  rm -f /etc/apt/sources.list.d/openresty.list /usr/share/keyrings/openresty.gpg
+elif command -v dnf >/dev/null 2>&1; then
+  dnf remove -y openresty || true
+  rm -f /etc/yum.repos.d/openresty.repo
+elif command -v yum >/dev/null 2>&1; then
+  yum remove -y openresty || true
+  rm -f /etc/yum.repos.d/openresty.repo
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+rm -f /usr/local/openresty/nginx/conf/conf.d/clupanel_*.conf 2>/dev/null || true`
+
+const caddyUninstallScript = `set -e
+systemctl disable --now caddy 2>/dev/null || true
+if command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get purge -y caddy 2>/dev/null || true
+  DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || true
+  rm -f /etc/apt/sources.list.d/caddy-stable.list /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+elif command -v dnf >/dev/null 2>&1; then
+  dnf remove -y caddy || true
+  rm -f /etc/yum.repos.d/caddy.repo
+elif command -v yum >/dev/null 2>&1; then
+  yum remove -y caddy || true
+  rm -f /etc/yum.repos.d/caddy.repo
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+rm -f /etc/caddy/conf.d/clupanel_*.caddy /etc/caddy/conf.d/clupanel_*.caddy.off 2>/dev/null || true`
+
+const apacheUninstallScript = `set -e
+if command -v apt-get >/dev/null 2>&1; then
+  systemctl disable --now apache2 2>/dev/null || true
+  for p in apache2 apache2-bin apache2-data apache2-utils; do DEBIAN_FRONTEND=noninteractive apt-get purge -y "$p" 2>/dev/null || true; done
+  DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || true
+elif command -v dnf >/dev/null 2>&1; then
+  systemctl disable --now httpd 2>/dev/null || true
+  dnf remove -y httpd mod_ssl || true
+elif command -v yum >/dev/null 2>&1; then
+  systemctl disable --now httpd 2>/dev/null || true
+  yum remove -y httpd mod_ssl || true
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi
+rm -f /etc/apache2/conf-enabled/clupanel_*.conf /etc/httpd/conf.d/clupanel_*.conf 2>/dev/null || true`
+
+func uninstallScriptFor(name string) (string, bool) {
+	switch name {
+	case websrv.Nginx:
+		return nginxUninstallScript, true
+	case websrv.OpenResty:
+		return openRestyUninstallScript, true
+	case websrv.Caddy:
+		return caddyUninstallScript, true
+	case websrv.Apache:
+		return apacheUninstallScript, true
 	}
 	return "", false
 }

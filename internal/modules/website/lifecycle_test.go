@@ -588,6 +588,19 @@ func TestGenConfErrorPage(t *testing.T) {
 	}
 }
 
+// TestAtomicConfigWriteCreatesMissingDir conf.d 等非发行版预置目录缺失时，
+// 暂存写入应自动创建父目录（2026-12-13 caddy 站点保存报 no such file 的根因）。
+func TestAtomicConfigWriteCreatesMissingDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conf.d", "clupanel_x.caddy")
+	if err := atomicConfigWrite(path, []byte("new"), 0o644); err != nil {
+		t.Fatalf("父目录缺失应自动创建: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "new" {
+		t.Fatalf("write mismatch: %s %v", data, err)
+	}
+}
+
 func TestAtomicConfigWriteFailurePreservesOldFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "site.conf")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {

@@ -39,10 +39,10 @@ type Engine struct {
 	Label       string   `json:"label"`
 	Unit        string   `json:"unit"`
 	Family      string   `json:"family"`
-	Binary      string   `json:"-"`         // 探测命中的主二进制（未安装为空）
-	SiteConfDir string   `json:"conf_dir"`  // 站点配置目录
-	SiteConfExt string   `json:"conf_ext"`  // ".conf" | ".caddy"
-	LogDir      string   `json:"log_dir"`   // 站点访问日志目录
+	Binary      string   `json:"-"`           // 探测命中的主二进制（未安装为空）
+	SiteConfDir string   `json:"conf_dir"`    // 站点配置目录
+	SiteConfExt string   `json:"conf_ext"`    // ".conf" | ".caddy"
+	LogDir      string   `json:"log_dir"`     // 站点访问日志目录
 	EditorDirs  []string `json:"editor_dirs"` // 配置编辑器允许的目录
 }
 

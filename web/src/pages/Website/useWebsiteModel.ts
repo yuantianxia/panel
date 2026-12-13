@@ -374,6 +374,12 @@ export function useWebsiteModel() {
     setInstalling(name)
     try { await api.post(`/sites/webservers/${name}/install`, {}, { timeout: 600000 }); toast.success(`${engineLabelOf(name)} 安装完成`); void load() } finally { setInstalling('') }
   }
+  const uninstallEngine = async (name: string) => {
+    const label = engineLabelOf(name)
+    try { await confirmBox({ title: `卸载 ${label}`, content: `将从系统卸载 ${label}（包管理器 purge，并清理面板添加的软件源），网站文件与证书保留。仍有站点托管在该引擎时会被拒绝，需先删除或迁移站点。继续？`, okText: '卸载', cancelText: '取消', danger: true }) } catch { return }
+    setActing(`${name}/uninstall`)
+    try { await api.post(`/sites/webservers/${name}/uninstall`, {}, { timeout: 600000 }); toast.success(`${label} 已卸载`); void load() } finally { setActing('') }
+  }
   const importScan = async (engine = 'nginx') => {
     try { await confirmBox({ title: '同步系统站点', content: '扫描系统 Nginx 家族配置目录（conf.d / sites-enabled），把已有站点导入面板管理（面板自建配置跳过，仅 nginx / openresty 支持）。继续？', okText: '继续', cancelText: '取消' }) } catch { return }
     setImporting(true)
@@ -513,7 +519,7 @@ export function useWebsiteModel() {
   return {
     auth, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
     loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, refreshLog, downloadLog, logDlg, setLogDlg, logSite, logType, logContent, logLoading, logEngine, logDirOf, openRoot,
-    acting, importing, engineDo, isActing, installEngine, isInstalling, installing, engines, defaultEngine, engineOf, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
+    acting, importing, engineDo, isActing, installEngine, uninstallEngine, isInstalling, installing, engines, defaultEngine, engineOf, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,

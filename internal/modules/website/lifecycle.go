@@ -70,7 +70,12 @@ func runSiteNginx(args ...string) error {
 
 // atomicConfigWrite 先在同目录暂存、关闭并同步，成功后才替换目标；
 // 暂存名不匹配 *.conf，不会被 nginx 加载。写入失败不截断旧配置。
+// 父目录缺失时自动创建（caddy conf.d 等非发行版预置目录，2026-12-13 实测
+// CreateTemp 因目录缺失把整次保存拖进回滚）。
 func atomicConfigWrite(path string, data []byte, mode os.FileMode) (err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".site-stage-*")
 	if err != nil {
 		return err

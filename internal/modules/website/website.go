@@ -61,9 +61,9 @@ type Site struct {
 	DnsAccountID uint      `gorm:"default:0" json:"dns_account_id"` // 建站/改站自动解析用的 DNS 账户（0=不解析）
 	AccessMode   string    `gorm:"size:8" json:"access_mode"`       // 域名接入模式：direct|cdn|none（''=旧调用方未声明，后端自动异步解析）
 	Enabled      bool      `json:"enabled"`
-	System       bool      `json:"system"`                      // 系统站点（面板反代等），不在网站页显示
-	SourceFile   string    `gorm:"size:256" json:"source_file"` // CLOUD-14：导入站点源配置（接管后指向备份路径）
-	Antimap      bool      `json:"antimap"`                     // 反测绘与蜜罐规则（genConf 注入 snippets/antimap-server.conf，站点管理 API 维护）
+	System       bool      `json:"system"`                        // 系统站点（面板反代等），不在网站页显示
+	SourceFile   string    `gorm:"size:256" json:"source_file"`   // CLOUD-14：导入站点源配置（接管后指向备份路径）
+	Antimap      bool      `json:"antimap"`                       // 反测绘与蜜罐规则（genConf 注入 snippets/antimap-server.conf，站点管理 API 维护）
 	RealIPHeader string    `gorm:"size:64" json:"real_ip_header"` // 客户端真实 IP 请求头（CDN 透传 realip；空=不启用），如 X-Forwarded-For
 	RealIPFrom   string    `gorm:"size:256" json:"real_ip_from"`  // realip 信任网段（空格分隔 IP/CIDR；空=信任所有来源）
 	CreatedAt    time.Time `json:"created_at"`
@@ -113,6 +113,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/webservers", webserversStatus)
 	g.POST("/webservers/:name/action", engineAction)
 	g.POST("/webservers/:name/install", m.engineInstall)
+	g.POST("/webservers/:name/uninstall", m.engineUninstall)
 	g.GET("/webservers/:name/configs", m.engineConfigList)
 	g.GET("/webservers/:name/config", m.engineConfigRead)
 	g.POST("/webservers/:name/config/save", m.engineConfigSave)
@@ -189,7 +190,6 @@ func validIPField(f string) bool {
 // 文件名用中划线，避开站点 conf 的 clupanel_<name>.conf 命名空间。
 const logFormatFile = "clupanel-logformat.conf"
 
-
 // logFormatContent combined 基础上追加 xff 字段：CDN 回源时 $remote_addr 是
 // CDN 节点 IP，X-Forwarded-For 的最左侧非内网 IP 才是真实访客。
 const logFormatContent = `# 云枢面板：站点访问日志格式（combined + X-Forwarded-For，识别 CDN 接入的真实访客 IP）
@@ -201,7 +201,6 @@ log_format clupanel '$remote_addr - $remote_user [$time_local] '
 
 // accLogPlainRe 匹配「未指定格式名」的站点 access_log 行（已带 clupanel 的不匹配）。
 var accLogPlainRe = regexp.MustCompile(`(?m)^(\s*)access_log\s+(/var/log/nginx/clupanel_[^\s;]+\.access\.log)\s*;`)
-
 
 // EnsureLogFormat 确保 Nginx 站点日志使用带 X-Forwarded-For 的 clupanel 格式
 // （幂等，可重复调用）：写 conf.d/clupanel-logformat.conf、存量站点 conf
@@ -364,6 +363,41 @@ func (m *Module) engineInstall(c *gin.Context) {
 	if e, rerr := websrv.Resolve(c.Param("name")); rerr == nil {
 		m.postInstall(e)
 	}
+}
+
+// engineUninstall 卸载指定引擎（POST /sites/webservers/:name/uninstall）。
+// 仍有站点托管在该引擎时拒绝（提示先删除/迁移）；包管理器逐包 purge +
+// 清理面板软件源与站点 conf，不动网站根目录。耗时较长，超时 10 分钟。
+func (m *Module) engineUninstall(c *gin.Context) {
+	e, err := websrv.Resolve(c.Param("name"))
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return
+	}
+	script, ok := uninstallScriptFor(e.Name)
+	if !ok {
+		core.Err(c, 404, "未知的 Web 服务器引擎: "+e.Name)
+		return
+	}
+	if !e.Installed() {
+		core.Err(c, 400, e.Label+" 未安装")
+		return
+	}
+	nginxLifecycleMu.Lock()
+	defer nginxLifecycleMu.Unlock()
+	var bound int64
+	m.db.Model(&Site{}).Where("web_server = ?", e.Name).Count(&bound)
+	if bound > 0 {
+		core.Err(c, 400, fmt.Sprintf("仍有 %d 个站点托管在 %s：请先删除这些站点，或把站点迁移到其他引擎后再卸载", bound, e.Label))
+		return
+	}
+	out, code, err := execx.RunShell("website:uninstall", 10*time.Minute, script)
+	if err != nil {
+		core.Err(c, 500, fmt.Sprintf("卸载失败(exit %d): %s", code, out))
+		return
+	}
+	slog.Info("Web 服务器已卸载", "engine", e.Name, "by", c.GetString("user"))
+	core.OK(c, nil)
 }
 
 func (m *Module) list(c *gin.Context) {

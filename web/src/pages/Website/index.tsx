@@ -197,6 +197,7 @@ export default function WebsitePage() {
                   <>
                     {engine.running ? <Button size="sm" loading={model.isActing(engine.name, 'reload')} onClick={() => void model.engineDo(engine.name, 'reload')}>重载</Button> : null}
                     <DropdownMenu trigger={<>操作<ChevronDown className="size-3" /></>} triggerDisabled={!!model.acting} items={engineMoreItems(engine)} onAction={(id) => { if (id === 'configs') model.openConfigs(engine.name); else if (id === 'import') void model.importScan(engine.name); else void model.engineDo(engine.name, id) }} />
+                    <Button size="sm" type="danger-ghost" loading={model.isActing(engine.name, 'uninstall')} onClick={() => void model.uninstallEngine(engine.name)}>卸载</Button>
                   </>
                 )}
               </div>
