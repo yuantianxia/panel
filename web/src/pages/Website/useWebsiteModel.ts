@@ -19,6 +19,11 @@ export interface AccessRow { domain: string; dns: string; cdn: string; ok: boole
 export interface CertResult { ok: boolean; text: string }
 export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean; web_server?: string }
 export interface EngineRow { name: string; label: string; family: string; unit: string; installed: boolean; version: string; conf_dir: string; conf_dir_ok: boolean; log_dir: string; running: boolean; running_known: boolean }
+export interface InstallOption { branch: string; label: string; desc?: string }
+export interface InstallOptionsPayload {
+  region: string; ip?: string
+  engines: Record<string, { options: InstallOption[]; mirror: boolean; source: string }>
+}
 
 // 引擎展示名与派生状态（/sites/webservers 行 → 状态条 / 徽标 / 校验提示文案）
 export function engineLabelOf(name?: string): string {
@@ -34,6 +39,14 @@ export function engineTone(e?: EngineRow | null): 'ok' | 'warn' | 'danger' {
 }
 export function engineCheckHint(name?: string): string {
   return ({ nginx: 'nginx -t', openresty: 'nginx -t', tengine: 'nginx -t', caddy: 'caddy validate', apache: 'apachectl configtest' } as Record<string, string>)[name || 'nginx'] || '配置校验'
+}
+
+// 安装弹窗的地域提示：region 为后端探测的服务器出口位置（cn/intl/unknown）
+export function installRegionText(payload: InstallOptionsPayload | null): string {
+  if (!payload) return '正在检测服务器位置…'
+  if (payload.region === 'cn') return `已检测服务器出口 IP ${payload.ip || ''} 位于中国大陆，自动模式使用镜像站（中科大）`
+  if (payload.region === 'intl') return '已检测服务器位于海外，自动模式使用官方源'
+  return '未能检测服务器位置，自动模式使用官方源'
 }
 
 // 请求头（CDN 真实 IP）预设：覆盖主流 CDN 透传头，其余走「自定义…」
@@ -102,7 +115,12 @@ export function useWebsiteModel() {
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState<SiteForm>(emptyForm)
   const [acting, setActing] = useState('') // `${engine}/${action}`：per-engine 操作 loading
-  const [installing, setInstalling] = useState('') // 正在安装的引擎名，'' = 空闲
+  const [instDlg, setInstDlg] = useState(false)
+  const [instEngine, setInstEngine] = useState('')
+  const [instOpts, setInstOpts] = useState<InstallOptionsPayload | null>(null)
+  const [instBranch, setInstBranch] = useState('')
+  const [instSource, setInstSource] = useState('auto')
+  const [instBusy, setInstBusy] = useState(false)
   const [importing, setImporting] = useState(false)
   const [arDlg, setArDlg] = useState(false)
   const [arRows, setArRows] = useState<AccessRow[]>([])
@@ -361,7 +379,27 @@ export function useWebsiteModel() {
   const downloadLog = () => { if (logSiteId) window.open(`/api/sites/${logSiteId}/log/download?type=${logType}`) }
   const openRoot = (site: Site) => void page.navigate('/files?path=' + encodeURIComponent(String(site.root || '')))
   const isActing = (name: string, action: string) => acting === `${name}/${action}`
-  const isInstalling = (name: string) => installing === name
+  // 安装弹窗：打开即拉取各引擎版本分支与服务器地域（后端 30 分钟缓存探测结果）
+  const instEngineMeta = instOpts?.engines?.[instEngine] || null
+  const openInstall = async (name: string) => {
+    setInstEngine(name); setInstDlg(true); setInstOpts(null); setInstBranch(''); setInstSource('auto')
+    try {
+      const data = await api.get('/sites/webservers/install-options') as InstallOptionsPayload
+      setInstOpts(data)
+      const eng = data.engines?.[name]
+      if (eng?.options?.length) setInstBranch(eng.options[0].branch)
+    } catch { setInstOpts(null) }
+  }
+  const confirmInstall = async () => {
+    if (!instOpts || instBusy) return
+    setInstBusy(true)
+    try {
+      await api.post(`/sites/webservers/${instEngine}/install`, { branch: instBranch, source: instSource }, { timeout: 600000 })
+      toast.success(`${engineLabelOf(instEngine)} 安装完成`)
+      setInstDlg(false)
+      void load()
+    } finally { setInstBusy(false) }
+  }
   const engineDo = async (name: string, action: string) => {
     const label = engineLabelOf(name)
     if (action === 'stop') { try { await confirmBox({ title: '停止确认', content: `停止 ${label} 后由其托管的网站将无法访问，继续？`, okText: '停止', cancelText: '取消', danger: true }) } catch { return } }
@@ -369,10 +407,6 @@ export function useWebsiteModel() {
     else if (action === 'activate') { try { await confirmBox({ title: '切换确认', content: `切换到 ${label} 前会自动停止占用 80/443 端口的其他引擎，确认切换？`, okText: '切换', cancelText: '取消' }) } catch { return } }
     setActing(`${name}/${action}`)
     try { await api.post(`/sites/webservers/${name}/action`, { action }, { timeout: 120000 }); toast.success(`${label} ${({ start: '已启动', stop: '已停止', restart: '已重启', reload: '已重载', activate: '已切换' } as Record<string, string>)[action] || '操作完成'}`); void load() } finally { setActing('') }
-  }
-  const installEngine = async (name: string) => {
-    setInstalling(name)
-    try { await api.post(`/sites/webservers/${name}/install`, {}, { timeout: 600000 }); toast.success(`${engineLabelOf(name)} 安装完成`); void load() } finally { setInstalling('') }
   }
   const uninstallEngine = async (name: string) => {
     const label = engineLabelOf(name)
@@ -520,7 +554,8 @@ export function useWebsiteModel() {
   return {
     auth, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
     loading, load, dlg, setDlg, saving, form, updateForm, updateExtra, openCreate, openEdit, save, toggle, del, viewLog, refreshLog, downloadLog, logDlg, setLogDlg, logSite, logType, logContent, logLoading, logEngine, logDirOf, openRoot,
-    acting, importing, engineDo, isActing, installEngine, uninstallEngine, isInstalling, installing, engines, defaultEngine, engineOf, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
+    acting, importing, engineDo, isActing, uninstallEngine, engines, defaultEngine, engineOf, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
+    instDlg, setInstDlg, instEngine, instOpts, instEngineMeta, instBranch, setInstBranch, instSource, setInstSource, instBusy, openInstall, confirmInstall,
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,

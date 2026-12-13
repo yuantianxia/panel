@@ -710,34 +710,81 @@ func (m *Module) ensureApacheAssets(e websrv.Engine) error {
 
 // ---- 安装 ----
 
-// nginxInstallScript apt/dnf/yum 安装 nginx（历史脚本，保持原行为）。
-const nginxInstallScript = `if command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx; elif command -v dnf >/dev/null 2>&1; then dnf install -y nginx && systemctl enable --now nginx; elif command -v yum >/dev/null 2>&1; then yum install -y nginx && systemctl enable --now nginx; else echo "未找到 apt-get/dnf/yum"; exit 1; fi`
+// nginxInstallScript 从 nginx.org 仓库安装 nginx（branch: stable 稳定分支 /
+// mainline 主线分支；source: official 官方源 / mirror 中科大 USTC 镜像）。
+// 分支与镜像都以仓库 URL 路径区分：官方 https://nginx.org/packages[/mainline]/<distro>，
+// 镜像 https://mirrors.ustc.edu.cn/nginx[/mainline]/<distro>。nginx.org 包与
+// 发行版包同名同路径（/etc/nginx、conf.d、nginx.service），站点目录语义不变；
+// 版本号高于发行版包，apt/dnf 自然选中。branch/source 是枚举校验后的常量，直接拼接无注入面。
+func nginxInstallScript(branch, source string) string {
+	base := "https://nginx.org/packages"
+	key := base + "/keys/nginx_signing.key"
+	if source == srcMirror {
+		base = "https://mirrors.ustc.edu.cn/nginx"
+		key = base + "/keys/nginx_signing.key"
+	}
+	if branch == branchMainline {
+		base += "/mainline"
+	}
+	return `set -e
+if command -v nginx >/dev/null 2>&1; then echo "nginx 已安装"; exit 0; fi
+if command -v apt-get >/dev/null 2>&1; then
+  . /etc/os-release
+  case "${ID:-}" in ubuntu|debian) ;; *) echo "nginx.org 仓库仅支持 ubuntu/debian（当前: ${ID:-unknown}）"; exit 1 ;; esac
+  codename="${VERSION_CODENAME:-$(lsb_release -sc 2>/dev/null)}"
+  [ -n "$codename" ] || { echo "无法识别发行版代号"; exit 1; }
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y curl gnupg2 ca-certificates
+  install -d /usr/share/keyrings
+  curl -fsSL ` + key + ` | gpg --dearmor --yes -o /usr/share/keyrings/nginx-archive-keyring.gpg
+  echo "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] ` + base + `/$ID $codename nginx" > /etc/apt/sources.list.d/nginx.list
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
+elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+  rpm --import ` + key + `
+  printf '[clupanel-nginx]\nname=CluPanel nginx repo\nbaseurl=` + base + `/centos/$releasever/$basearch/\ngpgcheck=1\nenabled=1\nmodule_hotfixes=true\n' > /etc/yum.repos.d/clupanel-nginx.repo
+  if command -v dnf >/dev/null 2>&1; then dnf install -y nginx; else yum install -y nginx; fi
+else
+  echo "未找到 apt-get/dnf/yum"; exit 1
+fi`
+}
 
-const openRestyInstallScript = `set -e
+// openRestyInstallScript 安装 OpenResty（source: official openresty.org /
+// mirror 中科大 USTC 镜像；官方不区分主线/稳定分支，只发最新版）。
+func openRestyInstallScript(source string) string {
+	base := "https://openresty.org/package"
+	key := base + "/pubkey.gpg"
+	if source == srcMirror {
+		base = "https://mirrors.ustc.edu.cn/openresty"
+		key = base + "/pubkey.gpg"
+	}
+	return `set -e
+if command -v openresty >/dev/null 2>&1; then echo "OpenResty 已安装"; exit 0; fi
 if command -v apt-get >/dev/null 2>&1; then
   . /etc/os-release
   # openresty.org 2026-12 重构 debian 仓库：组件名 main→openresty（ubuntu 未变），取错组件 apt 装不到包
   case "${ID:-}" in
     ubuntu) repo="ubuntu"; comp="main" ;;
     debian) repo="debian"; comp="openresty" ;;
-    *) echo "OpenResty 官方仓库仅支持 ubuntu/debian（当前: ${ID:-unknown}），请手动安装"; exit 1 ;;
+    *) echo "OpenResty 仓库仅支持 ubuntu/debian（当前: ${ID:-unknown}），请手动安装"; exit 1 ;;
   esac
   codename="${VERSION_CODENAME:-$(lsb_release -sc 2>/dev/null)}"
   [ -n "$codename" ] || { echo "无法识别发行版代号"; exit 1; }
   install -d /usr/share/keyrings
-  curl -fsSL https://openresty.org/package/pubkey.gpg -o /tmp/openresty.pubkey
+  curl -fsSL ` + key + ` -o /tmp/openresty.pubkey
   gpg --dearmor --yes -o /usr/share/keyrings/openresty.gpg /tmp/openresty.pubkey
-  echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/$repo $codename $comp" > /etc/apt/sources.list.d/openresty.list
+  echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] ` + base + `/$repo $codename $comp" > /etc/apt/sources.list.d/openresty.list
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y openresty
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   elver=$(rpm -E '%{rhel}' 2>/dev/null)
   case "$elver" in 7|8|9) ;; *) echo "不支持的 EL 版本: $elver，请手动安装 OpenResty"; exit 1 ;; esac
-  printf '[openresty]\nname=Official OpenResty Repository\nbaseurl=https://openresty.org/package/centos/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=https://openresty.org/package/pubkey.gpg\n' "$elver" > /etc/yum.repos.d/openresty.repo
+  printf '[openresty]\nname=OpenResty Repository\nbaseurl=` + base + `/centos/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=` + key + `\n' "$elver" > /etc/yum.repos.d/openresty.repo
   if command -v dnf >/dev/null 2>&1; then dnf install -y openresty; else yum install -y openresty; fi
 else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
+}
 
 const caddyInstallScript = `set -e
 if command -v apt-get >/dev/null 2>&1; then
@@ -767,13 +814,21 @@ else
   echo "未找到 apt-get/dnf/yum"; exit 1
 fi`
 
-// tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。固定前缀
+// tengineInstallScript 源码编译安装 Tengine（无发行版仓库）。branch: stable=
+// 长期维护版 3.1.0（官方 tengine.taobao.org，国内直连快）；mainline=主线版
+// 3.2.x（官方只发 GitHub tarball，国内网络可能较慢，无镜像可用）。固定前缀
 // /usr/local/tengine、站点 conf.d 与日志目录由面板接管；装完不启动（安装≠启动），
-// systemd unit 由脚本生成。版本钉 3.1.0：官方 taobao.org 源国内可达且页面在挂，
-// 3.2.x 尚未发布官方 tarball（GitHub 源国内服务器不可靠）。
-const tengineInstallScript = `set -e
+// systemd unit 由脚本生成。
+func tengineInstallScript(branch string) string {
+	ver := "3.1.0"
+	url := "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz"
+	if branch == branchMainline {
+		ver = "3.2.1"
+		url = "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz"
+	}
+	return `set -e
 if [ -x /usr/local/tengine/sbin/nginx ]; then echo "Tengine 已安装"; exit 0; fi
-TE_VER=3.1.0
+TE_VER=` + ver + `
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y gcc make libpcre2-dev zlib1g-dev libssl-dev curl ca-certificates
@@ -786,7 +841,7 @@ else
 fi
 mkdir -p /usr/local/src && cd /usr/local/src
 rm -rf "tengine-$TE_VER"
-curl -fsSL -o /tmp/tengine.tar.gz "https://tengine.taobao.org/download/tengine-$TE_VER.tar.gz"
+curl -fsSL -o /tmp/tengine.tar.gz "` + url + `"
 tar xzf /tmp/tengine.tar.gz -C /usr/local/src && rm -f /tmp/tengine.tar.gz
 cd "/usr/local/src/tengine-$TE_VER"
 ./configure --prefix=/usr/local/tengine \
@@ -819,19 +874,109 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 echo "Tengine 安装完成"`
+}
 
-func installScriptFor(name string) (string, bool) {
+// ---- 安装选项：版本分支 × 安装源 ----
+
+const (
+	branchStable   = "stable"
+	branchMainline = "mainline"
+	branchLatest   = "latest"
+	srcAuto        = "auto"
+	srcOfficial    = "official"
+	srcMirror      = "mirror"
+)
+
+// engineInstallOption 安装选项：版本分支（branch 严格枚举，杜绝脚本注入）。
+type engineInstallOption struct {
+	Branch string `json:"branch"`
+	Label  string `json:"label"`
+	Desc   string `json:"desc"`
+}
+
+// installBranchOptions 每引擎可选版本分支。nginx 官方分 stable/mainline 两分支；
+// tengine 按发布线分长期维护版/主线版；openresty/caddy/apache 只发最新版。
+func installBranchOptions(name string) []engineInstallOption {
 	switch name {
 	case websrv.Nginx:
-		return nginxInstallScript, true
+		return []engineInstallOption{
+			{Branch: branchStable, Label: "稳定版", Desc: "nginx.org 稳定分支，长期维护，生产推荐"},
+			{Branch: branchMainline, Label: "主线版", Desc: "nginx.org 主线分支，新功能先上"},
+		}
+	case websrv.Tengine:
+		return []engineInstallOption{
+			{Branch: branchStable, Label: "长期维护版", Desc: "Tengine 3.1.0，官方源 tengine.taobao.org 直连快"},
+			{Branch: branchMainline, Label: "主线版", Desc: "Tengine 3.2.x，官方只发 GitHub，国内网络可能较慢"},
+		}
 	case websrv.OpenResty:
-		return openRestyInstallScript, true
+		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "官方仓库当前版本，不区分主线/稳定"}}
+	case websrv.Caddy:
+		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "官方 Cloudsmith 仓库当前版本"}}
+	case websrv.Apache:
+		return []engineInstallOption{{Branch: branchLatest, Label: "最新版", Desc: "发行版仓库当前版本"}}
+	}
+	return nil
+}
+
+// engineMirrorSite 有国内镜像站（中科大 USTC）的引擎。tengine 官方源本身在国内、
+// caddy 无成熟镜像、apache 用发行版自带镜像，均不参与镜像切换。
+func engineMirrorSite(name string) bool {
+	switch name {
+	case websrv.Nginx, websrv.OpenResty:
+		return true
+	}
+	return false
+}
+
+// resolveInstallSource 返回实际使用的安装源（official|mirror）。auto：国内出口
+// IP 走镜像站、海外/未知走官方源；手动指定镜像站但引擎无镜像时回落官方源。
+func resolveInstallSource(name, source, region string) string {
+	if !engineMirrorSite(name) {
+		return srcOfficial
+	}
+	switch source {
+	case srcMirror:
+		return srcMirror
+	case srcOfficial:
+		return srcOfficial
+	default: // auto 或空
+		if region == "cn" {
+			return srcMirror
+		}
+		return srcOfficial
+	}
+}
+
+// defaultInstallBranch 默认分支 = 该引擎的首个选项（nginx/tengine 为 stable）。
+func defaultInstallBranch(name string) string {
+	if opts := installBranchOptions(name); len(opts) > 0 {
+		return opts[0].Branch
+	}
+	return branchLatest
+}
+
+// validInstallBranch 用户传入分支必须在选项列表内（严格枚举）。
+func validInstallBranch(name, branch string) bool {
+	for _, o := range installBranchOptions(name) {
+		if o.Branch == branch {
+			return true
+		}
+	}
+	return false
+}
+
+func installScriptFor(name, branch, source string) (string, bool) {
+	switch name {
+	case websrv.Nginx:
+		return nginxInstallScript(branch, source), true
+	case websrv.OpenResty:
+		return openRestyInstallScript(source), true
 	case websrv.Caddy:
 		return caddyInstallScript, true
 	case websrv.Apache:
 		return apacheInstallScript, true
 	case websrv.Tengine:
-		return tengineInstallScript, true
+		return tengineInstallScript(branch), true
 	}
 	return "", false
 }

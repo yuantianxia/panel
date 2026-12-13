@@ -6,6 +6,7 @@ package website
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -111,6 +112,7 @@ func (m *Module) Register(api gin.IRouter) {
 	// 多引擎：全部 Web 服务器状态、按引擎的服务操作/安装/配置编辑
 	//（静态段 webservers 优先于 :id 参数段，与 /panel-proxy 同段共存先例一致）
 	g.GET("/webservers", webserversStatus)
+	g.GET("/webservers/install-options", m.engineInstallOptions)
 	g.POST("/webservers/:name/action", engineAction)
 	g.POST("/webservers/:name/install", m.engineInstall)
 	g.POST("/webservers/:name/uninstall", m.engineUninstall)
@@ -333,7 +335,10 @@ func engineAction(c *gin.Context) {
 }
 
 func (m *Module) nginxInstall(c *gin.Context) {
-	out, code, err := execx.RunShell("website:install", 10*time.Minute, nginxInstallScript)
+	// legacy /sites/nginx/install：与多引擎安装同语义（默认稳定分支 + 按地域选源）
+	branch := defaultInstallBranch(websrv.Nginx)
+	source := resolveInstallSource(websrv.Nginx, srcAuto, detectRegion().Code)
+	out, code, err := execx.RunShell("website:install", 10*time.Minute, nginxInstallScript(branch, source))
 	if err != nil {
 		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
 		return
@@ -346,14 +351,58 @@ func (m *Module) nginxInstall(c *gin.Context) {
 	}
 }
 
+// engineInstallOptions 各引擎可选版本分支、是否支持镜像站，以及按当前服务器
+// 出口地域解析出的实际安装源（GET /sites/webservers/install-options）。
+func (m *Module) engineInstallOptions(c *gin.Context) {
+	region := detectRegion()
+	engines := map[string]gin.H{}
+	for _, name := range websrv.Names() {
+		engines[name] = gin.H{
+			"options": installBranchOptions(name),
+			"mirror":  engineMirrorSite(name),
+			"source":  resolveInstallSource(name, srcAuto, region.Code),
+		}
+	}
+	core.OK(c, gin.H{"region": region.Code, "ip": region.IP, "engines": engines})
+}
+
 // engineInstall 安装指定引擎（POST /sites/webservers/:name/install）。
+// body 可选 {branch, source}：branch 为版本分支（默认各引擎首选项），source 为
+// auto（按服务器出口地域，国内镜像站/海外官方源）、official、mirror。
 // 耗时较长（apt/yum 外呼 + 官方源配置；tengine 为源码编译），超时 10 分钟。
 // openresty 的 apt postinst 会自动起服务：80/443 被其他引擎占用时 postinst 失败
 // → apt exit 100，安装被误判失败。装前停其他引擎、装后恢复原状（安装不切换）；
 // 其余引擎的 postinst 不自动启动（0.42.190 真机实测），不打扰在役站点。
 func (m *Module) engineInstall(c *gin.Context) {
 	name := c.Param("name")
-	script, ok := installScriptFor(name)
+	var req struct {
+		Branch string `json:"branch"`
+		Source string `json:"source"`
+	}
+	if body, err := io.ReadAll(c.Request.Body); err == nil && len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			core.Err(c, 400, "参数解析失败: "+err.Error())
+			return
+		}
+	}
+	branch := req.Branch
+	if branch == "" {
+		branch = defaultInstallBranch(name)
+	}
+	if !validInstallBranch(name, branch) {
+		core.Err(c, 400, "不支持的版本分支: "+branch)
+		return
+	}
+	if req.Source == "" {
+		req.Source = srcAuto
+	}
+	if req.Source != srcAuto && req.Source != srcOfficial && req.Source != srcMirror {
+		core.Err(c, 400, "不支持的安装源: "+req.Source)
+		return
+	}
+	region := detectRegion()
+	source := resolveInstallSource(name, req.Source, region.Code)
+	script, ok := installScriptFor(name, branch, source)
 	if !ok {
 		core.Err(c, 404, "未知的 Web 服务器引擎: "+name)
 		return
@@ -392,7 +441,7 @@ func (m *Module) engineInstall(c *gin.Context) {
 		m.postInstall(e)
 	}
 	warns = append(warns, m.restoreEngines(restore)...)
-	core.OK(c, gin.H{"restore_warnings": warns})
+	core.OK(c, gin.H{"restore_warnings": warns, "branch": branch, "source": source})
 }
 
 // restoreEngines 恢复安装前处于运行状态的引擎（best-effort，失败进告警不阻断）。

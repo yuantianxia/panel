@@ -17,16 +17,21 @@ func TestEngineShellScriptsParse(t *testing.T) {
 		t.Skip("bash 不可用，跳过脚本语法检查")
 	}
 	scripts := map[string]string{
-		"nginx-install":     nginxInstallScript,
-		"openresty-install": openRestyInstallScript,
-		"tengine-install":   tengineInstallScript,
-		"caddy-install":     caddyInstallScript,
-		"apache-install":    apacheInstallScript,
-		"nginx-uninstall":   nginxUninstallScript,
-		"openresty-uninst":  openRestyUninstallScript,
-		"tengine-uninst":    tengineUninstallScript,
-		"caddy-uninstall":   caddyUninstallScript,
-		"apache-uninstall":  apacheUninstallScript,
+		"nginx-install-stable-official": nginxInstallScript(branchStable, srcOfficial),
+		"nginx-install-stable-mirror":   nginxInstallScript(branchStable, srcMirror),
+		"nginx-install-mainline-offic":  nginxInstallScript(branchMainline, srcOfficial),
+		"nginx-install-mainline-mirror": nginxInstallScript(branchMainline, srcMirror),
+		"openresty-install-official":    openRestyInstallScript(srcOfficial),
+		"openresty-install-mirror":      openRestyInstallScript(srcMirror),
+		"tengine-install-stable":        tengineInstallScript(branchStable),
+		"tengine-install-mainline":      tengineInstallScript(branchMainline),
+		"caddy-install":                 caddyInstallScript,
+		"apache-install":                apacheInstallScript,
+		"nginx-uninstall":               nginxUninstallScript,
+		"openresty-uninst":              openRestyUninstallScript,
+		"tengine-uninst":                tengineUninstallScript,
+		"caddy-uninstall":               caddyUninstallScript,
+		"apache-uninstall":              apacheUninstallScript,
 	}
 	for name, script := range scripts {
 		cmd := exec.Command(bash, "-n")
@@ -34,6 +39,105 @@ func TestEngineShellScriptsParse(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s 脚本语法错误: %v\n%s", name, err, out)
 		}
+	}
+}
+
+// TestInstallBranchSourceOptions 版本分支 × 安装源：选项清单、枚举校验、
+// 按地域选源、脚本内容按分支/源分发。
+func TestInstallBranchSourceOptions(t *testing.T) {
+	if n := len(installBranchOptions(websrv.Nginx)); n != 2 {
+		t.Fatalf("nginx 应有 stable/mainline 两个分支选项，got %d", n)
+	}
+	if n := len(installBranchOptions(websrv.Tengine)); n != 2 {
+		t.Fatalf("tengine 应有 stable/mainline 两个分支选项，got %d", n)
+	}
+	for _, name := range []string{websrv.OpenResty, websrv.Caddy, websrv.Apache} {
+		if n := len(installBranchOptions(name)); n != 1 {
+			t.Fatalf("%s 应只有最新版一个选项，got %d", name, n)
+		}
+	}
+	if !validInstallBranch(websrv.Nginx, branchMainline) || !validInstallBranch(websrv.Nginx, branchStable) {
+		t.Fatal("nginx stable/mainline 应通过校验")
+	}
+	if validInstallBranch(websrv.Nginx, branchLatest) || validInstallBranch(websrv.Nginx, "1.29.0; rm -rf /") {
+		t.Fatal("nginx 传入 latest 或任意字符串应被拒绝")
+	}
+	if defaultInstallBranch(websrv.Nginx) != branchStable || defaultInstallBranch(websrv.Tengine) != branchStable || defaultInstallBranch(websrv.Caddy) != branchLatest {
+		t.Fatal("默认分支应为各引擎首选项（stable/latest）")
+	}
+
+	// 选源：有镜像的引擎国内走镜像、海外/未知走官方；手动指定优先；
+	// 无镜像引擎（caddy/apache/tengine）一律官方源
+	if got := resolveInstallSource(websrv.Nginx, srcAuto, "cn"); got != srcMirror {
+		t.Fatalf("nginx auto+cn 应走镜像站，got %s", got)
+	}
+	if got := resolveInstallSource(websrv.Nginx, srcAuto, "intl"); got != srcOfficial {
+		t.Fatalf("nginx auto+intl 应走官方源，got %s", got)
+	}
+	if got := resolveInstallSource(websrv.Nginx, srcAuto, "unknown"); got != srcOfficial {
+		t.Fatalf("nginx auto+unknown 应回落官方源，got %s", got)
+	}
+	if got := resolveInstallSource(websrv.Nginx, srcOfficial, "cn"); got != srcOfficial {
+		t.Fatalf("手动官方源不应被地域覆盖，got %s", got)
+	}
+	if got := resolveInstallSource(websrv.Caddy, srcMirror, "cn"); got != srcOfficial {
+		t.Fatalf("caddy 无镜像，指定镜像站应回落官方源，got %s", got)
+	}
+	if got := resolveInstallSource(websrv.Apache, srcMirror, "cn"); got != srcOfficial {
+		t.Fatalf("apache 用发行版镜像，指定镜像站应回落官方源，got %s", got)
+	}
+
+	// 脚本按分支/源分发：nginx 分支=URL 路径段，镜像=USTC 域名
+	off := nginxInstallScript(branchStable, srcOfficial)
+	if !strings.Contains(off, `deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/$ID $codename nginx`) {
+		t.Fatalf("nginx stable+official 仓库行不符:\n%s", off)
+	}
+	if strings.Contains(off, "/mainline") {
+		t.Fatal("nginx stable 脚本不应包含 /mainline 路径")
+	}
+	mainMir := nginxInstallScript(branchMainline, srcMirror)
+	if !strings.Contains(mainMir, "https://mirrors.ustc.edu.cn/nginx/mainline/$ID $codename nginx") {
+		t.Fatalf("nginx mainline+mirror 仓库行不符:\n%s", mainMir)
+	}
+	if !strings.Contains(mainMir, "https://mirrors.ustc.edu.cn/nginx/mainline/centos/$releasever/$basearch/") {
+		t.Fatal("nginx mainline+mirror yum baseurl 不符")
+	}
+
+	orm := openRestyInstallScript(srcMirror)
+	if !strings.Contains(orm, "https://mirrors.ustc.edu.cn/openresty/$repo $codename $comp") ||
+		!strings.Contains(orm, "https://mirrors.ustc.edu.cn/openresty/pubkey.gpg") {
+		t.Fatalf("openresty mirror 脚本未指向 USTC:\n%s", orm)
+	}
+	oroff := openRestyInstallScript(srcOfficial)
+	if !strings.Contains(oroff, "https://openresty.org/package/$repo $codename $comp") {
+		t.Fatalf("openresty official 脚本仓库行不符:\n%s", oroff)
+	}
+
+	ten := tengineInstallScript(branchStable)
+	if !strings.Contains(ten, "TE_VER=3.1.0") || !strings.Contains(ten, "https://tengine.taobao.org/download/tengine-3.1.0.tar.gz") {
+		t.Fatal("tengine stable 应为 3.1.0 + taobao.org")
+	}
+	tenMain := tengineInstallScript(branchMainline)
+	if !strings.Contains(tenMain, "TE_VER=3.2.1") || !strings.Contains(tenMain, "https://github.com/alibaba/tengine/archive/refs/tags/3.2.1.tar.gz") {
+		t.Fatal("tengine mainline 应为 3.2.1 + GitHub tag tarball")
+	}
+
+	// installScriptFor 分发：非法引擎报错；合法引擎脚本非空
+	if s, ok := installScriptFor(websrv.Nginx, branchStable, srcMirror); !ok || s == "" {
+		t.Fatal("installScriptFor(nginx) 应返回脚本")
+	}
+	if _, ok := installScriptFor("lighttpd", branchLatest, srcAuto); ok {
+		t.Fatal("未知引擎应返回 false")
+	}
+}
+
+// TestClassifyRegion 地域归类：CN 大小写不敏感归 cn，其余归 intl。
+func TestClassifyRegion(t *testing.T) {
+	if got := classifyRegion("CN"); got != "cn" {
+		t.Fatalf("CN 应归 cn，got %s", got)
+	}
+	if got := classifyRegion("us"); got != "intl" {
+		t.Fatalf("us 应归 intl，got %s", got)
 	}
 }
 

@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
 import { ArrowLeftRight, ChevronDown, Code2, Download, LayoutTemplate, Plus, RefreshCw, Search, Server, ShieldCheck } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
-import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem } from '../../components/kit'
+import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
 import { chartPalette, fmtBytes } from '../../utils'
-import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
+import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, installRegionText, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
 
 const AUTO_CERT = '__auto__'
 const backendTypes = [{ id: 'java', name: 'Java' }, { id: 'node', name: 'Node' }, { id: 'go', name: 'Go' }, { id: 'python', name: 'Python' }, { id: 'dotnet', name: '.Net' }, { id: 'other', name: '其他' }]
@@ -193,7 +193,7 @@ export default function WebsitePage() {
                 <span className="truncate text-xs text-muted">{[engine.version, engine.conf_dir + (engine.installed && !engine.conf_dir_ok ? '（目录缺失）' : '')].filter(Boolean).join(' · ')}</span>
               </div>
               <div className="ml-auto flex items-center gap-1.5">
-                {!engine.installed ? <Button size="sm" type="primary" loading={model.isInstalling(engine.name)} onClick={() => void model.installEngine(engine.name)}>安装</Button> : (
+                {!engine.installed ? <Button size="sm" type="primary" onClick={() => void model.openInstall(engine.name)}>安装</Button> : (
                   <>
                     {engine.running ? <Button size="sm" loading={model.isActing(engine.name, 'reload')} onClick={() => void model.engineDo(engine.name, 'reload')}>重载</Button> : null}
                     <DropdownMenu trigger={<>操作<ChevronDown className="size-3" /></>} triggerDisabled={!!model.acting} items={engineMoreItems(engine)} onAction={(id) => { if (id === 'configs') model.openConfigs(engine.name); else if (id === 'import') void model.importScan(engine.name); else void model.engineDo(engine.name, id) }} />
@@ -206,6 +206,29 @@ export default function WebsitePage() {
           {model.engines.length === 0 ? <div className="p-3"><EmptyState title="引擎状态加载中" compact /></div> : null}
           <LoadingMask active={model.loading} />
         </div>
+      </Dialog>
+
+      <Dialog open={model.instDlg} title={`安装 ${engineLabelOf(model.instEngine)}`} width={560} okText={model.instOpts ? '开始安装' : '加载中…'} confirmLoading={model.instBusy} onOpenChange={model.setInstDlg} onOk={() => void model.confirmInstall()}>
+        <Alert tone="info" title="安装源按服务器位置自动选择">检测到国内出口 IP 时使用镜像站（中科大 USTC），海外使用官方源；也可手动指定。安装完成不会自动切换当前运行中的引擎。</Alert>
+        {model.instEngineMeta && !model.instEngineMeta.mirror ? (
+          <p className="mt-3 text-xs text-muted">该引擎不区分镜像站与官方源，安装时直接使用官方源。</p>
+        ) : null}
+        {model.instEngineMeta && model.instEngineMeta.options.length > 1 ? (
+          <div className="mt-3">
+            <p className="mb-2 text-sm font-medium">版本</p>
+            <RadioGroup label="版本" options={model.instEngineMeta.options.map((option) => ({ value: option.branch, label: option.label }))} value={model.instBranch} onChange={model.setInstBranch} />
+            <p className="mt-1.5 text-xs text-muted">{model.instEngineMeta.options.find((option) => option.branch === model.instBranch)?.desc}</p>
+          </div>
+        ) : model.instEngineMeta ? (
+          <p className="mt-3 text-xs text-muted">版本：{model.instEngineMeta.options[0]?.label}（{model.instEngineMeta.options[0]?.desc}）</p>
+        ) : null}
+        {model.instEngineMeta && model.instEngineMeta.mirror && model.instEngineMeta.options.length > 0 ? (
+          <div className="mt-4">
+            <p className="mb-2 text-sm font-medium">安装源</p>
+            <RadioGroup label="安装源" options={[{ value: 'auto', label: '自动（推荐）' }, { value: 'official', label: '官方源' }, { value: 'mirror', label: '镜像站' }]} value={model.instSource} onChange={model.setInstSource} />
+          </div>
+        ) : null}
+        <p className="mt-4 text-xs text-muted">{installRegionText(model.instOpts)}</p>
       </Dialog>
 
       <Dialog open={model.antimapDlg} title="反测绘与蜜罐规则" width={820} showFooter={false} onOpenChange={model.setAntimapDlg}>
