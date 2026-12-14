@@ -9,6 +9,34 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/websrv"
 )
 
+// TestApacheLogFormatContent LogFormat 指令合法性：每个 %{ 必须在格式串内闭合
+//（花括号参数吞到下一个 } 才停，闭合前出现 \ 或空格 = 指令落在引号上，apache
+// 报 Unrecognized LogFormat directive 起不来——2026-12-14 真机踩中）。
+func TestApacheLogFormatContent(t *testing.T) {
+	line := apacheLogFormatContent
+	start := strings.Index(line, `"`)
+	end := strings.LastIndex(line, `"`)
+	if start < 0 || end <= start {
+		t.Fatalf("LogFormat 格式串缺失: %s", line)
+	}
+	format := line[start+1 : end]
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		rest := format[i:]
+		if !strings.HasPrefix(rest, "%{") {
+			continue
+		}
+		closeIdx := strings.Index(rest, "}")
+		if esc, sp := strings.Index(rest, "\\"), strings.Index(rest, " "); closeIdx < 0 ||
+			(esc >= 0 && esc < closeIdx) || (sp >= 0 && sp < closeIdx) {
+			t.Fatalf("%%{ 未在格式串内闭合（下一个 } 前出现 \\ 或空格）: %q", rest)
+		}
+		i += closeIdx
+	}
+}
+
 // TestEngineShellScriptsParse 全部安装/卸载脚本过 bash -n 语法门：bash 的语法错误
 // 只在远端执行时才炸（如 openresty 脚本漏分号在 Debian 真机上 exit 2），必须前移。
 func TestEngineShellScriptsParse(t *testing.T) {

@@ -706,8 +706,11 @@ func (m *Module) ensureCaddyAssets(e websrv.Engine) error {
 
 // apacheLogFormatContent 与 nginx clupanel 格式逐字段对齐（%a 配合
 // mod_remoteip 还原真实 IP；未配置 remoteip 时 %a 等价 %h）。
+// 注意 %{User-Agent}i 的闭合花括号：曾写成 %{User-Agenti}（缺 }），mod_log_config
+// 顺着格式串吞到下一个 } 才停，指令落在引号上报 Unrecognized LogFormat
+// directive %"，apache 起不来（2026-12-14 真机多引擎安装时踩中）。
 const apacheLogFormatContent = `# 云枢面板：站点访问日志格式（combined + X-Forwarded-For，识别 CDN 接入的真实访客 IP）
-LogFormat "%a %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agenti}\" xff=\"%{X-Forwarded-For}i\"" clupanel
+LogFormat "%a %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\" xff=\"%{X-Forwarded-For}i\"" clupanel
 `
 
 // ensureApacheAssets Apache：日志目录 + clupanel LogFormat 片段（conf-enabled/
