@@ -139,7 +139,7 @@ export default function WebsitePage() {
             <CdnProviderFields model={model} update={updateCDN} />
             {model.cdnCfg.provider === 'hscdn' ? <FormField label="CDN 套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField> : null}
             <FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField>
-            <FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} placeholder="服务器 IP 或域名" /></FormField>
+            <FormField label="回源地址" help={model.cdnCfg.provider === 'aliyun_esa' ? 'ESA 加速记录仅支持 IP 回源：填域名会自动解析为 IP 写入记录，源站 IP 变更后需重新应用' : undefined}><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} placeholder="服务器 IP 或域名" /></FormField>
             <FormField label="强制 HTTPS"><Switch isSelected={model.cdnCfg.force_https} onChange={(value) => updateCDN('force_https', value)}><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.cdnCfg.force_https ? '开启' : '关闭'}</Switch.Content></Switch></FormField>
             {!cdnCredValid(model.cdnStatus, model.cdnCfg.provider) ? <div className="sm:col-span-2"><Alert tone="warn">{cdnProviderName(model.cdnCfg.provider)} 凭据未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往配置</Button></Alert></div> : null}
           </div> : null}
@@ -284,7 +284,7 @@ export default function WebsitePage() {
           <div className="grid gap-3 sm:grid-cols-2">
             <CdnProviderFields model={model} update={updateCDN} />
             {model.cdnCfg.provider === 'hscdn' ? <FormField label="套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField> : null}
-            <FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} /></FormField>
+            <FormField label="回源地址" help={model.cdnCfg.provider === 'aliyun_esa' ? 'ESA 加速记录仅支持 IP 回源：填域名会自动解析为 IP 写入记录，源站 IP 变更后需重新应用' : undefined}><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} /></FormField>
             <FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField>
             <FormField label="DNS 账户"><SelectField value={String(model.cdnCfg.dns_account_id || '')} onChange={(value) => updateCDN('dns_account_id', Number(value))} options={dnsOptions} /></FormField>
           </div>

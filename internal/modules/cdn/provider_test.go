@@ -95,3 +95,31 @@ func TestCdnSources(t *testing.T) {
 		t.Fatalf("域名 Sources = %s", got)
 	}
 }
+
+// TestEsaOriginRecord ESA 回源记录类型：IP 直用（v4=A/v6=AAAA）、剥端口去协议、空地址报错。
+// 域名解析路径依赖网络，不在单测覆盖。
+func TestEsaOriginRecord(t *testing.T) {
+	cases := []struct {
+		in        string
+		wantType  string
+		wantValue string
+		wantWarn  bool
+	}{
+		{"1.2.3.4", "A", "1.2.3.4", false},
+		{" 1.2.3.4 ", "A", "1.2.3.4", false},
+		{"2001:db8::1", "AAAA", "2001:db8::1", false},
+		{"1.2.3.4:8080", "A", "1.2.3.4", false},
+		{"[2001:db8::1]:443", "AAAA", "2001:db8::1", false},
+		{"http://5.6.7.8/api", "A", "5.6.7.8", false},
+		{"https://5.6.7.8?x=1", "A", "5.6.7.8", false},
+	}
+	for _, tc := range cases {
+		rtype, value, warn, err := esaOriginRecord(tc.in)
+		if err != nil || rtype != tc.wantType || value != tc.wantValue || (warn != "") != tc.wantWarn {
+			t.Fatalf("esaOriginRecord(%q) = (%s, %s, warn=%v, err=%v), want (%s, %s, warn=%v, nil)", tc.in, rtype, value, warn != "", err, tc.wantType, tc.wantValue, tc.wantWarn)
+		}
+	}
+	if _, _, _, err := esaOriginRecord(""); err == nil {
+		t.Fatalf("esaOriginRecord(\"\") 应报错")
+	}
+}

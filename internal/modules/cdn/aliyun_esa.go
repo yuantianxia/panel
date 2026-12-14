@@ -4,9 +4,12 @@
 package cdn
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	alicdn "github.com/alibabacloud-go/cdn-20180510/v5/client"
 	esa "github.com/alibabacloud-go/esa-20240910/v2/client"
@@ -82,7 +85,7 @@ func esaFriendlyErr(err error) error {
 	case strings.Contains(msg, "QuotaExceed.WildCardRecord"):
 		return fmt.Errorf("ESA 泛域名记录数已达上限：请清理该站点不再使用的泛域名记录后重试（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordUnsupport"):
-		return fmt.Errorf("CNAME 接入的 ESA 站点仅支持 A/AAAA/CNAME 类型加速记录（%v）", err)
+		return fmt.Errorf("ESA CNAME 接入站点的加速记录仅支持 A/AAAA 类型：请将回源地址改为服务器 IP，或改用支持域名回源的阿里云 CDN / EdgeOne（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordNoProxied"):
 		return fmt.Errorf("CNAME 接入的 ESA 站点记录必须开启代理加速（%v）", err)
 	case strings.Contains(msg, "Record.Conflict"):
@@ -227,6 +230,54 @@ func (p *esaProvider) autoInstance() (string, error) {
 	return first, nil
 }
 
+// esaOriginRecord ESA CNAME 接入站点的加速记录仅支持 A/AAAA（实测 CNAME 型 proxied 记录被
+// InvalidParameter.CnameSiteRecordUnsupport 拒绝）：IP 直用（IPv6 走 AAAA，带端口剥端口）；
+// 域名回源现场解析为 IP（IPv4 优先，超出 8/4 条上限截断），解析失败返回带指引的错误。
+func esaOriginRecord(origin string) (rtype, value, warning string, err error) {
+	origin = strings.TrimSpace(origin)
+	origin = strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if i := strings.IndexAny(origin, "/?"); i >= 0 {
+		origin = origin[:i]
+	}
+	if host, _, perr := net.SplitHostPort(origin); perr == nil && host != "" && (isIP(host) || !strings.Contains(host, ":")) {
+		origin = host
+	}
+	if origin == "" {
+		return "", "", "", fmt.Errorf("回源地址为空")
+	}
+	if isIP(origin) {
+		if ip := net.ParseIP(origin); ip != nil && ip.To4() == nil {
+			return "AAAA", origin, "", nil
+		}
+		return "A", origin, "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, lerr := net.DefaultResolver.LookupIPAddr(ctx, origin)
+	if lerr != nil || len(addrs) == 0 {
+		return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 解析失败，请直接填服务器 IP，或改用支持域名回源的阿里云 CDN / EdgeOne", origin)
+	}
+	var v4, v6 []string
+	for _, a := range addrs {
+		if a.IP.To4() != nil {
+			if len(v4) < 8 {
+				v4 = append(v4, a.IP.String())
+			}
+		} else if len(v6) < 4 {
+			v6 = append(v6, a.IP.String())
+		}
+	}
+	if len(v4) == 0 && len(v6) == 0 {
+		return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 无可用 A/AAAA 解析结果，请直接填服务器 IP", origin)
+	}
+	if len(v4) > 0 {
+		val := strings.Join(v4, ",")
+		return "A", val, "ESA 加速记录仅支持 IP 回源：回源域名 " + origin + " 已解析为 " + val + "，源站 IP 变更后请重新「应用 CDN 配置」刷新记录值", nil
+	}
+	val := strings.Join(v6, ",")
+	return "AAAA", val, "ESA 加速记录仅支持 IP 回源：回源域名 " + origin + " 已解析为 " + val + "（IPv6），源站 IP 变更后请重新「应用 CDN 配置」刷新记录值", nil
+}
+
 func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 	inst := strings.TrimSpace(req.InstanceID)
 	if inst == "" {
@@ -239,11 +290,18 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 			return nil, fmt.Errorf("未找到 ESA 套餐实例：请先在阿里云 ESA 控制台购买套餐，或填写实例 ID")
 		}
 	}
-	rtype := "CNAME"
-	if isIP(req.OriginAddr) {
-		rtype = "A"
-	}
+	recType, recValue, recWarn, oerr := esaOriginRecord(req.OriginAddr)
 	items := make([]configItem, 0, len(req.Domains))
+	if oerr != nil {
+		for _, d := range req.Domains {
+			items = append(items, configItem{Domain: d, Provider: "aliyun_esa", Action: "failed", Error: oerr.Error()})
+		}
+		return items, nil
+	}
+	var recWarnings []string
+	if recWarn != "" {
+		recWarnings = append(recWarnings, recWarn)
+	}
 	for _, g := range groupByRoot(req.Domains) {
 		site, created, err := p.ensureSite(g.Root, inst, req.Coverage)
 		if err != nil {
@@ -268,6 +326,9 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 		}
 		for _, d := range g.Domains {
 			item := configItem{Domain: d, Provider: "aliyun_esa", ZoneID: strconv.FormatInt(site.SiteID, 10)}
+			if len(recWarnings) > 0 {
+				item.Warnings = append(item.Warnings, recWarnings...)
+			}
 			if len(warnings) > 0 {
 				item.Warnings = append(item.Warnings, warnings...)
 			}
@@ -285,7 +346,7 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 				items = append(items, item)
 				continue
 			}
-			recID, cn, rerr := p.ensureRecord(site.SiteID, d, rtype, req.OriginAddr)
+			recID, cn, rerr := p.ensureRecord(site.SiteID, d, recType, recValue)
 			if rerr != nil {
 				item.Action, item.Error = "failed", rerr.Error()
 				items = append(items, item)
