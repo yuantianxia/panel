@@ -104,19 +104,54 @@ type esaSiteInfo struct {
 	AccessType string
 }
 
+type esaSiteRef struct {
+	id   int64
+	name string
+}
+
+// siteDetail GetSite 拉站点详情（ListSites 响应实测可能不回 InstanceId，实例归属以 GetSite 为准）。
+func (p *esaProvider) siteDetail(siteID int64) (inst, accessType, status, verifyCode string, err error) {
+	resp, err := p.c.GetSite(&esa.GetSiteRequest{SiteId: tea.Int64(siteID)})
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if resp.Body == nil || resp.Body.SiteModel == nil {
+		return "", "", "", "", fmt.Errorf("GetSite 响应为空")
+	}
+	sm := resp.Body.SiteModel
+	return tea.StringValue(sm.InstanceId), tea.StringValue(sm.AccessType), tea.StringValue(sm.Status), tea.StringValue(sm.VerifyCode), nil
+}
+
 // ensureSite 查/建 ESA 站点（CNAME 接入）。created=true 表示本次新建。
 func (p *esaProvider) ensureSite(root, instanceID, coverage string) (esaSiteInfo, bool, error) {
 	resp, err := p.c.ListSites(&esa.ListSitesRequest{SiteName: tea.String(root), PageSize: tea.Int32(20), PageNumber: tea.Int32(1)})
 	if err == nil && resp.Body != nil {
 		for _, s := range resp.Body.Sites {
 			if tea.StringValue(s.SiteName) == root {
-				return esaSiteInfo{
+				out := esaSiteInfo{
 					SiteID:     tea.Int64Value(s.SiteId),
 					Status:     tea.StringValue(s.Status),
 					VerifyCode: tea.StringValue(s.VerifyCode),
 					InstanceID: tea.StringValue(s.InstanceId),
 					AccessType: tea.StringValue(s.AccessType),
-				}, false, nil
+				}
+				if out.InstanceID == "" || out.AccessType == "" {
+					if inst, at, st, vc, derr := p.siteDetail(out.SiteID); derr == nil {
+						if out.InstanceID == "" {
+							out.InstanceID = inst
+						}
+						if out.AccessType == "" {
+							out.AccessType = at
+						}
+						if out.Status == "" {
+							out.Status = st
+						}
+						if out.VerifyCode == "" {
+							out.VerifyCode = vc
+						}
+					}
+				}
+				return out, false, nil
 			}
 		}
 	}
@@ -158,7 +193,7 @@ func (p *esaProvider) verifyOwnership(site esaSiteInfo, root string, req Connect
 }
 
 // ensureRecord 建/复用 proxied 加速记录，返回记录 ID 与分配的加速 CNAME。
-func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin, accessType string) (string, string, error) {
+func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (string, string, error) {
 	resp, lerr := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), RecordName: tea.String(domain), PageSize: tea.Int32(100), PageNumber: tea.Int32(1)})
 	if lerr == nil && resp.Body != nil {
 		for _, r := range resp.Body.Records {
@@ -167,19 +202,15 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin, accessTy
 			}
 		}
 	}
-	cr := &esa.CreateRecordRequest{
+	resp2, err := p.c.CreateRecord(&esa.CreateRecordRequest{
 		SiteId:     tea.Int64(siteID),
 		RecordName: tea.String(domain),
 		Type:       tea.String(rtype),
+		Proxied:    tea.Bool(true),
 		BizName:    tea.String("web"),
 		Ttl:        tea.Int32(1),
 		Data:       &esa.CreateRecordRequestData{Value: tea.String(origin)},
-	}
-	if accessType != "CNAME" {
-		// CNAME 接入站点的记录强制 proxied（默认开启且不可改）；NS 接入站点需显式开启
-		cr.Proxied = tea.Bool(true)
-	}
-	resp2, err := p.c.CreateRecord(cr)
+	})
 	if err != nil {
 		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
 	}
@@ -257,22 +288,34 @@ func (p *esaProvider) autoInstance(busy map[string][]string) (string, error) {
 	return "", fmt.Errorf("所有 ESA 套餐实例均已绑定站点（ESA 各套餐版本支持 1 个站点接入，企业版除外）：请购买新套餐或升级企业版，或改用阿里云 CDN / EdgeOne")
 }
 
-// sitesByInstance 各套餐实例已承载的站点名（分页拉全量站点按 InstanceId 归组）。
+// sitesByInstance 各套餐实例已承载的站点名（分页拉全量站点按 InstanceId 归组；
+// ListSites 不回 InstanceId 的站点用 GetSite 补齐，保证占用检测可靠）。
 func (p *esaProvider) sitesByInstance() map[string][]string {
 	sitesByInst := map[string][]string{}
+	var needDetail []esaSiteRef
 	for page := int32(1); page <= 10; page++ {
 		sr, serr := p.c.ListSites(&esa.ListSitesRequest{PageSize: tea.Int32(100), PageNumber: tea.Int32(page)})
 		if serr != nil || sr.Body == nil {
 			break
 		}
 		for _, s := range sr.Body.Sites {
-			inst := tea.StringValue(s.InstanceId)
-			if name := tea.StringValue(s.SiteName); inst != "" && name != "" {
+			name := tea.StringValue(s.SiteName)
+			if name == "" {
+				continue
+			}
+			if inst := tea.StringValue(s.InstanceId); inst != "" {
 				sitesByInst[inst] = append(sitesByInst[inst], name)
+			} else {
+				needDetail = append(needDetail, esaSiteRef{id: tea.Int64Value(s.SiteId), name: name})
 			}
 		}
 		if total := tea.Int32Value(sr.Body.TotalCount); total == 0 || total <= page*100 {
 			break
+		}
+	}
+	for _, r := range needDetail {
+		if inst, _, _, _, err := p.siteDetail(r.id); err == nil && inst != "" {
+			sitesByInst[inst] = append(sitesByInst[inst], r.name)
 		}
 	}
 	return sitesByInst
@@ -433,7 +476,7 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 				items = append(items, item)
 				continue
 			}
-			recID, cn, rerr := p.ensureRecord(site.SiteID, d, recType, recValue, site.AccessType)
+			recID, cn, rerr := p.ensureRecord(site.SiteID, d, recType, recValue)
 			if rerr != nil {
 				if recordErr == nil {
 					recordErr = rerr
@@ -468,7 +511,9 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 					errMsg = fmt.Sprintf("ESA 套餐实例 %s 已被其他站点占用（ESA 各套餐版本支持 1 个站点接入，企业版除外）：请到 ESA 控制台删除空壳站点 %s，并更换空闲套餐实例后重新应用", site.InstanceID, g.Root)
 				}
 			} else if !created && createdN == 0 && shared {
-				errMsg = fmt.Sprintf("ESA 站点 %s 位于已被共用的套餐实例上（ESA 各套餐版本支持 1 个站点接入，企业版除外），无法生效：请到 ESA 控制台删除该站点后重新应用（面板将自动在空闲实例重建），或购买新套餐/升级企业版", g.Root)
+				errMsg = fmt.Sprintf("ESA 站点 %s 位于已被共用的套餐实例上（ESA 各套餐版本支持 1 个站点接入，企业版除外），无法生效：请到 ESA 控制台删除该站点后重新应用（面板将自动在空闲实例重建），或购买新套餐/升级企业版（诊断：实例 %s 当前承载站点：%s）", g.Root, site.InstanceID, strings.Join(sitesByInst[site.InstanceID], "、"))
+			} else if site.InstanceID != "" {
+				errMsg += fmt.Sprintf("（诊断：站点所在套餐实例 %s 当前承载站点：%s）", site.InstanceID, strings.Join(sitesByInst[site.InstanceID], "、"))
 			}
 			for _, d := range failedDoms {
 				items = append(items, configItem{Domain: d, Provider: "aliyun_esa", ZoneID: zone, Action: "failed", Error: errMsg, Warnings: append([]string(nil), baseWarnings...)})
