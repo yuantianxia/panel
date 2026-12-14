@@ -408,20 +408,38 @@ func (p *esaProvider) Destroy(list []CdnSite) (deleted int, errs []string) {
 	return deleted, errs
 }
 
-// ESAOptions ESA 套餐实例列表（接入时选择 InstanceId）。
+// ESAOptions ESA 套餐实例列表（接入时选择 InstanceId），附带各实例已绑定的站点域名（免费/入门套餐常一实例一站点，靠域名辨认实例）。
 func (p *esaProvider) ESAOptions() []gin.H {
 	resp, err := p.c.ListUserRatePlanInstances(&esa.ListUserRatePlanInstancesRequest{PageSize: tea.Int32(50), PageNumber: tea.Int32(1)})
 	if err != nil {
 		return nil
 	}
+	sitesByInst := map[string][]string{}
+	for page := int32(1); page <= 10; page++ {
+		sr, serr := p.c.ListSites(&esa.ListSitesRequest{PageSize: tea.Int32(100), PageNumber: tea.Int32(page)})
+		if serr != nil || sr.Body == nil {
+			break
+		}
+		for _, s := range sr.Body.Sites {
+			inst := tea.StringValue(s.InstanceId)
+			if name := tea.StringValue(s.SiteName); inst != "" && name != "" {
+				sitesByInst[inst] = append(sitesByInst[inst], name)
+			}
+		}
+		if total := tea.Int32Value(sr.Body.TotalCount); total == 0 || total <= page*100 {
+			break
+		}
+	}
 	out := []gin.H{}
 	if resp.Body != nil {
 		for _, i := range resp.Body.InstanceInfo {
+			id := tea.StringValue(i.InstanceId)
 			out = append(out, gin.H{
-				"instance_id": tea.StringValue(i.InstanceId),
+				"instance_id": id,
 				"plan_name":   tea.StringValue(i.PlanName),
 				"status":      tea.StringValue(i.Status),
 				"expire_time": tea.StringValue(i.ExpireTime),
+				"sites":       sitesByInst[id],
 			})
 		}
 	}
