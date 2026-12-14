@@ -7,6 +7,7 @@ import { applyBg, brandStore, DEFAULT_PANEL_NAME, loadBrand } from '../../app/st
 import { useStore } from '../../app/stores/react'
 import { confirmBox, promptBox, toast } from '../../feedback'
 import { isIPStr } from '../Certs/useCertsModel'
+import { CDN_CRED_GROUPS } from '../Dns/useDnsModel'
 
 /* ================= 类型 ================= */
 
@@ -1305,10 +1306,10 @@ export function useSettingModel() {
     window.history.replaceState({}, '', window.location.pathname + (rest ? `?${rest}` : ''))
   }
 
-  /* ---- CDN 加速（恒枢云 SCDN）：API 密钥手动配置 ---- */
+  /* ---- CDN 接入凭据：恒枢云 SCDN / 阿里云（ESA、CDN 共用 AK）/ 腾讯云 EdgeOne ---- */
   const [cdnStatus, setCdnStatus] = useState<any>({})
-  const [cdnKeyForm, setCdnKeyForm] = useState<any>({ key: '' })
-  const [cdnKeySaving, setCdnKeySaving] = useState(false)
+  const [cdnForm, setCdnForm] = useState<Record<string, Record<string, string>>>({})
+  const [cdnKeySaving, setCdnKeySaving] = useState('') // '' | 凭据组 id（组级 loading）
 
   // 已购套餐里可指定 package_id 的项（-1 = 不限流量）
   const cdnPackages = ((cdnStatus as any).packages || []).filter((p: any) => p && p.id != null)
@@ -1320,7 +1321,7 @@ export function useSettingModel() {
     return `${p.package_name || p.id}（${remain}${exp}${p.id ? `，#${p.id}` : ''}）`
   }
 
-  const updateCdnKeyForm = (patch: Record<string, any>) => setCdnKeyForm((current: any) => ({ ...current, ...patch }))
+  const updateCdnField = (group: string, key: string, value: string) => setCdnForm((current) => ({ ...current, [group]: { ...current[group], [key]: value } }))
 
   const loadCdnStatus = async () => {
     try {
@@ -1330,40 +1331,43 @@ export function useSettingModel() {
     }
   }
 
-  const saveCdnKey = async () => {
-    const key = cdnKeyForm.key.trim()
-    if (!key) {
-      toast.warning('请填写 API 密钥')
-      return
+  const saveCdnKey = async (group: string) => {
+    const fields = cdnForm[group] || {}
+    for (const f of CDN_CRED_GROUPS.find((g) => g.id === group)?.fields || []) {
+      if (!String(fields[f.key] || '').trim()) {
+        toast.warning(`请填写 ${f.label}`)
+        return
+      }
     }
-    setCdnKeySaving(true)
+    setCdnKeySaving(group)
     try {
-      const r: any = await api.post('/cdn/key', { key })
-      setCdnKeyForm({ key: '' })
-      toast.success('API 密钥已保存并验证通过' + (r?.username ? `（账号 ${r.username}）` : ''))
+      const r: any = await api.post('/cdn/key', { provider: group, ...fields })
+      const account = r?.info?.username ? `（账号 ${r.info.username}）` : ''
+      toast.success('凭据已保存并验证通过' + account)
       loadCdnStatus()
     } finally {
-      setCdnKeySaving(false)
+      setCdnKeySaving('')
     }
   }
 
-  const clearCdnKey = async () => {
+  const clearCdnKey = async (group: string) => {
+    const name = CDN_CRED_GROUPS.find((g) => g.id === group)?.name || group
     try {
       await confirmBox({
-        title: '清除 CDN 密钥',
-        content: '清除后网站将无法新接入 CDN（已开通的恒枢云站点不受影响，可在其控制台管理），继续？',
+        title: '清除凭据',
+        content: `清除 ${name} 的 CDN 凭据？已开通的厂商侧资源不受影响，但面板将无法继续联动管理，继续？`,
         danger: true
       })
     } catch {
       return
     }
-    setCdnKeySaving(true)
+    setCdnKeySaving(group)
     try {
-      await api.delete('/cdn/key')
-      toast.success('已清除 CDN API 密钥')
+      await api.delete('/cdn/key', { params: { provider: group } })
+      toast.success('已清除凭据')
       loadCdnStatus()
     } finally {
-      setCdnKeySaving(false)
+      setCdnKeySaving('')
     }
   }
 
@@ -1436,7 +1440,7 @@ export function useSettingModel() {
     fwStatus, tlsEnabled, fwOk, fwLabel, promptShown, setPromptShown, mcpPrompt, guideLoading, loadAgentGuide, copyPrompt,
     /* 应用与集成 */
     appForm, updateAppForm, appSaving, bindDlg, setBindDlg, loadAppConfig, saveAppConfig,
-    cdnStatus, cdnPackages, cdnKeyForm, updateCdnKeyForm, cdnKeySaving, loadCdnStatus, saveCdnKey, clearCdnKey, pkgLabel,
+    cdnStatus, cdnPackages, cdnForm, updateCdnField, cdnKeySaving, loadCdnStatus, saveCdnKey, clearCdnKey, pkgLabel,
     oauthLoading, oauthSaving, oauthProvs, oauthEnabled, oauthGlobal, updateOAuthGlobal, oauthSecrets, updateOAuthSecret, oauthBinds,
     loadOAuth, addOAuthProv, updateOAuthProv, removeOAuthProv, saveOAuth, oauthCallbackURL, copyText, oauthLinkNow, oauthUnbindNow,
     /* 网络与证书 */

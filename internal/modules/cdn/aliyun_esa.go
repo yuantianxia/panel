@@ -1,0 +1,411 @@
+// 阿里云 ESA（边缘安全加速）厂商实现（官方 SDK：alibabacloud-go/esa-20240910/v2）。
+// CNAME 接入：按根域建站点（需套餐实例）→ TXT 归属校验 → 每加速域名建 proxied 记录 →
+// 记录分配的加速 CNAME 下发 DNS → 站点级上传证书。
+package cdn
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	alicdn "github.com/alibabacloud-go/cdn-20180510/v5/client"
+	esa "github.com/alibabacloud-go/esa-20240910/v2/client"
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
+	"github.com/alibabacloud-go/tea/tea"
+	"github.com/gin-gonic/gin"
+
+	dnsm "cnb.cool/hanyuxin/panel/internal/modules/dns"
+)
+
+const esaEndpoint = "esa.cn-hangzhou.aliyuncs.com"
+
+type esaProvider struct {
+	m *Module
+	c *esa.Client
+}
+
+// buildESAClient ESA 客户端（凭据校验复用，不依赖 Module）。
+func buildESAClient(creds map[string]string) (*esa.Client, error) {
+	return esa.NewClient(&openapi.Config{
+		AccessKeyId:     tea.String(creds["access_key_id"]),
+		AccessKeySecret: tea.String(creds["access_key_secret"]),
+		Endpoint:        tea.String(esaEndpoint),
+	})
+}
+
+func buildESA(m *Module, creds map[string]string) (Provider, error) {
+	if creds == nil || creds["access_key_id"] == "" || creds["access_key_secret"] == "" {
+		return nil, fmt.Errorf("未配置阿里云凭据（AccessKey ID / Secret）")
+	}
+	c, err := buildESAClient(creds)
+	if err != nil {
+		return nil, fmt.Errorf("构造阿里云 ESA 客户端失败: %v", err)
+	}
+	return &esaProvider{m: m, c: c}, nil
+}
+
+// validateAliyunCreds 阿里云凭据校验：先试 ESA 站点列表，未开通 ESA 时回退 CDN 域名列表。
+func validateAliyunCreds(creds map[string]string) (map[string]any, error) {
+	info := map[string]any{"username": creds["access_key_id"]}
+	c, err := buildESAClient(creds)
+	if err == nil {
+		if _, lerr := c.ListSites(&esa.ListSitesRequest{PageSize: tea.Int32(1), PageNumber: tea.Int32(1)}); lerr == nil {
+			return info, nil
+		}
+	}
+	cc, cerr := alicdn.NewClient(&openapi.Config{
+		AccessKeyId:     tea.String(creds["access_key_id"]),
+		AccessKeySecret: tea.String(creds["access_key_secret"]),
+		Endpoint:        tea.String(alicdnEndpoint),
+	})
+	if cerr != nil {
+		if err != nil {
+			return nil, fmt.Errorf("阿里云凭据校验失败: %v", err)
+		}
+		return nil, fmt.Errorf("构造阿里云 CDN 客户端失败: %v", cerr)
+	}
+	if _, derr := cc.DescribeUserDomains(&alicdn.DescribeUserDomainsRequest{PageSize: tea.Int32(1), PageNumber: tea.Int32(1)}); derr != nil {
+		if err != nil {
+			return nil, fmt.Errorf("阿里云凭据校验失败（ESA 与 CDN 均不可用）: ESA: %v；CDN: %v", err, derr)
+		}
+		return nil, fmt.Errorf("阿里云凭据校验失败: %v", derr)
+	}
+	return info, nil
+}
+
+type esaSiteInfo struct {
+	SiteID     int64
+	Status     string
+	VerifyCode string
+}
+
+// ensureSite 查/建 ESA 站点（CNAME 接入）。created=true 表示本次新建。
+func (p *esaProvider) ensureSite(root, instanceID, coverage string) (esaSiteInfo, bool, error) {
+	resp, err := p.c.ListSites(&esa.ListSitesRequest{SiteName: tea.String(root), PageSize: tea.Int32(20), PageNumber: tea.Int32(1)})
+	if err == nil && resp.Body != nil {
+		for _, s := range resp.Body.Sites {
+			if tea.StringValue(s.SiteName) == root {
+				return esaSiteInfo{SiteID: tea.Int64Value(s.SiteId), Status: tea.StringValue(s.Status), VerifyCode: tea.StringValue(s.VerifyCode)}, false, nil
+			}
+		}
+	}
+	cr, err := p.c.CreateSite(&esa.CreateSiteRequest{
+		SiteName:   tea.String(root),
+		Coverage:   tea.String(coverageESA(coverage)),
+		AccessType: tea.String("CNAME"),
+		InstanceId: tea.String(instanceID),
+	})
+	if err != nil {
+		return esaSiteInfo{}, false, fmt.Errorf("创建 ESA 站点 %s: %v", root, err)
+	}
+	out := esaSiteInfo{Status: "pending"}
+	if cr.Body != nil {
+		out.SiteID = tea.Int64Value(cr.Body.SiteId)
+		out.VerifyCode = tea.StringValue(cr.Body.VerifyCode)
+	}
+	return out, true, nil
+}
+
+// verifyOwnership 归属校验：写 _esaauth TXT（可选 DNS 账户）→ 触发 VerifySite。
+// 校验是异步的，返回的 warnings 供前端提示后续动作。
+func (p *esaProvider) verifyOwnership(site esaSiteInfo, root string, req ConnectRequest) []string {
+	var warnings []string
+	if site.VerifyCode != "" {
+		if req.DnsAccountID > 0 {
+			r := dnsm.TxtForSiteSync(p.m.db, req.DnsAccountID, req.SiteName, "_esaauth."+root, site.VerifyCode)
+			if r.Status != "success" {
+				warnings = append(warnings, "归属校验 TXT 写入失败: "+r.Message+"（可到 DNS 服务商手动添加）")
+			}
+		} else {
+			warnings = append(warnings, "请在 DNS 服务商添加 TXT 记录：_esaauth."+root+" = "+site.VerifyCode+"（站点归属校验，未完成前加速不生效）")
+		}
+	}
+	if _, err := p.c.VerifySite(&esa.VerifySiteRequest{SiteId: tea.Int64(site.SiteID)}); err != nil {
+		warnings = append(warnings, "归属校验触发失败（TXT 生效有延迟，稍后重新应用即可）: "+err.Error())
+	}
+	return warnings
+}
+
+// ensureRecord 建/复用 proxied 加速记录，返回记录 ID 与分配的加速 CNAME。
+func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (string, string, error) {
+	resp, lerr := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), RecordName: tea.String(domain), PageSize: tea.Int32(100), PageNumber: tea.Int32(1)})
+	if lerr == nil && resp.Body != nil {
+		for _, r := range resp.Body.Records {
+			if tea.StringValue(r.RecordName) == domain {
+				return strconv.FormatInt(tea.Int64Value(r.RecordId), 10), tea.StringValue(r.RecordCname), nil
+			}
+		}
+	}
+	cr, err := p.c.CreateRecord(&esa.CreateRecordRequest{
+		SiteId:    tea.Int64(siteID),
+		RecordName: tea.String(domain),
+		Type:      tea.String(rtype),
+		Proxied:   tea.Bool(true),
+		BizName:   tea.String("web"),
+		Ttl:       tea.Int32(1),
+		Data:      &esa.CreateRecordRequestData{Value: tea.String(origin)},
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, err)
+	}
+	if cr.Body == nil {
+		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
+	}
+	id := strconv.FormatInt(tea.Int64Value(cr.Body.RecordId), 10)
+	cn, cerr := p.recordCname(id)
+	if cerr != nil {
+		return id, "", nil // CNAME 未就绪不视为失败（归属校验生效后重新应用可取到）
+	}
+	return id, cn, nil
+}
+
+func (p *esaProvider) recordCname(recordID string) (string, error) {
+	id, err := strconv.ParseInt(recordID, 10, 64)
+	if err != nil {
+		return "", err
+	}
+	resp, err := p.c.GetRecord(&esa.GetRecordRequest{RecordId: tea.Int64(id)})
+	if err != nil {
+		return "", err
+	}
+	if resp.Body != nil && resp.Body.RecordModel != nil {
+		return tea.StringValue(resp.Body.RecordModel.RecordCname), nil
+	}
+	return "", nil
+}
+
+func (p *esaProvider) uploadSiteCert(siteID int64, root, certPEM, keyPEM string) error {
+	_, err := p.c.SetCertificate(&esa.SetCertificateRequest{
+		SiteId:     tea.Int64(siteID),
+		Certificate: tea.String(certPEM),
+		PrivateKey: tea.String(keyPEM),
+		Name:       tea.String(root + "-panel"),
+		Type:       tea.String("upload"),
+	})
+	return err
+}
+
+// autoInstance 自动选套餐实例：优先 active，退而求其次取第一个。
+func (p *esaProvider) autoInstance() (string, error) {
+	resp, err := p.c.ListUserRatePlanInstances(&esa.ListUserRatePlanInstancesRequest{PageSize: tea.Int32(20), PageNumber: tea.Int32(1)})
+	if err != nil {
+		return "", err
+	}
+	var first string
+	if resp.Body != nil {
+		for _, i := range resp.Body.InstanceInfo {
+			id := tea.StringValue(i.InstanceId)
+			if id == "" {
+				continue
+			}
+			if first == "" {
+				first = id
+			}
+			if tea.StringValue(i.Status) == "active" {
+				return id, nil
+			}
+		}
+	}
+	return first, nil
+}
+
+func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
+	inst := strings.TrimSpace(req.InstanceID)
+	if inst == "" {
+		var aerr error
+		inst, aerr = p.autoInstance()
+		if aerr != nil {
+			return nil, fmt.Errorf("读取 ESA 套餐实例失败: %v", aerr)
+		}
+		if inst == "" {
+			return nil, fmt.Errorf("未找到 ESA 套餐实例：请先在阿里云 ESA 控制台购买套餐，或填写实例 ID")
+		}
+	}
+	rtype := "CNAME"
+	if isIP(req.OriginAddr) {
+		rtype = "A"
+	}
+	items := make([]configItem, 0, len(req.Domains))
+	for _, g := range groupByRoot(req.Domains) {
+		site, created, err := p.ensureSite(g.Root, inst, req.Coverage)
+		if err != nil {
+			for _, d := range g.Domains {
+				items = append(items, configItem{Domain: d, Provider: "aliyun_esa", Action: "failed", Error: err.Error()})
+			}
+			continue
+		}
+		var warnings []string
+		if created {
+			warnings = append(warnings, "已在 ESA 创建 CNAME 接入站点 "+g.Root)
+		}
+		if site.Status != "active" {
+			warnings = append(warnings, p.verifyOwnership(site, g.Root, req)...)
+		}
+		// 站点级证书上传（归属校验未完成时也会保留在站点上，生效后自动应用）
+		certWarn := ""
+		if req.CertPEM != "" && req.KeyPEM != "" {
+			if cerr := p.uploadSiteCert(site.SiteID, g.Root, req.CertPEM, req.KeyPEM); cerr != nil {
+				certWarn = "证书上传失败（站点已创建，HTTPS 证书需稍后在 ESA 控制台绑定）: " + cerr.Error()
+			}
+		}
+		for _, d := range g.Domains {
+			item := configItem{Domain: d, Provider: "aliyun_esa", ZoneID: strconv.FormatInt(site.SiteID, 10)}
+			if len(warnings) > 0 {
+				item.Warnings = append(item.Warnings, warnings...)
+			}
+			if certWarn != "" {
+				item.Warnings = append(item.Warnings, certWarn)
+			}
+			var exist CdnSite
+			if err := p.m.db.Where("site_id = ? AND domain = ?", req.SiteID, d).First(&exist).Error; err == nil && exist.RemoteID != "" {
+				cn, gerr := p.recordCname(exist.RemoteID)
+				if gerr == nil && cn != "" && cn != exist.Cname {
+					p.m.db.Model(&exist).Updates(map[string]any{"cname": cn})
+					exist.Cname = cn
+				}
+				item.Action, item.Cname = "exists", exist.Cname
+				items = append(items, item)
+				continue
+			}
+			recID, cn, rerr := p.ensureRecord(site.SiteID, d, rtype, req.OriginAddr)
+			if rerr != nil {
+				item.Action, item.Error = "failed", rerr.Error()
+				items = append(items, item)
+				continue
+			}
+			item.Action = "created"
+			item.Cname = cn
+			if cn == "" {
+				item.Warnings = append(item.Warnings, "ESA 加速 CNAME 尚未分配（归属校验生效后自动出现，稍后重新应用或点「同步 CNAME」）")
+			}
+			row := CdnSite{SiteID: req.SiteID, Provider: "aliyun_esa", Domain: d, RemoteID: recID, ZoneID: strconv.FormatInt(site.SiteID, 10), Cname: cn, Enabled: true}
+			if serr := p.m.db.Create(&row).Error; serr != nil {
+				item.Warnings = append(item.Warnings, "绑定记录保存失败: "+serr.Error())
+			}
+			items = append(items, item)
+		}
+	}
+	return items, nil
+}
+
+// PushCert 站点级证书上传：同一站点（ZoneID）只上传一次，逐绑定返回结果。
+func (p *esaProvider) PushCert(list []CdnSite, certPEM, keyPEM string) []gin.H {
+	uploaded := map[string]error{}
+	items := make([]gin.H, 0, len(list))
+	for _, b := range list {
+		if err, done := uploaded[b.ZoneID]; done {
+			if err != nil {
+				items = append(items, gin.H{"domain": b.Domain, "ok": false, "error": err.Error()})
+			} else {
+				items = append(items, gin.H{"domain": b.Domain, "ok": true})
+			}
+			continue
+		}
+		siteID, _ := strconv.ParseInt(b.ZoneID, 10, 64)
+		err := p.uploadSiteCert(siteID, rootDomain(b.Domain), certPEM, keyPEM)
+		uploaded[b.ZoneID] = err
+		if err != nil {
+			items = append(items, gin.H{"domain": b.Domain, "ok": false, "error": err.Error()})
+		} else {
+			items = append(items, gin.H{"domain": b.Domain, "ok": true})
+		}
+	}
+	return items
+}
+
+// Refresh 按 URL 域名分组到站点，file 类型刷新。
+func (p *esaProvider) Refresh(list []CdnSite, urls []string) error {
+	zoneByDomain := map[string]string{}
+	for _, b := range list {
+		zoneByDomain[b.Domain] = b.ZoneID
+	}
+	byZone := map[string][]string{}
+	var order []string
+	for _, u := range urls {
+		host := hostOfURL(u)
+		zid := zoneByDomain[host]
+		if zid == "" {
+			continue
+		}
+		if _, ok := byZone[zid]; !ok {
+			order = append(order, zid)
+		}
+		byZone[zid] = append(byZone[zid], u)
+	}
+	if len(order) == 0 {
+		return fmt.Errorf("刷新 URL 均不在该站点的 ESA 绑定内")
+	}
+	for _, zid := range order {
+		id, err := strconv.ParseInt(zid, 10, 64)
+		if err != nil {
+			continue
+		}
+		files := make([]any, 0, len(byZone[zid]))
+		for _, u := range byZone[zid] {
+			files = append(files, u)
+		}
+		if _, err := p.c.PurgeCaches(&esa.PurgeCachesRequest{
+			SiteId:  tea.Int64(id),
+			Type:    tea.String("file"),
+			Content: &esa.PurgeCachesRequestContent{Files: files},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *esaProvider) RefreshCnames(list []CdnSite) map[string]string {
+	out := map[string]string{}
+	for _, b := range list {
+		if b.RemoteID == "" {
+			continue
+		}
+		if cn, err := p.recordCname(b.RemoteID); err == nil && cn != "" {
+			out[b.Domain] = cn
+		}
+	}
+	return out
+}
+
+// Destroy 删除 ESA 加速记录（站点保留——归属/套餐在用户账户下，重建时复用）。
+func (p *esaProvider) Destroy(list []CdnSite) (deleted int, errs []string) {
+	for _, b := range list {
+		if b.RemoteID == "" {
+			p.m.db.Delete(&b)
+			continue
+		}
+		id, err := strconv.ParseInt(b.RemoteID, 10, 64)
+		if err != nil {
+			errs = append(errs, b.Domain+": 记录 ID 非法")
+			continue
+		}
+		if _, err := p.c.DeleteRecord(&esa.DeleteRecordRequest{RecordId: tea.Int64(id)}); err != nil {
+			errs = append(errs, b.Domain+": "+err.Error())
+			continue
+		}
+		deleted++
+		p.m.db.Delete(&b)
+	}
+	return deleted, errs
+}
+
+// ESAOptions ESA 套餐实例列表（接入时选择 InstanceId）。
+func (p *esaProvider) ESAOptions() []gin.H {
+	resp, err := p.c.ListUserRatePlanInstances(&esa.ListUserRatePlanInstancesRequest{PageSize: tea.Int32(50), PageNumber: tea.Int32(1)})
+	if err != nil {
+		return nil
+	}
+	out := []gin.H{}
+	if resp.Body != nil {
+		for _, i := range resp.Body.InstanceInfo {
+			out = append(out, gin.H{
+				"instance_id": tea.StringValue(i.InstanceId),
+				"plan_name":   tea.StringValue(i.PlanName),
+				"status":      tea.StringValue(i.Status),
+				"expire_time": tea.StringValue(i.ExpireTime),
+			})
+		}
+	}
+	return out
+}

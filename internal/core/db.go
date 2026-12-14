@@ -35,7 +35,9 @@ const (
 	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「云枢面板」）
 	KSessionPolicy  = "session_auto_kick"    // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
 
-	KCdnKey = "cdn_hscdn_key" // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
+	KCdnKey        = "cdn_hscdn_key"  // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
+	KCdnAliyunKey  = "cdn_aliyun_key" // 阿里云 CDN 凭据 JSON（ESA/CDN 共用，AES-GCM 加密）
+	KCdnTencentKey = "cdn_tencent_key" // 腾讯云 CDN 凭据 JSON（EdgeOne，AES-GCM 加密）
 	KUiBg   = "ui_bg_json"    // 全局背景配置（mode: none|url|upload；upload 文件落 data/bg/）
 
 	KNavHidden = "ui_nav_hidden_json" // 侧边栏隐藏的功能模块（JSON 字符串数组，存路由 path）

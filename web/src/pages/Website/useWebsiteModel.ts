@@ -14,7 +14,28 @@ export interface SiteForm {
   id: number; name: string; type: Site['type']; sub_type: string; domains: string; root: string; php_socket: string; upstream: string
   extra: Array<{ prefix: string; target: string }>; ssl_cert: string; force_https: boolean; dns_account_id: number; access_mode: string; web_server: string
 }
-export interface CDNConfig { package_id: number | null; sold_package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; dns_account_id: number }
+export interface CDNConfig { provider: string; package_id: number | null; sold_package_id: number | null; origin_addr: string; origin_protocol: string; force_https: boolean; coverage: string; instance_id: string; plan_id: string; dns_account_id: number }
+
+// CDN 厂商选项（与后端 providerList 对应）；cred = 凭据组（阿里云 ESA/CDN 共用 AccessKey）
+export const CDN_PROVIDERS = [
+  { id: 'hscdn', name: '恒枢云 SCDN', cred: 'hscdn' },
+  { id: 'aliyun_esa', name: '阿里云 ESA', cred: 'aliyun' },
+  { id: 'aliyun_cdn', name: '阿里云 CDN', cred: 'aliyun' },
+  { id: 'tencent_eo', name: '腾讯云 EdgeOne', cred: 'tencent' },
+] as const
+export const CDN_PROVIDER_OPTIONS = CDN_PROVIDERS.map((p) => ({ value: p.id, label: p.name }))
+export const CDN_COVERAGE_OPTIONS = [
+  { value: 'global', label: '全球' },
+  { value: 'cn', label: '中国大陆' },
+  { value: 'except_cn', label: '全球（不含中国大陆）' },
+]
+export const cdnProviderName = (id: string): string => CDN_PROVIDERS.find((p) => p.id === id)?.name || id || '恒枢云 SCDN'
+// 厂商 → 凭据组状态（GET /cdn/status 返回按凭据组分块：hscdn/aliyun/tencent）
+export const cdnCredOf = (id: string): string => CDN_PROVIDERS.find((p) => p.id === id)?.cred || 'hscdn'
+export function cdnCredValid(status: any, provider: string): boolean {
+  const st = status?.[cdnCredOf(provider)] || (cdnCredOf(provider) === 'hscdn' ? status : {})
+  return !!st.valid
+}
 export interface AccessRow { domain: string; dns: string; cdn: string; ok: boolean; msg: string }
 export interface CertResult { ok: boolean; text: string }
 export interface AntimapSiteRow { id: number; name: string; type: string; antimap: boolean; web_server?: string }
@@ -64,7 +85,7 @@ export const REALIP_CUSTOM = '__custom__'
 
 const AUTO_CERT = '__auto__'
 const emptyForm = (): SiteForm => ({ id: 0, name: '', type: 'static', sub_type: '', domains: '', root: '', php_socket: '', upstream: '', extra: [], ssl_cert: '', force_https: false, dns_account_id: 0, access_mode: 'direct', web_server: 'nginx' })
-const emptyCDN = (): CDNConfig => ({ package_id: null, sold_package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, dns_account_id: 0 })
+const emptyCDN = (): CDNConfig => ({ provider: 'hscdn', package_id: null, sold_package_id: null, origin_addr: '', origin_protocol: 'follow', force_https: true, coverage: 'global', instance_id: '', plan_id: '', dns_account_id: 0 })
 const actionNames: Record<string, string> = { create: '新建', update: '已更新', skip: '无变更', delete: '已删除', failed: '失败' }
 
 export function siteCategory(site: Site): string {
@@ -160,6 +181,8 @@ export function useWebsiteModel() {
   const [cdnApplying, setCDNApplying] = useState(false)
   const [cdnRefreshing, setCDNRefreshing] = useState(false)
   const cdnSequence = useRef(0)
+  const [cdnOptions, setCdnOptions] = useState<{ instances?: any[]; plans?: any[] }>({})
+  const [cdnOptionsLoading, setCdnOptionsLoading] = useState(false)
   const [bakDlg, setBakDlg] = useState(false)
   const [bakSite, setBakSite] = useState<Site | null>(null)
   const [siteBackups, setSiteBackups] = useState<any[]>([])
@@ -235,6 +258,13 @@ export function useWebsiteModel() {
     try { const list = await api.get('/cdn/bindings') as any[]; const map: Record<number, any[]> = {}; for (const binding of list || []) (map[binding.site_id] = map[binding.site_id] || []).push(binding); setCDNMap(map) } catch { setCDNMap({}) }
   }
   const loadCdnStatus = async () => { try { setCDNStatus(await api.get('/cdn/status')) } catch { setCDNStatus({}) } }
+  // zone 型厂商（ESA/EdgeOne）接入时需要套餐/实例列表
+  const loadCdnOptions = async (provider: string) => {
+    if (provider !== 'aliyun_esa' && provider !== 'tencent_eo') { setCdnOptions({}); return }
+    setCdnOptionsLoading(true)
+    try { setCdnOptions((await api.get('/cdn/options', { params: { provider } }) as any) || {}) } catch { setCdnOptions({}) } finally { setCdnOptionsLoading(false) }
+  }
+  const setCDNProvider = (provider: string) => { setCDNCfg((current: CDNConfig) => ({ ...current, provider })); void loadCdnOptions(provider) }
   const load = async () => {
     setLoading(true)
     try {
@@ -294,7 +324,7 @@ export function useWebsiteModel() {
       ...(form.id ? {} : { web_server: form.web_server || 'nginx' })
     }
   }
-  const cdnPayload = (config: CDNConfig) => ({ package_id: config.package_id || 0, sold_package_id: config.sold_package_id || 0, origin_addr: config.origin_addr.trim(), origin_protocol: config.origin_protocol, force_https: config.force_https, dns_account_id: config.dns_account_id || 0 })
+  const cdnPayload = (config: CDNConfig) => ({ provider: config.provider || 'hscdn', package_id: config.package_id || 0, sold_package_id: config.sold_package_id || 0, origin_addr: config.origin_addr.trim(), origin_protocol: config.origin_protocol, force_https: config.force_https, coverage: config.coverage || 'global', instance_id: config.instance_id?.trim() || '', plan_id: config.plan_id?.trim() || '', dns_account_id: config.dns_account_id || 0 })
   const save = async () => {
     if (saving) return
     const sequence = editorSequence.current
@@ -303,7 +333,7 @@ export function useWebsiteModel() {
     const mode = snapshot.body.access_mode
     if (mode === 'direct' && !snapshot.dnsAccountId) return toast.warning('直接接入需要选择 DNS 账户，或改选其他接入方式')
     if (snapshot.autoCert && !snapshot.dnsAccountId) return toast.warning('自动申请证书需要 DNS 账户（DNS-01 验证）：请在「域名接入」处选择')
-    if (mode === 'cdn' && !cdnStatus.valid) return toast.warning('CDN API 密钥未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速')
+    if (mode === 'cdn' && !cdnCredValid(cdnStatus, cdnCfg.provider)) return toast.warning(`${cdnProviderName(cdnCfg.provider)} 凭据未配置或已失效：请到「系统设置 → 接入与扩展」配置后再选择 CDN 加速`)
     setSaving(true)
     setArCert(null)
     setArRows([])
@@ -449,13 +479,25 @@ export function useWebsiteModel() {
     const sequence = ++cdnSequence.current
     try { const result = await api.get(`/cdn/sites/${site.id}`) as any[]; if (sequence === cdnSequence.current) setCdnBindings(result) } catch { if (sequence === cdnSequence.current) setCdnBindings([]) }
   }
-  const openCdn = (site: Site) => { setCdnSite(site); setCdnDlg(true); setCdnSyncAccount(''); void loadSiteCdnBindings(site); if (!cdnStatus.configured || !cdnStatus.valid) void loadCdnStatus() }
+  const openCdn = (site: Site) => {
+    setCdnSite(site); setCdnDlg(true); setCdnSyncAccount('')
+    const provider = (cdnMap[site.id] || [])[0]?.provider || cdnCfg.provider || 'hscdn'
+    setCDNCfg((current: CDNConfig) => ({ ...current, provider }))
+    void loadCdnOptions(provider)
+    void loadSiteCdnBindings(site)
+    if (!cdnCredValid(cdnStatus, provider)) void loadCdnStatus()
+  }
   const applyCdnCfg = async () => { if (!cdnSite?.id) return; setCDNApplying(true); try { const result = await api.post(`/cdn/sites/${cdnSite.id}`, cdnPayload(cdnCfg)); setArRows(buildAccessRows('cdn', result)); setArDlg(true); void loadSiteCdnBindings(); void loadCdnMap() } finally { setCDNApplying(false) } }
   const syncCname = async () => { if (!cdnSite || !cdnSyncAccount) return toast.warning('请先选择 DNS 账户'); const result = await api.post(`/cdn/sites/${cdnSite.id}/cname`, { dns_account_id: Number(cdnSyncAccount) }) as { failed?: number; synced?: number }; if (result.failed) toast.warning(`已同步 ${result.synced ?? 0} 个域名，其中失败 ${result.failed} 个（明细见「域名解析 → 解析日志」）`); else toast.success(`已同步 ${result.synced ?? 0} 个域名的 CNAME 解析`) }
   const refreshCdnCache = async () => { if (!cdnSite) return; setCDNRefreshing(true); try { const result = await api.post(`/cdn/sites/${cdnSite.id}/refresh`, {}) as { count?: number }; toast.success(`已提交 ${result?.count ?? 0} 条 URL 刷新请求`) } finally { setCDNRefreshing(false) } }
   const destroyCdn = async () => {
     if (!cdnSite) return
-    try { await confirmBox({ title: '删除 CDN 站点', content: '将删除恒枢云侧的 CDN 站点并清除绑定记录（不可撤销）。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。', okText: '删除', cancelText: '取消', danger: true }) } catch { return }
+    const provider = (cdnBindings[0]?.provider || cdnCfg.provider || 'hscdn')
+    const zoned = provider === 'aliyun_esa' || provider === 'tencent_eo'
+    const content = zoned
+      ? `将删除 ${cdnProviderName(provider)} 侧该站点的加速记录并清除绑定（不可撤销）；厂商侧站点（zone）保留以便复用。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。`
+      : '将删除厂商侧的 CDN 站点并清除绑定记录（不可撤销）。删除后请自行把域名解析改回 A 记录指向服务器 IP，否则域名无法访问。'
+    try { await confirmBox({ title: '删除 CDN 站点', content, okText: '删除', cancelText: '取消', danger: true }) } catch { return }
     const result = await api.delete(`/cdn/sites/${cdnSite.id}`) as { errors?: string[] }
     if (result?.errors?.length) toast.warning('部分删除失败：' + result.errors.join('；')); else toast.success('已删除 CDN 站点')
     void loadSiteCdnBindings(); void loadCdnMap()
@@ -571,6 +613,7 @@ export function useWebsiteModel() {
     acting, importing, engineDo, isActing, uninstallEngine, engines, defaultEngine, engineOf, engDlg, setEngDlg, importScan, confDlg, setConfDlg, confEngine, confList, confLoading, confEditDlg, setConfEditDlg, confEditFile, confContent, setConfContent, confSaving, openConfigs, editConf, saveConf,
     instDlg, setInstDlg, instEngine, instOpts, instEngineMeta, instVersions, instVersion, setInstVersion, instSource, setInstSource, instBusy, openInstall, confirmInstall,
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
+    cdnOptions, cdnOptionsLoading, setCDNProvider,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
     trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
     tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,

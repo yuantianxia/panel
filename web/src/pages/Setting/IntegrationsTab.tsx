@@ -5,6 +5,7 @@ import {
   PasswordInput, SelectField, StatusPill, TextAreaField
 } from '../../components/kit'
 import { oauthRoleOptions, type SettingModel } from './useSettingModel'
+import { CDN_CRED_GROUPS } from '../Dns/useDnsModel'
 
 export default function IntegrationsTab({ model }: { model: SettingModel }) {
   return (
@@ -35,38 +36,51 @@ export default function IntegrationsTab({ model }: { model: SettingModel }) {
           </FormField>
         </Panel>
 
-        <Panel title="CDN 加速（恒枢云 SCDN）" description="网站创建时可一键接入恒枢云 CDN：自动建 CDN 站点、上传绑定证书、自动配置 CNAME 解析。先在此手动保存 API 密钥。" icon={Cloud}
+        <Panel title="CDN 加速" description="网站创建 / 编辑时可一键接入 CDN 加速：自动创建厂商侧资源、上传绑定证书、下发 CNAME 解析。先在此保存各云厂商凭据。" icon={Cloud}
           actions={<Button size="sm" icon={RefreshCw} onClick={() => void model.loadCdnStatus()}>刷新</Button>}
-          footer={<>
-            <Button type="primary" loading={model.cdnKeySaving} onClick={() => void model.saveCdnKey()}>保存并验证</Button>
-            {model.cdnStatus.configured ? <Button type="danger" loading={model.cdnKeySaving} onClick={() => void model.clearCdnKey()}>清除密钥</Button> : null}
-          </>}
         >
           <Descriptions
             items={[
-              {
-                label: 'API 密钥',
-                value: model.cdnStatus.configured && model.cdnStatus.valid
-                  ? <StatusPill label="已配置 · 有效" tone="ok" />
-                  : model.cdnStatus.configured
-                    ? <StatusPill label="已配置 · 已失效" tone="danger" />
-                    : <StatusPill label="未配置" tone="neutral" />
-              },
-              ...(model.cdnStatus.username ? [{ label: '绑定账号', value: <span className="font-mono">{model.cdnStatus.username}</span> }] : []),
-              ...(model.cdnStatus.configured && !model.cdnStatus.valid ? [{ label: '失效原因', value: <span className="text-muted">{model.cdnStatus.error}</span> }] : []),
-              ...(model.cdnPackages.length ? [{ label: '已购套餐', value: <span className="font-mono">{model.cdnPackages.map(model.pkgLabel).join('；')}</span> }] : []),
+              ...(model.cdnPackages.length ? [{ label: '恒枢云已购套餐', value: <span className="font-mono">{model.cdnPackages.map(model.pkgLabel).join('；')}</span> }] : []),
               ...(model.cdnStatus.server_ip ? [{ label: '服务器公网 IP', value: <span className="font-mono">{model.cdnStatus.server_ip}</span> }] : [])
             ]}
           />
 
-          <FormField label="API 密钥" help="保存时即到恒枢云校验有效性，密钥加密存储于面板数据库；接入需账户已购买 CDN 套餐且流量未超限。">
-            <PasswordInput
-              value={model.cdnKeyForm.key}
-              placeholder="恒枢云控制台 →「API 密钥」复制（64 位十六进制）"
-              autoComplete="off"
-              onChange={(value) => model.updateCdnKeyForm({ key: value })}
-            />
-          </FormField>
+          {CDN_CRED_GROUPS.map((group) => {
+            const st = (model.cdnStatus[group.id] || {}) as { configured?: boolean; valid?: boolean; username?: string; error?: string }
+            const tone = st.configured ? st.valid ? 'ok' : 'danger' : 'neutral'
+            const label = st.configured ? st.valid ? '已配置 · 有效' : '已配置 · 已失效' : '未配置'
+            return (
+              <Panel key={group.id} dense title={group.name} description={group.hint} actions={<StatusPill label={label} tone={tone} />}>
+                {st.configured && !st.valid ? <Alert tone="warn">凭据已失效：{st.error || '校验失败，请重新填写'}</Alert> : null}
+                {st.username ? <p className="text-xs text-muted">绑定账号：<span className="font-mono">{st.username}</span></p> : null}
+                <div className="grid gap-3">
+                  {group.fields.map((field) => (
+                    <FormField key={field.key} label={field.label}>
+                      {field.secret
+                        ? <PasswordInput
+                          value={model.cdnForm[group.id]?.[field.key] || ''}
+                          placeholder={st.configured ? '已保存（不回显），重填将覆盖' : ''}
+                          autoComplete="new-password"
+                          onChange={(value) => model.updateCdnField(group.id, field.key, value)}
+                        />
+                        : <Input
+                          value={model.cdnForm[group.id]?.[field.key] || ''}
+                          placeholder={st.configured ? '已保存（不回显），重填将覆盖' : ''}
+                          onChange={(value) => model.updateCdnField(group.id, field.key, value)}
+                        />}
+                    </FormField>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" type="primary" loading={model.cdnKeySaving === group.id} onClick={() => void model.saveCdnKey(group.id)}>保存并验证</Button>
+                  {st.configured ? <Button size="sm" type="danger" loading={model.cdnKeySaving === group.id} onClick={() => void model.clearCdnKey(group.id)}>清除</Button> : null}
+                </div>
+              </Panel>
+            )
+          })}
+
+          <Alert tone="neutral">保存时即到对应云厂商校验有效性，凭据 AES-GCM 加密存储、不回显；阿里云凭据由 ESA 与 CDN 共用。接入对应厂商需账户已开通其产品（恒枢云需已购套餐且流量未超限）。</Alert>
         </Panel>
       </div>
 

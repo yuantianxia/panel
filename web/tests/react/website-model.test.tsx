@@ -104,16 +104,16 @@ describe('Website M20', () => {
     act(() => {
       result.current.updateForm('access_mode', 'cdn')
       result.current.updateForm('dns_account_id', 7)
-      result.current.setCDNCfg({ package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 0 })
+      result.current.setCDNCfg({ provider: 'hscdn', package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, coverage: 'global', instance_id: '', plan_id: '', dns_account_id: 0 })
     })
     let saving!: Promise<void>
     act(() => { saving = result.current.save() })
     act(() => {
       result.current.openEdit(site(2, 'beta'))
-      result.current.setCDNCfg({ package_id: 9, sold_package_id: null, origin_addr: '192.0.2.2', origin_protocol: 'http', force_https: false, dns_account_id: 99 })
+      result.current.setCDNCfg({ provider: 'hscdn', package_id: 9, sold_package_id: null, origin_addr: '192.0.2.2', origin_protocol: 'http', force_https: false, coverage: 'global', instance_id: '', plan_id: '', dns_account_id: 99 })
     })
     await act(async () => { first.resolve({}); await saving })
-    expect(apiMock.post).toHaveBeenCalledWith('/cdn/sites/1', { package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, dns_account_id: 7 })
+    expect(apiMock.post).toHaveBeenCalledWith('/cdn/sites/1', { provider: 'hscdn', package_id: 8, sold_package_id: 88, origin_addr: '192.0.2.1', origin_protocol: 'https', force_https: true, coverage: 'global', instance_id: '', plan_id: '', dns_account_id: 7 })
     expect(result.current.cdnCfg).toEqual(expect.objectContaining({ package_id: 9, sold_package_id: null, origin_addr: '192.0.2.2', dns_account_id: 99 }))
     expect(result.current.dlg).toBe(true)
   })

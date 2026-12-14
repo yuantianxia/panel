@@ -4,7 +4,7 @@ import { Switch } from '@heroui/react/switch'
 import { Alert, Button, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input, LoadingMask, PageHeader, Panel, RadioGroup, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem } from '../../components/kit'
 import { EChart } from '../../components/kit/EChart'
 import { chartPalette, fmtBytes } from '../../utils'
-import { REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, installRegionText, versionNote, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
+import { CDN_COVERAGE_OPTIONS, CDN_PROVIDER_OPTIONS, cdnCredValid, cdnProviderName, REALIP_CUSTOM, realIPPresets, siteTypeLabel, useWebsiteModel, engineCheckHint, engineLabelOf, engineStatusLabel, engineTone, installRegionText, versionNote, type AccessRow, type AntimapSiteRow, type EngineRow, type Site } from './useWebsiteModel'
 
 const AUTO_CERT = '__auto__'
 const backendTypes = [{ id: 'java', name: 'Java' }, { id: 'node', name: 'Node' }, { id: 'go', name: 'Go' }, { id: 'python', name: 'Python' }, { id: 'dotnet', name: '.Net' }, { id: 'other', name: '其他' }]
@@ -44,8 +44,21 @@ const siteMoreItems = (site: Site, family: string): DropdownMenuItem[] => {
 
 const accessModeHint: Record<string, string> = {
   direct: '保存站点后把绑定域名（不含泛域名）的 A 记录指向服务器公网 IP；已存在的 CNAME 会自动移除以避免冲突。',
-  cdn: '保存站点 → 开通恒枢云 CDN 站点（回源本机、自动绑定证书）→ 加速域名 CNAME 到 CDN 分配值（自动移除同名 A 记录）。',
+  cdn: '保存站点 → 按所选厂商开通 CDN（回源本机、自动绑定证书）→ 加速域名 CNAME 到 CDN 分配值（自动移除同名 A 记录）。',
   none: '不自动写解析；稍后可在站点行「CDN」弹窗应用配置，或手动到 DNS 服务商添加。'
+}
+
+// CDN 接入表单（创建抽屉与 CDN 管理抽屉共用）：厂商选择 + 厂商专属字段
+function CdnProviderFields({ model, update }: { model: ReturnType<typeof useWebsiteModel>; update: (key: 'coverage' | 'instance_id' | 'plan_id', value: string) => void }) {
+  const provider = model.cdnCfg.provider || 'hscdn'
+  return (
+    <>
+      <FormField label="CDN 厂商"><SelectField value={provider} onChange={(value) => model.setCDNProvider(String(value))} options={CDN_PROVIDER_OPTIONS} /></FormField>
+      {provider !== 'hscdn' ? <FormField label="加速区域" help={provider === 'aliyun_esa' || provider === 'aliyun_cdn' ? '选择中国大陆需域名已完成 ICP 备案' : '按套餐支持区域下发'}><SelectField value={model.cdnCfg.coverage} onChange={(value) => update('coverage', String(value))} options={CDN_COVERAGE_OPTIONS} /></FormField> : null}
+      {provider === 'aliyun_esa' ? <FormField label="ESA 套餐实例" help="创建 ESA 站点必填套餐实例；留空自动选取第一个可用实例"><SelectField value={model.cdnCfg.instance_id} onChange={(value) => update('instance_id', String(value))} options={[{ value: '', label: model.cdnOptionsLoading ? '加载实例…' : '自动选取' }, ...(model.cdnOptions.instances || []).map((i: any) => ({ value: String(i.instance_id), label: `${i.plan_name || i.instance_id}${i.status ? `（${i.status}）` : ''}` }))]} /></FormField> : null}
+      {provider === 'tencent_eo' ? <FormField label="EdgeOne 套餐" help="创建站点需绑定套餐（需先在腾讯云 EdgeOne 控制台购买）；留空自动选取第一个"><SelectField value={model.cdnCfg.plan_id} onChange={(value) => update('plan_id', String(value))} options={[{ value: '', label: model.cdnOptionsLoading ? '加载套餐…' : '自动选取' }, ...(model.cdnOptions.plans || []).map((p: any) => ({ value: String(p.plan_id), label: `${p.plan_type || p.plan_id}${p.area ? ` · ${p.area}` : ''}` }))]} /></FormField> : null}
+    </>
+  )
 }
 
 export default function WebsitePage() {
@@ -120,9 +133,16 @@ export default function WebsitePage() {
           {model.form.type === 'proxy' ? <div className="flex flex-col gap-2"><div className="flex items-center justify-between"><span className="text-sm font-medium">附加 location</span><Button size="sm" onClick={() => model.updateForm('extra', [...model.form.extra, { prefix: '', target: '' }])}>添加</Button></div>{model.form.extra.map((location, index) => <div key={index} className="flex gap-2"><Input value={location.prefix} onChange={(value) => model.updateExtra(index, 'prefix', value)} placeholder="/api" className="font-mono" /><Input value={location.target} onChange={(value) => model.updateExtra(index, 'target', value)} placeholder="http://127.0.0.1:8080" className="font-mono" /><Button size="sm" type="danger-ghost" onClick={() => model.updateForm('extra', model.form.extra.filter((_, itemIndex) => itemIndex !== index))}>删除</Button></div>)}</div> : null}
         </Panel>
         <Panel title="域名接入" description="保存站点后自动执行：写解析、开通 CDN 并回源绑定" dense>
-          <FormField label="接入方式" help={accessModeHint[model.form.access_mode]}><Segmented value={model.form.access_mode} onChange={(value) => model.updateForm('access_mode', value)} options={[{ value: 'direct', label: '直接接入' }, { value: 'cdn', label: 'CDN 加速（恒枢云）' }, { value: 'none', label: '暂不解析' }]} /></FormField>
+          <FormField label="接入方式" help={accessModeHint[model.form.access_mode]}><Segmented value={model.form.access_mode} onChange={(value) => model.updateForm('access_mode', value)} options={[{ value: 'direct', label: '直接接入' }, { value: 'cdn', label: 'CDN 加速' }, { value: 'none', label: '暂不解析' }]} /></FormField>
           {model.form.access_mode !== 'none' ? <FormField label="DNS 账户" help={model.dnsAccounts.length ? '保存站点后自动按所选方式写解析，结果弹窗逐域名反馈；明细见「域名解析 → 解析日志」。' : '还没有 DNS 账户：到「域名解析」页添加，或选「暂不解析」稍后手动到服务商配置。'}><SelectField value={String(model.form.dns_account_id || '')} onChange={(value) => model.updateForm('dns_account_id', Number(value))} options={dnsOptions} placeholder="选择 DNS 账户" /></FormField> : null}
-          {model.form.access_mode === 'cdn' ? <div className="grid gap-3 sm:grid-cols-2"><FormField label="CDN 套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField><FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField><FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} placeholder="服务器 IP 或域名" /></FormField><FormField label="强制 HTTPS"><Switch isSelected={model.cdnCfg.force_https} onChange={(value) => updateCDN('force_https', value)}><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.cdnCfg.force_https ? '开启' : '关闭'}</Switch.Content></Switch></FormField>{!model.cdnStatus.valid ? <div className="sm:col-span-2"><Alert tone="warn">CDN API 密钥未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往配置</Button></Alert></div> : null}</div> : null}
+          {model.form.access_mode === 'cdn' ? <div className="grid gap-3 sm:grid-cols-2">
+            <CdnProviderFields model={model} update={updateCDN} />
+            {model.cdnCfg.provider === 'hscdn' ? <FormField label="CDN 套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField> : null}
+            <FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField>
+            <FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} placeholder="服务器 IP 或域名" /></FormField>
+            <FormField label="强制 HTTPS"><Switch isSelected={model.cdnCfg.force_https} onChange={(value) => updateCDN('force_https', value)}><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.cdnCfg.force_https ? '开启' : '关闭'}</Switch.Content></Switch></FormField>
+            {!cdnCredValid(model.cdnStatus, model.cdnCfg.provider) ? <div className="sm:col-span-2"><Alert tone="warn">{cdnProviderName(model.cdnCfg.provider)} 凭据未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往配置</Button></Alert></div> : null}
+          </div> : null}
         </Panel>
         <Panel title="SSL 证书" dense>
           <FormField label="证书"><SelectField value={model.form.ssl_cert} onChange={(value) => model.updateForm('ssl_cert', String(value))} options={certOptions} /></FormField>
@@ -259,9 +279,21 @@ export default function WebsitePage() {
       </Dialog>
 
       <Drawer open={model.cdnDlg} title={`CDN 管理 · ${model.cdnSite?.name || ''}`} width={820} onOpenChange={model.setCdnDlg}>
-        {!model.cdnStatus.valid ? <Alert tone="warn">CDN API 密钥未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往系统设置</Button></Alert> : null}
-        <Panel title="开通 / 更新 CDN" dense><div className="grid gap-3 sm:grid-cols-2"><FormField label="套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField><FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} /></FormField><FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField><FormField label="DNS 账户"><SelectField value={String(model.cdnCfg.dns_account_id || '')} onChange={(value) => updateCDN('dns_account_id', Number(value))} options={dnsOptions} /></FormField></div><Button type="primary" loading={model.cdnApplying} onClick={() => void model.applyCdnCfg()}>应用 CDN 配置</Button></Panel>
-        <Panel title="当前绑定" dense><DataTable columns={[{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'cname', header: 'CNAME', cell: (row) => <span className="font-mono text-xs">{row.cname}</span> }, { key: 'package', header: '购买记录', cell: (row) => row.sold_package_id ? `#${row.sold_package_id}` : '—' }, { key: 'status', header: '状态', cell: (row) => <StatusPill label={row.status || '已绑定'} tone="ok" /> }]} rows={model.cdnBindings} rowKey={(row) => row.id || row.domain} emptyTitle="暂无 CDN 绑定" ariaLabel="CDN 绑定" /></Panel>
+        {!cdnCredValid(model.cdnStatus, model.cdnCfg.provider) ? <Alert tone="warn">{cdnProviderName(model.cdnCfg.provider)} 凭据未配置或已失效。<Button size="sm" className="ml-2" onClick={model.goCdnSetting}>前往系统设置</Button></Alert> : null}
+        <Panel title="开通 / 更新 CDN" dense>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <CdnProviderFields model={model} update={updateCDN} />
+            {model.cdnCfg.provider === 'hscdn' ? <FormField label="套餐"><SelectField value={model.cdnPackageValue} onChange={(value) => model.setCDNPackage(String(value))} options={model.cdnPackages.map((item: any) => ({ value: model.pkgOptionValue(item), label: model.pkgLabel(item) }))} /></FormField> : null}
+            <FormField label="回源地址"><Input value={model.cdnCfg.origin_addr} onChange={(value) => updateCDN('origin_addr', value)} /></FormField>
+            <FormField label="回源协议"><SelectField value={model.cdnCfg.origin_protocol} onChange={(value) => updateCDN('origin_protocol', String(value))} options={[{ value: 'follow', label: '跟随源站' }, { value: 'http', label: 'HTTP' }, { value: 'https', label: 'HTTPS' }]} /></FormField>
+            <FormField label="DNS 账户"><SelectField value={String(model.cdnCfg.dns_account_id || '')} onChange={(value) => updateCDN('dns_account_id', Number(value))} options={dnsOptions} /></FormField>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="primary" loading={model.cdnApplying} onClick={() => void model.applyCdnCfg()}>应用 CDN 配置</Button>
+            <span className="text-xs text-muted">同一站点只能使用一个 CDN 厂商；切换前先删除现有绑定。已有绑定的域名重跑仅补 DNS。</span>
+          </div>
+        </Panel>
+        <Panel title="当前绑定" dense><DataTable columns={[{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'provider', header: '厂商', width: 130, cell: (row) => cdnProviderName(row.provider) }, { key: 'cname', header: 'CNAME', cell: (row) => <span className="font-mono text-xs">{row.cname}</span> }, { key: 'package', header: '购买记录', width: 100, cell: (row) => row.sold_package_id ? `#${row.sold_package_id}` : '—' }, { key: 'status', header: '状态', width: 90, cell: (row) => <StatusPill label={row.status || '已绑定'} tone="ok" /> }]} rows={model.cdnBindings} rowKey={(row) => row.id || row.domain} emptyTitle="暂无 CDN 绑定" ariaLabel="CDN 绑定" /></Panel>
         <Panel title="运维操作" dense><div className="flex flex-wrap items-end gap-2"><FormField label="同步 CNAME 的 DNS 账户"><SelectField className="w-60" value={model.cdnSyncAccount} onChange={(value) => model.setCdnSyncAccount(String(value))} options={dnsOptions} /></FormField><Button size="sm" onClick={() => void model.syncCname()}>同步 CNAME</Button><Button size="sm" loading={model.cdnRefreshing} onClick={() => void model.refreshCdnCache()}>刷新缓存</Button><Button size="sm" type="danger" onClick={() => void model.destroyCdn()}>删除 CDN 站点</Button></div></Panel>
       </Drawer>
 

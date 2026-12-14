@@ -9,7 +9,16 @@ export interface DNSAccount { id: number; name: string; provider: string; create
 export interface DNSZone { id: string; name: string }
 export interface DNSRecord { id: string; name: string; type: string; value: string; ttl: number; line?: string }
 export interface DNSLog { created_at?: string; site?: string; domain: string; record_type: string; value: string; action: string; status: string; message?: string }
-export interface CDNStatus { configured?: boolean; valid?: boolean; username?: string; error?: string; server_ip?: string }
+export interface CdnCredStatus { configured?: boolean; valid?: boolean; username?: string; error?: string }
+export interface CDNStatus { configured?: boolean; valid?: boolean; username?: string; error?: string; server_ip?: string; hscdn?: CdnCredStatus; aliyun?: CdnCredStatus; tencent?: CdnCredStatus }
+export interface CdnCredGroup { id: string; name: string; hint?: string; fields: Array<{ key: string; label: string; secret?: boolean }> }
+
+// CDN 凭据组（与后端 credGroups 对应）：一家云账户可服务多个厂商（阿里云 ESA/CDN 共用 AK）
+export const CDN_CRED_GROUPS: CdnCredGroup[] = [
+  { id: 'hscdn', name: '恒枢云 SCDN', hint: '恒枢云控制台 →「API 密钥」复制（64 位十六进制）', fields: [{ key: 'key', label: 'API 密钥', secret: true }] },
+  { id: 'aliyun', name: '阿里云（ESA / CDN）', hint: 'RAM 访问密钥，ESA 与 CDN 共用', fields: [{ key: 'access_key_id', label: 'AccessKey ID' }, { key: 'access_key_secret', label: 'AccessKey Secret', secret: true }] },
+  { id: 'tencent', name: '腾讯云（EdgeOne）', hint: '访问管理 → 云 API 密钥', fields: [{ key: 'secret_id', label: 'SecretId' }, { key: 'secret_key', label: 'SecretKey', secret: true }] },
+]
 
 export const REC_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS']
 export const fmtTime = (value?: string) => value ? String(value).replace('T', ' ').slice(0, 19) : ''
@@ -20,8 +29,8 @@ export function useDnsModel() {
   const [tab, setTab] = useState<DnsTab>('accounts')
   const [cdnDlg, setCdnDlg] = useState(false)
   const [cdnStatus, setCdnStatus] = useState<CDNStatus>({})
-  const [cdnKey, setCdnKey] = useState('')
-  const [cdnKeySaving, setCdnKeySaving] = useState(false)
+  const [cdnForm, setCdnForm] = useState<Record<string, Record<string, string>>>({})
+  const [cdnKeySaving, setCdnKeySaving] = useState('') // '' | 凭据组 id（组级 loading）
   const [providers, setProviders] = useState<DNSProvider[]>([])
   const [accounts, setAccounts] = useState<DNSAccount[]>([])
   const [accLoading, setAccLoading] = useState(false)
@@ -50,24 +59,28 @@ export function useDnsModel() {
     try { setCdnStatus(await api.get('/cdn/status') as CDNStatus) } catch { setCdnStatus({}) }
   }
   const openCdnCfg = () => { setCdnDlg(true); void loadCdnStatus() }
-  const saveCdnKey = async () => {
-    if (!cdnKey.trim()) return toast.warning('请填写 API 密钥')
-    setCdnKeySaving(true)
+  const updateCdnField = (group: string, key: string, value: string) => setCdnForm((current) => ({ ...current, [group]: { ...current[group], [key]: value } }))
+  const saveCdnKey = async (group: string) => {
+    const fields = cdnForm[group] || {}
+    for (const f of CDN_CRED_GROUPS.find((g) => g.id === group)?.fields || []) {
+      if (!String(fields[f.key] || '').trim()) return toast.warning(`请填写 ${f.label}`)
+    }
+    setCdnKeySaving(group)
     try {
-      await api.post('/cdn/key', { key: cdnKey.trim() })
-      setCdnKey('')
-      toast.success('API 密钥已保存并验证通过')
+      await api.post('/cdn/key', { provider: group, ...fields })
+      toast.success('凭据已保存并验证通过')
       void loadCdnStatus()
-    } finally { setCdnKeySaving(false) }
+    } finally { setCdnKeySaving('') }
   }
-  const clearCdnKey = async () => {
-    try { await confirmBox({ title: '清除 CDN 密钥', content: '清除后网站将无法新接入 CDN（已开通的恒枢云站点不受影响），继续？', danger: true }) } catch { return }
-    setCdnKeySaving(true)
+  const clearCdnKey = async (group: string) => {
+    const name = CDN_CRED_GROUPS.find((g) => g.id === group)?.name || group
+    try { await confirmBox({ title: '清除凭据', content: `清除 ${name} 的 CDN 凭据？已开通的厂商侧资源不受影响，但面板将无法继续联动管理，继续？`, danger: true }) } catch { return }
+    setCdnKeySaving(group)
     try {
-      await api.delete('/cdn/key')
-      toast.success('已清除 CDN API 密钥')
+      await api.delete('/cdn/key', { params: { provider: group } })
+      toast.success('已清除凭据')
       void loadCdnStatus()
-    } finally { setCdnKeySaving(false) }
+    } finally { setCdnKeySaving('') }
   }
 
   const loadProviders = async () => {
@@ -198,7 +211,7 @@ export function useDnsModel() {
   }), [providers, accounts, zones])
 
   return {
-    tab, setTab, cdnDlg, setCdnDlg, cdnStatus, cdnKey, setCdnKey, cdnKeySaving, openCdnCfg, saveCdnKey, clearCdnKey,
+    tab, setTab, cdnDlg, setCdnDlg, cdnStatus, cdnForm, updateCdnField, cdnKeySaving, openCdnCfg, saveCdnKey, clearCdnKey,
     providers, providerName, accounts, accLoading, loadAccounts, testing, accDlg, setAccDlg, accSaving, accForm, curProvider,
     openAddAccount, openEditAccount, updateAccount, updateAccountField, saveAccount, testAccount, delAccount,
     recAccountId, setRecAccountId, recZone, setRecZone, zones, zoneLoading, records, recLoading, loadZones, loadRecords,

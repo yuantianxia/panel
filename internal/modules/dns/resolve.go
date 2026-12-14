@@ -368,6 +368,33 @@ func CnameForSiteAsync(db *gorm.DB, accountID uint, site string, pairs []CnamePa
 	go CnameForSite(db, accountID, site, cp)
 }
 
+// TxtForSiteSync 在指定 DNS 账户下幂等写入一条 TXT 记录（CDN 厂商站点归属校验用，
+// 如阿里云 ESA 的 _esaauth.<站点> 记录）。TXT 允许同名多条，命中同名 TXT 直接改值，
+// 不清理其他 TXT。失败返回 failed 结果，不 panic。
+func TxtForSiteSync(db *gorm.DB, accountID uint, site, domain, value string) ResolveItem {
+	m := New(db, "")
+	item := ResolveItem{Domain: cleanName(domain), Type: "TXT", Value: value, Action: "create"}
+	a, err := m.loadAccount(int(accountID))
+	if err != nil {
+		item.Status, item.Message = "failed", "解析账户不存在"
+		return item
+	}
+	p, err := m.providerFor(a)
+	if err != nil {
+		item.Status, item.Message = "failed", err.Error()
+		return item
+	}
+	res, err := m.upsertOn(p, a.Provider, domain, "TXT", value, 600)
+	if err != nil {
+		m.log(a.Provider, site, cleanName(domain), "TXT", value, "create", "failed", err.Error())
+		item.Status, item.Message = "failed", err.Error()
+		return item
+	}
+	m.log(a.Provider, site, cleanName(domain), "TXT", value, res.Action, "success", "")
+	item.Action, item.Status = res.Action, "success"
+	return item
+}
+
 // RemoveForSite 删除站点的接入解析记录（删除网站链路调用）：对每个绑定域名删除
 // 同名 A/AAAA/CNAME 记录（直连与 CDN 接入写入的都可能存在）。accountID>0 只用该账户；
 // 否则遍历全部 DNS 账户（记录在哪个账户的 zone 下就在哪删，zone 不在该账户属正常跳过）。
