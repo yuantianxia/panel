@@ -71,6 +71,70 @@ func TestAcmeChallengeConfContent(t *testing.T) {
 	}
 }
 
+// TestNeutralizeCaddyStockCatchAll 主 Caddyfile 原装 :80 欢迎页兜底块停用：
+// 签名命中才注释、自定义兜底块不碰、幂等。
+func TestNeutralizeCaddyStockCatchAll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Caddyfile")
+	importLine := "# 云枢面板站点配置目录（勿删除本行）\nimport /etc/caddy/conf.d/*.caddy\n"
+
+	// 原装块（含注释行与空行）→ 整块注释，import 行不动
+	main := "stock\n:80 {\n\t# Set this path to your site's directory.\n\troot * /usr/share/caddy\n\n\tfile_server\n}\n" + importLine
+	if err := os.WriteFile(path, []byte(main), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n := (&Module{}).neutralizeCaddyStockCatchAll(path, func(confEdit) {}); n != 1 {
+		t.Fatalf("应停用 1 个原装块: %d", n)
+	}
+	out := readText(t, path)
+	for _, want := range []string{
+		"# 云枢面板：停用原装 :80 欢迎页兜底块",
+		"# :80 {",
+		"# \troot * /usr/share/caddy",
+		"# }",
+		"\nimport /etc/caddy/conf.d/*.caddy\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("停用产物缺 %q:\n%s", want, out)
+		}
+	}
+
+	// 幂等：已注释不再命中
+	if n := (&Module{}).neutralizeCaddyStockCatchAll(path, func(confEdit) {}); n != 0 {
+		t.Fatalf("已注释块应幂等跳过: %d", n)
+	}
+
+	// 自定义兜底块（root 非 /usr/share/caddy）不碰
+	if err := os.WriteFile(path, []byte("x.com {\n\troot * /www\n}\n:80 {\n\troot * /srv/custom\n\tfile_server\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n := (&Module{}).neutralizeCaddyStockCatchAll(path, func(confEdit) {}); n != 0 {
+		t.Fatalf("自定义兜底块不应被停用: %d", n)
+	}
+	if out = readText(t, path); strings.Contains(out, "# 云枢面板") {
+		t.Fatalf("自定义块被误注释:\n%s", out)
+	}
+
+	// http:// 形式的原装兜底块同样停用
+	if err := os.WriteFile(path, []byte("http:// {\n\troot * /usr/share/caddy\n\tfile_server\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n := (&Module{}).neutralizeCaddyStockCatchAll(path, func(confEdit) {}); n != 1 {
+		t.Fatalf("http:// 形式应停用: %d", n)
+	}
+	if out = readText(t, path); !strings.Contains(out, "# http:// {") {
+		t.Fatalf("http:// 块未注释:\n%s", out)
+	}
+}
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 // TestUpgradeForceHTTPSConfText 存量强制 HTTPS conf 的三家族升级与幂等。
 func TestUpgradeForceHTTPSConfText(t *testing.T) {
 	root := "/acme-root"

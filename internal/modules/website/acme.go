@@ -93,7 +93,8 @@ type confEdit struct {
 // ensureACMEChallengeAssets ACME HTTP-01 直通资产（幂等）：
 // ① 挑战文件目录（各家族 catch-all 均按 root+URI 取文件）；
 // ② 引擎 catch-all 直通配置（nginx 家族 default_server 冲突时降级普通块）；
-// ③ 存量站点 conf 的强制 HTTPS 301 升级（加挑战豁免）。
+// ③ 存量站点 conf 的强制 HTTPS 301 升级（加挑战豁免）；
+// ④ Caddy 主配置原装 :80 欢迎页兜底块停用（与直通 catch-all 同特异性先者胜）。
 // 改动先落盘、统一校验，失败整体回滚；有变更且引擎运行中才 reload。
 func (m *Module) ensureACMEChallengeAssets(e websrv.Engine) error {
 	root := acmeChallengeRootDir
@@ -132,6 +133,11 @@ func (m *Module) ensureACMEChallengeAssets(e websrv.Engine) error {
 		}
 	}
 	upgraded := m.upgradeForceHTTPSConf(e, r.dir, root, func(ed confEdit) { edits = append(edits, ed) })
+	// Caddy 家族：原装欢迎页 :80 兜底块与直通 catch-all 同特异性并列（先者胜），
+	// 不停用会让 IP Host 的挑战请求 404（LE 验证失败，每次续期都退化为停站让位）
+	if e.Family == websrv.FamilyCaddy {
+		upgraded += m.neutralizeCaddyStockCatchAll("/etc/caddy/Caddyfile", func(ed confEdit) { edits = append(edits, ed) })
+	}
 
 	if len(edits) == 0 {
 		return nil
@@ -213,6 +219,60 @@ func (m *Module) certBoundEngines(certPath string) []string {
 		out = append(out, n)
 	}
 	return out
+}
+
+// neutralizeCaddyStockCatchAll 停用主 Caddyfile 的原装欢迎页 :80 兜底块
+//（root /usr/share/caddy 签名）：它与面板直通 catch-all 同为无 host 兜底，
+// Caddyfile 适配后同特异性按出现顺序取胜，而原装块先于 conf.d import 出现，
+// IP Host 的挑战请求会命中它 404（LE 验证失败 → 每次续期退化为停站让位）。
+// 仅动原装签名块，用户自定义兜底块不碰（文件挑战失败仍有让位兜底）。幂等，
+// 返回停用块数；改动经 via 记入回滚清单，随直通配置统一校验。
+func (m *Module) neutralizeCaddyStockCatchAll(mainConf string, via func(confEdit)) int {
+	data, err := os.ReadFile(mainConf)
+	if err != nil {
+		return 0
+	}
+	lines := strings.Split(string(data), "\n")
+	changed := false
+	for i := 0; i < len(lines); i++ {
+		addr := strings.TrimSpace(lines[i])
+		if addr != ":80 {" && addr != "http:// {" && addr != "http://:80 {" {
+			continue
+		}
+		end, stock := -1, false
+		for j := i + 1; j < len(lines); j++ {
+			t := strings.TrimSpace(lines[j])
+			if t == "root * /usr/share/caddy" {
+				stock = true
+			}
+			if t == "}" {
+				end = j
+				break
+			}
+		}
+		if !stock || end < 0 {
+			continue
+		}
+		lines = append(lines[:i],
+			append([]string{"# 云枢面板：停用原装 :80 欢迎页兜底块（与 ACME 挑战直通 catch-all 冲突，IP Host 挑战被它 404）"},
+				lines[i:]...)...)
+		i++
+		end++
+		for j := i; j <= end; j++ {
+			lines[j] = "# " + lines[j]
+		}
+		i = end
+		changed = true
+	}
+	if !changed {
+		return 0
+	}
+	via(confEdit{path: mainConf, orig: data, existed: true})
+	if err := atomicConfigWrite(mainConf, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		slog.Warn("原装 :80 兜底块停用写入失败", "file", mainConf, "err", err)
+		return 0
+	}
+	return 1
 }
 
 // upgradeForceHTTPSConf 存量站点 conf 的强制 HTTPS 301 升级：301 前插入挑战
