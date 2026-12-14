@@ -195,11 +195,9 @@ func (p *esaProvider) verifyOwnership(site esaSiteInfo, root string, req Connect
 }
 
 // ensureRecord 建/复用 proxied 加速记录，返回记录 ID 与分配的加速 CNAME。
-// 实测 CNAME 接入站点对 A/AAAA+BizName=web+proxied 请求也回 CnameSiteRecordUnsupport
-// （官方文案称仅支持 A/AAAA/CNAME 类型记录，与实测不符），而 proxied=true 时 BizName
-// 又必填（缺它报 InvalidBiz），故按参数变体阶梯自动降级：
-// 代理+BizName=web → 不开代理（成功后用 UpdateRecord 补开代理）；
-// 参数类错误（InvalidParameter.*）继续尝试下一变体，全拒时附站点状态与已有记录清单。
+// rtype 必须是组合类型 "A/AAAA"（esaOriginRecord 产出）：裸 "A"、"CNAME"+IP 等形态都会被
+// InvalidParameter.CnameSiteRecordUnsupport 拒绝；站点下已有同名未代理记录时用
+// UpdateRecord 补开代理后复用。
 func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (string, string, error) {
 	resp, lerr := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), RecordName: tea.String(domain), PageSize: tea.Int32(100), PageNumber: tea.Int32(1)})
 	if lerr == nil && resp.Body != nil {
@@ -219,70 +217,40 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 			return id, cn, nil
 		}
 	}
-	buildReq := func(proxied, biz bool) *esa.CreateRecordRequest {
-		req := &esa.CreateRecordRequest{
-			SiteId:     tea.Int64(siteID),
-			RecordName: tea.String(domain),
-			Type:       tea.String(rtype),
-			Ttl:        tea.Int32(1),
-			Data:       &esa.CreateRecordRequestData{Value: tea.String(origin)},
-		}
-		req.Proxied = tea.Bool(proxied)
-		if biz {
-			req.BizName = tea.String("web")
-		}
-		return req
-	}
-	attempts := []struct {
-		desc string
-		req  *esa.CreateRecordRequest
-	}{
-		{"代理加速+BizName=web", buildReq(true, true)},
-		{"不开代理", buildReq(false, false)},
-	}
-	var tried []string
-	unproxiedID := ""
-	for _, at := range attempts {
-		resp2, err := p.c.CreateRecord(at.req)
-		if err == nil && resp2.Body != nil {
-			id := strconv.FormatInt(tea.Int64Value(resp2.Body.RecordId), 10)
-			if tea.BoolValue(at.req.Proxied) {
-				cn, cerr := p.recordCname(id)
-				if cerr != nil {
-					return id, "", nil // CNAME 未就绪不视为失败（归属校验生效后重新应用可取到）
-				}
-				return id, cn, nil
+	// 控制台实测成功记录的形态（同站点 4 条）：type=组合类型 A/AAAA + proxied=true +
+	// BizName + 逗号分隔 IP 值；proxied=false 被 CnameSiteRecordNoProxied 拒绝，无降级变体
+	resp2, err := p.c.CreateRecord(&esa.CreateRecordRequest{
+		SiteId:     tea.Int64(siteID),
+		RecordName: tea.String(domain),
+		Type:       tea.String(rtype),
+		Proxied:    tea.Bool(true),
+		BizName:    tea.String("web"),
+		Ttl:        tea.Int32(1),
+		Data:       &esa.CreateRecordRequestData{Value: tea.String(origin)},
+	})
+	if err != nil {
+		// 参数被拒（该错误文案与实际限制常不符）：附请求形态、站点状态与已有记录清单定位
+		if strings.Contains(err.Error(), "InvalidParameter.") {
+			diag := fmt.Sprintf("请求形态：type=%s proxied=true biz=web 记录值=%s → %s", rtype, origin, err.Error())
+			if _, at, st, _, derr := p.siteDetail(siteID); derr == nil {
+				diag += fmt.Sprintf("\n站点状态：接入方式=%s 状态=%s", at, st)
 			}
-			unproxiedID = id
-			break
+			if dump := p.recordsDump(siteID); dump != "" {
+				diag += "\n站点下已有记录：" + dump
+			}
+			return "", "", fmt.Errorf("创建 ESA 加速记录 %s 被拒：%s", domain, diag)
 		}
-		if err == nil {
-			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
-		}
-		// 参数类错误（InvalidParameter.*）随变体变化，继续尝试下一变体；
-		// 配额/冲突/欠费等与参数无关的错误直接失败
-		if !strings.Contains(err.Error(), "InvalidParameter.") {
-			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
-		}
-		tried = append(tried, at.desc+" → "+err.Error())
+		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
 	}
-	if unproxiedID != "" {
-		uerr := p.recordProxyOn(unproxiedID, rtype, origin)
-		if uerr == nil {
-			cn, _ := p.recordCname(unproxiedID)
-			return unproxiedID, cn, nil
-		}
-		return unproxiedID, "", fmt.Errorf("ESA 记录 %s 已创建（未开代理），自动开启代理加速被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne%s", domain, esaFriendlyErr(uerr), p.siteStatusHint(siteID))
+	if resp2.Body == nil {
+		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
 	}
-	// 全部变体被拒：错误文案与实测不符，附站点状态与站点下已有记录定位真实原因
-	diag := "已自动尝试参数组合：\n  " + strings.Join(tried, "\n  ")
-	if _, at, st, _, derr := p.siteDetail(siteID); derr == nil {
-		diag += fmt.Sprintf("\n站点状态：接入方式=%s 状态=%s", at, st)
+	id := strconv.FormatInt(tea.Int64Value(resp2.Body.RecordId), 10)
+	cn, cerr := p.recordCname(id)
+	if cerr != nil {
+		return id, "", nil // CNAME 未就绪不视为失败（归属校验生效后重新应用可取到）
 	}
-	if dump := p.recordsDump(siteID); dump != "" {
-		diag += "\n站点下已有记录：" + dump
-	}
-	return "", "", fmt.Errorf("创建 ESA 加速记录 %s 被拒：%s", domain, diag)
+	return id, cn, nil
 }
 
 // siteStatusHint 站点归属校验未完成时的可操作提示（归属校验完成前 ESA 拒绝加速记录，
@@ -438,9 +406,11 @@ func (p *esaProvider) siteEmpty(siteID int64) bool {
 	return tea.Int32Value(resp.Body.TotalCount) == 0
 }
 
-// esaOriginRecord ESA CNAME 接入站点的加速记录仅支持 A/AAAA（实测 CNAME 型 proxied 记录被
-// InvalidParameter.CnameSiteRecordUnsupport 拒绝）：IP 直用（IPv6 走 AAAA，带端口剥端口）；
-// 域名回源现场解析为 IP（IPv4 优先，超出 8/4 条上限截断），解析失败返回带指引的错误。
+// esaOriginRecord ESA 加速记录类型与值。CNAME 接入站点的 IP 记录类型是组合字面量
+// "A/AAAA"（裸 "A" 类型会被 InvalidParameter.CnameSiteRecordUnsupport 拒绝；控制台成功
+// 记录的 RecordType 同为 "A/AAAA"，官方 proxied 文档原文"type 参数值等于 A/AAAA 或者
+// CNAME 可以开启代理加速"），记录值为逗号分隔多 IP 且至少一个 IPv4：IPv4 直用，域名
+// 现场解析为 IP（IPv4 优先，超出 8/4 条上限截断），纯 IPv6 回源报错指引。
 func esaOriginRecord(origin string) (rtype, value, warning string, err error) {
 	origin = strings.TrimSpace(origin)
 	origin = strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
@@ -453,37 +423,38 @@ func esaOriginRecord(origin string) (rtype, value, warning string, err error) {
 	if origin == "" {
 		return "", "", "", fmt.Errorf("回源地址为空")
 	}
-	if isIP(origin) {
-		if ip := net.ParseIP(origin); ip != nil && ip.To4() == nil {
-			return "AAAA", origin, "", nil
-		}
-		return "A", origin, "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	addrs, lerr := net.DefaultResolver.LookupIPAddr(ctx, origin)
-	if lerr != nil || len(addrs) == 0 {
-		return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 解析失败，请直接填服务器 IP，或改用支持域名回源的阿里云 CDN / EdgeOne", origin)
-	}
 	var v4, v6 []string
-	for _, a := range addrs {
-		if a.IP.To4() != nil {
-			if len(v4) < 8 {
-				v4 = append(v4, a.IP.String())
-			}
-		} else if len(v6) < 4 {
-			v6 = append(v6, a.IP.String())
+	if isIP(origin) {
+		if ip := net.ParseIP(origin); ip != nil && ip.To4() != nil {
+			v4 = append(v4, origin)
+		} else {
+			v6 = append(v6, origin)
 		}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		addrs, lerr := net.DefaultResolver.LookupIPAddr(ctx, origin)
+		if lerr != nil || len(addrs) == 0 {
+			return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 解析失败，请直接填服务器 IP，或改用支持域名回源的阿里云 CDN / EdgeOne", origin)
+		}
+		for _, a := range addrs {
+			if a.IP.To4() != nil {
+				if len(v4) < 8 {
+					v4 = append(v4, a.IP.String())
+				}
+			} else if len(v6) < 4 {
+				v6 = append(v6, a.IP.String())
+			}
+		}
+		if len(v4) == 0 && len(v6) == 0 {
+			return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 无可用解析结果，请直接填服务器 IP", origin)
+		}
+		warning = "ESA 加速记录仅支持 IP 回源：回源域名 " + origin + " 已解析为 " + strings.Join(append(v4, v6...), ",") + "，源站 IP 变更后请重新「应用 CDN 配置」刷新记录值"
 	}
-	if len(v4) == 0 && len(v6) == 0 {
-		return "", "", "", fmt.Errorf("ESA 加速记录仅支持 IP 回源：回源域名 %s 无可用 A/AAAA 解析结果，请直接填服务器 IP", origin)
+	if len(v4) == 0 {
+		return "", "", "", fmt.Errorf("ESA CNAME 接入站点的加速记录为组合类型 A/AAAA，记录值至少需要一个 IPv4：回源地址 %s 仅有 IPv6，请填写 IPv4 回源，或改用阿里云 CDN / EdgeOne", origin)
 	}
-	if len(v4) > 0 {
-		val := strings.Join(v4, ",")
-		return "A", val, "ESA 加速记录仅支持 IP 回源：回源域名 " + origin + " 已解析为 " + val + "，源站 IP 变更后请重新「应用 CDN 配置」刷新记录值", nil
-	}
-	val := strings.Join(v6, ",")
-	return "AAAA", val, "ESA 加速记录仅支持 IP 回源：回源域名 " + origin + " 已解析为 " + val + "（IPv6），源站 IP 变更后请重新「应用 CDN 配置」刷新记录值", nil
+	return "A/AAAA", strings.Join(append(v4, v6...), ","), warning, nil
 }
 
 func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {

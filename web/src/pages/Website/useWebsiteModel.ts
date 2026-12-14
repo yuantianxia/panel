@@ -113,7 +113,8 @@ export function buildAccessRows(kind: 'direct' | 'cdn', result: any): AccessRow[
   for (const item of result?.items || []) {
     const dns = (result?.dns || []).find((entry: any) => entry.domain === item.domain && entry.action !== 'delete') || (result?.dns || []).find((entry: any) => entry.domain === item.domain)
     const cdn = item.action === 'failed' ? `开通失败：${item.error}` : item.action === 'created' ? `已开通 → ${item.cname}` : item.action === 'exists' ? '已开通（此前已建）' : '—'
-    const dnsText = !dns ? '未执行（未选 DNS 账户，需手动配置 CNAME）' : dns.status === 'success' ? `CNAME → ${dns.value}（${actionNames[dns.action] || dns.action}）` : `失败：${dns.message || '未知错误'}`
+    const verify = item.verify ? `；解析验证：${item.verify}` : ''
+    const dnsText = (!dns ? '未执行（未选 DNS 账户，需手动配置 CNAME）' : dns.status === 'success' ? `CNAME → ${dns.value}（${actionNames[dns.action] || dns.action}）` : `失败：${dns.message || '未知错误'}`) + verify
     rows.push({ domain: item.domain, dns: dnsText, cdn, ok: item.action !== 'failed' && (!dns || dns.status === 'success'), msg: (item.warnings || []).join('；') })
   }
   return rows

@@ -5,6 +5,7 @@
 package cdn
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -291,8 +292,59 @@ type configItem struct {
 	CdnSiteID int64    `json:"cdn_site_id,omitempty"`
 	ZoneID    string   `json:"zone_id,omitempty"`
 	Cname     string   `json:"cname,omitempty"`
+	Verify    string   `json:"verify,omitempty"` // 公网解析验证结果（开通成功且已分配 CNAME 值时）
 	Error     string   `json:"error,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
+}
+
+// verifyCname 自动验证加速域名的公网解析是否已指向厂商分配的 CNAME 值（开通后立即验证，
+// 覆盖未选 DNS 账户手动配置 CNAME 的场景）。判定：CNAME 链命中目标值，或解析 IP 与
+// 目标值解析 IP 有交集（边缘按域名分配节点名，多跳链路用 IP 才可比）。
+func verifyCname(domain, target string) string {
+	target = strings.TrimSuffix(strings.TrimSpace(target), ".")
+	if target == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	r := net.DefaultResolver
+	cur := ""
+	if cname, err := r.LookupCNAME(ctx, domain); err == nil {
+		cname = strings.TrimSuffix(cname, ".")
+		if strings.EqualFold(cname, target) {
+			return "已生效（解析已指向 " + target + "）"
+		}
+		if cname != "" && !strings.EqualFold(cname, domain) {
+			cur = "CNAME → " + cname
+		}
+	}
+	dips, err1 := r.LookupIPAddr(ctx, domain)
+	tips, err2 := r.LookupIPAddr(ctx, target)
+	if err1 == nil && err2 == nil && len(dips) > 0 && len(tips) > 0 {
+		set := map[string]bool{}
+		for _, ip := range tips {
+			set[ip.IP.String()] = true
+		}
+		for _, ip := range dips {
+			if set[ip.IP.String()] {
+				return "已生效（解析 IP 与加速目标一致）"
+			}
+		}
+	}
+	if cur == "" && err1 == nil && len(dips) > 0 {
+		parts := make([]string, 0, 2)
+		for _, ip := range dips {
+			if len(parts) == 2 {
+				break
+			}
+			parts = append(parts, ip.IP.String())
+		}
+		cur = "A → " + strings.Join(parts, ",")
+	}
+	if cur == "" {
+		cur = "无解析"
+	}
+	return "未生效：当前解析 " + cur + "，请添加 CNAME 记录 → " + target + "（若刚配置，DNS 生效需几分钟到数小时）"
 }
 
 // configure 站点一键上 CDN（幂等：已有绑定的域名跳过）：按所选厂商创建加速资源 →
@@ -408,6 +460,12 @@ func (m *Module) configure(c *gin.Context) {
 	var dnsItems []dnsm.ResolveItem
 	if req.DnsAccountID > 0 && len(pairs) > 0 {
 		dnsItems = dnsm.CnameForSiteSync(m.db, req.DnsAccountID, ps.Name, pairs)
+	}
+	// 解析自动化验证：开通成功的域名查公网解析是否已指向厂商分配值（选/未选 DNS 账户都验证）
+	for i := range items {
+		if items[i].Error == "" && items[i].Cname != "" {
+			items[i].Verify = verifyCname(items[i].Domain, items[i].Cname)
+		}
 	}
 	core.OK(c, gin.H{"items": items, "dns": dnsItems})
 }

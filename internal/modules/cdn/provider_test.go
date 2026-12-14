@@ -96,7 +96,8 @@ func TestCdnSources(t *testing.T) {
 	}
 }
 
-// TestEsaOriginRecord ESA 回源记录类型：IP 直用（v4=A/v6=AAAA）、剥端口去协议、空地址报错。
+// TestEsaOriginRecord ESA 回源记录：类型恒为组合字面量 "A/AAAA"（裸 A 会被
+// CnameSiteRecordUnsupport 拒绝）、值逗号分隔且至少一个 IPv4、剥端口去协议、纯 IPv6 报错。
 // 域名解析路径依赖网络，不在单测覆盖。
 func TestEsaOriginRecord(t *testing.T) {
 	cases := []struct {
@@ -104,17 +105,24 @@ func TestEsaOriginRecord(t *testing.T) {
 		wantType  string
 		wantValue string
 		wantWarn  bool
+		wantErr   bool
 	}{
-		{"1.2.3.4", "A", "1.2.3.4", false},
-		{" 1.2.3.4 ", "A", "1.2.3.4", false},
-		{"2001:db8::1", "AAAA", "2001:db8::1", false},
-		{"1.2.3.4:8080", "A", "1.2.3.4", false},
-		{"[2001:db8::1]:443", "AAAA", "2001:db8::1", false},
-		{"http://5.6.7.8/api", "A", "5.6.7.8", false},
-		{"https://5.6.7.8?x=1", "A", "5.6.7.8", false},
+		{"1.2.3.4", "A/AAAA", "1.2.3.4", false, false},
+		{" 1.2.3.4 ", "A/AAAA", "1.2.3.4", false, false},
+		{"1.2.3.4:8080", "A/AAAA", "1.2.3.4", false, false},
+		{"http://5.6.7.8/api", "A/AAAA", "5.6.7.8", false, false},
+		{"https://5.6.7.8?x=1", "A/AAAA", "5.6.7.8", false, false},
+		{"2001:db8::1", "", "", false, true},
+		{"[2001:db8::1]:443", "", "", false, true},
 	}
 	for _, tc := range cases {
 		rtype, value, warn, err := esaOriginRecord(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("esaOriginRecord(%q) 应报错，得到 (%s, %s)", tc.in, rtype, value)
+			}
+			continue
+		}
 		if err != nil || rtype != tc.wantType || value != tc.wantValue || (warn != "") != tc.wantWarn {
 			t.Fatalf("esaOriginRecord(%q) = (%s, %s, warn=%v, err=%v), want (%s, %s, warn=%v, nil)", tc.in, rtype, value, warn != "", err, tc.wantType, tc.wantValue, tc.wantWarn)
 		}
