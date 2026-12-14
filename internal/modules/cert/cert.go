@@ -1577,10 +1577,12 @@ func (m *Module) renewDomains(info Info, meta certMeta) (string, error) {
 
 // tryRenew 对单张 ACME 证书做一次续期尝试（带状态持久化与节流）。
 // attempted=false 表示被节流跳过；err 非空表示尝试了但失败。
+// force=true 供手动续期使用：用户显式点击即明确意图，绕过成功去重与失败退避
+//（否则节流窗口内的手动续期会"假成功"——未尝试却返回成功提示）。
 // 不持按域锁进入签发：saveCert 内部自带 lockDomain（不可重入），并发手动+
 // 自动续期由 certIntents 语义收敛（新意图覆盖旧结果）；状态文件为 tmp+rename
 // 原子写，并发写互不损坏。
-func (m *Module) tryRenew(info Info, meta certMeta) (attempted bool, err error) {
+func (m *Module) tryRenew(info Info, meta certMeta, force bool) (attempted bool, err error) {
 	dir := filepath.Join(m.certsDir(), info.Domain)
 	st := readRenewState(dir)
 	now := time.Now()
@@ -1590,7 +1592,16 @@ func (m *Module) tryRenew(info Info, meta certMeta) (attempted bool, err error) 
 			backoff = renewFailureRetry
 		}
 		if now.Sub(st.LastAttempt) < backoff {
-			return false, nil
+			if force {
+				slog.Info("手动续期绕过节流（退避期内显式重试）", "domain", info.Domain,
+					"last_attempt", st.LastAttempt.Format("15:04:05"), "last_error", st.LastError)
+			} else {
+				if st.LastError != "" {
+					slog.Info("证书续期处于失败退避期，本轮跳过", "domain", info.Domain,
+						"next_retry", st.LastAttempt.Add(backoff).Format("15:04:05"))
+				}
+				return false, nil
+			}
 		}
 	}
 	st.LastAttempt = now
@@ -1623,7 +1634,7 @@ func (m *Module) checkExpiry() {
 		meta := metas[i]
 		switch {
 		case meta.Source == "acme" && needsRenew(info):
-			if _, err := m.tryRenew(info, meta); err != nil {
+			if _, err := m.tryRenew(info, meta, false); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
 			}
 		case info.DaysLeft <= 15 && info.DaysLeft > -15:
@@ -1639,7 +1650,8 @@ func (m *Module) checkExpiry() {
 }
 
 // renew POST /certs/:domain/renew：手动立即续期（复用签发元数据与凭据引用）。
-// 成功返回新证书目录；失败带原因。与自动续期共用 tryRenew 的状态记录。
+// force=true 绕过节流——面板按钮点下去必须是真实尝试；失败如实带原因返回。
+// 与自动续期共用 tryRenew 的状态记录。
 func (m *Module) renew(c *gin.Context) {
 	domain := c.Param("domain")
 	dir := filepath.Join(m.certsDir(), filepath.Clean("/"+domain))
@@ -1661,7 +1673,7 @@ func (m *Module) renew(c *gin.Context) {
 	}
 	for _, info := range func() []Info { items, _ := m.scan(); return items }() {
 		if info.Domain == domain {
-			if _, err := m.tryRenew(info, meta); err != nil {
+			if _, err := m.tryRenew(info, meta, true); err != nil {
 				core.Err(c, 500, err.Error())
 				return
 			}

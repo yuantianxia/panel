@@ -59,7 +59,7 @@ func TestTryRenewThrottleAndState(t *testing.T) {
 	// dns01 + 无凭据：issueDomains 前置拦截直接失败，全程不触网
 	meta := certMeta{Source: "acme", CA: "letsencrypt", Domains: []string{domain}, Challenge: "dns01"}
 
-	attempted, err := m.tryRenew(info, meta)
+	attempted, err := m.tryRenew(info, meta, false)
 	if !attempted || err == nil {
 		t.Fatalf("应尝试续期且失败（DNS-01 无凭据前置拦截）: attempted=%v err=%v", attempted, err)
 	}
@@ -72,16 +72,25 @@ func TestTryRenewThrottleAndState(t *testing.T) {
 	}
 
 	// 失败退避期内不重试
-	if attempted2, _ := m.tryRenew(info, meta); attempted2 {
+	if attempted2, _ := m.tryRenew(info, meta, false); attempted2 {
 		t.Fatal("失败退避期内不应重试")
+	}
+
+	// 手动续期 force=true 绕过失败退避，真实尝试（返回真实失败原因而非假成功）
+	if attemptedF, errF := m.tryRenew(info, meta, true); !attemptedF || errF == nil {
+		t.Fatalf("手动续期应绕过退避并真实尝试: attempted=%v err=%v", attemptedF, errF)
 	}
 
 	// 模拟成功续期：清除错误并标记成功 → 24h 去重生效
 	st.LastError = ""
 	st.LastSuccess = time.Now()
 	writeRenewState(dir, st)
-	if attempted3, _ := m.tryRenew(info, meta); attempted3 {
+	if attempted3, _ := m.tryRenew(info, meta, false); attempted3 {
 		t.Fatal("成功后 24h 内不应重试")
+	}
+	// 手动续期同样绕过成功去重
+	if attemptedM, _ := m.tryRenew(info, meta, true); !attemptedM {
+		t.Fatal("手动续期不应受成功去重约束")
 	}
 }
 
