@@ -88,6 +88,8 @@ func esaFriendlyErr(err error) error {
 		return fmt.Errorf("ESA 泛域名记录数已达上限：请清理该站点不再使用的泛域名记录后重试（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordUnsupport"):
 		return fmt.Errorf("ESA 拒绝该加速记录请求（官方文案称 CNAME 接入站点仅支持 A/AAAA/CNAME 类型记录，但实测同类型请求也被拒，文案与实际限制不符；真实原因以报错附带的诊断信息为准）（%v）", err)
+	case strings.Contains(msg, "InvalidParameter.InvalidBiz"):
+		return fmt.Errorf("ESA 记录业务类型（BizName）缺失或取值不合法：proxied=true 时必传，取值 web/api/image_video（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordNoProxied"):
 		return fmt.Errorf("CNAME 接入的 ESA 站点记录必须开启代理加速（%v）", err)
 	case strings.Contains(msg, "Record.Conflict"):
@@ -193,10 +195,11 @@ func (p *esaProvider) verifyOwnership(site esaSiteInfo, root string, req Connect
 }
 
 // ensureRecord 建/复用 proxied 加速记录，返回记录 ID 与分配的加速 CNAME。
-// 实测 CNAME 接入站点对 A/AAAA+proxied 请求也回 CnameSiteRecordUnsupport（官方文案称
-// 仅支持 A/AAAA/CNAME 类型记录，与实测不符），故按参数变体阶梯自动降级：
-// 代理+业务类型 → 代理无业务类型 → 不开代理（成功后用 UpdateRecord 补开代理）；
-// 全部被拒时附站点状态与站点下已有记录清单，供下一轮定位真实限制。
+// 实测 CNAME 接入站点对 A/AAAA+BizName=web+proxied 请求也回 CnameSiteRecordUnsupport
+// （官方文案称仅支持 A/AAAA/CNAME 类型记录，与实测不符），而 proxied=true 时 BizName
+// 又必填（缺它报 InvalidBiz），故按参数变体阶梯自动降级：
+// 代理+BizName=web → 不开代理（成功后用 UpdateRecord 补开代理）；
+// 参数类错误（InvalidParameter.*）继续尝试下一变体，全拒时附站点状态与已有记录清单。
 func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (string, string, error) {
 	resp, lerr := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), RecordName: tea.String(domain), PageSize: tea.Int32(100), PageNumber: tea.Int32(1)})
 	if lerr == nil && resp.Body != nil {
@@ -210,7 +213,7 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 			}
 			// 同名记录未开代理（此前降级创建的）：补开代理后复用
 			if uerr := p.recordProxyOn(id, rtype, origin); uerr != nil {
-				return id, "", fmt.Errorf("ESA 记录 %s 已存在但未开启代理加速，自动开启被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne", domain, esaFriendlyErr(uerr))
+				return id, "", fmt.Errorf("ESA 记录 %s 已存在但未开启代理加速，自动开启被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne%s", domain, esaFriendlyErr(uerr), p.siteStatusHint(siteID))
 			}
 			cn, _ := p.recordCname(id)
 			return id, cn, nil
@@ -234,8 +237,7 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 		desc string
 		req  *esa.CreateRecordRequest
 	}{
-		{"代理加速+web业务类型", buildReq(true, true)},
-		{"代理加速(无业务类型)", buildReq(true, false)},
+		{"代理加速+BizName=web", buildReq(true, true)},
 		{"不开代理", buildReq(false, false)},
 	}
 	var tried []string
@@ -257,7 +259,9 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 		if err == nil {
 			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
 		}
-		if !strings.Contains(err.Error(), "CnameSiteRecordUnsupport") {
+		// 参数类错误（InvalidParameter.*）随变体变化，继续尝试下一变体；
+		// 配额/冲突/欠费等与参数无关的错误直接失败
+		if !strings.Contains(err.Error(), "InvalidParameter.") {
 			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
 		}
 		tried = append(tried, at.desc+" → "+err.Error())
@@ -268,7 +272,7 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 			cn, _ := p.recordCname(unproxiedID)
 			return unproxiedID, cn, nil
 		}
-		return unproxiedID, "", fmt.Errorf("ESA 记录 %s 已创建（未开代理），自动开启代理加速被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne", domain, esaFriendlyErr(uerr))
+		return unproxiedID, "", fmt.Errorf("ESA 记录 %s 已创建（未开代理），自动开启代理加速被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne%s", domain, esaFriendlyErr(uerr), p.siteStatusHint(siteID))
 	}
 	// 全部变体被拒：错误文案与实测不符，附站点状态与站点下已有记录定位真实原因
 	diag := "已自动尝试参数组合：\n  " + strings.Join(tried, "\n  ")
@@ -279,6 +283,20 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 		diag += "\n站点下已有记录：" + dump
 	}
 	return "", "", fmt.Errorf("创建 ESA 加速记录 %s 被拒：%s", domain, diag)
+}
+
+// siteStatusHint 站点归属校验未完成时的可操作提示（归属校验完成前 ESA 拒绝加速记录，
+// 报错文案误导为 CnameSiteRecordUnsupport）。
+func (p *esaProvider) siteStatusHint(siteID int64) string {
+	_, _, st, vc, err := p.siteDetail(siteID)
+	if err != nil || st == "" || st == "active" {
+		return ""
+	}
+	hint := fmt.Sprintf("。站点归属校验未完成（状态=%s），归属校验完成前 ESA 会拒绝加速记录：请添加 TXT 记录 _esaauth.<根域> = %s 后重新应用", st, vc)
+	if vc == "" {
+		hint = fmt.Sprintf("。站点归属校验未完成（状态=%s），归属校验完成前 ESA 会拒绝加速记录：请到 ESA 控制台该站点完成归属校验后重新应用", st)
+	}
+	return hint
 }
 
 // recordProxyOn 用 UpdateRecord 为未开代理的记录补开代理加速（降级链路用）。
@@ -602,8 +620,14 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 				}
 			} else if !created && createdN == 0 && shared {
 				errMsg = fmt.Sprintf("ESA 站点 %s 位于已被共用的套餐实例上（ESA 各套餐版本支持 1 个站点接入，企业版除外），无法生效：请到 ESA 控制台删除该站点后重新应用（面板将自动在空闲实例重建），或购买新套餐/升级企业版（诊断：实例 %s 当前承载站点：%s）", g.Root, site.InstanceID, strings.Join(sitesByInst[site.InstanceID], "、"))
+			} else if site.Status != "" && site.Status != "active" {
+				if site.VerifyCode != "" {
+					errMsg = fmt.Sprintf("站点归属校验未完成（状态=%s）：归属校验完成前 ESA 会拒绝加速记录（报错文案误导为记录类型不支持）。请添加 TXT 记录 _esaauth.%s = %s 完成归属校验（或选择 DNS 账户让面板自动添加），完成后重新应用；%s", site.Status, g.Root, site.VerifyCode, errMsg)
+				} else {
+					errMsg = fmt.Sprintf("站点归属校验未完成（状态=%s）：归属校验完成前 ESA 会拒绝加速记录（报错文案误导为记录类型不支持）。请到 ESA 控制台该站点完成归属校验（TXT 记录 _esaauth.%s）后重新应用；%s", site.Status, g.Root, errMsg)
+				}
 			} else if site.InstanceID != "" {
-				errMsg += fmt.Sprintf("（诊断：站点所在套餐实例 %s 当前承载站点：%s）", site.InstanceID, strings.Join(sitesByInst[site.InstanceID], "、"))
+				errMsg += fmt.Sprintf("（诊断：站点状态=%s 接入方式=%s，套餐实例 %s 当前承载站点：%s）", site.Status, site.AccessType, site.InstanceID, strings.Join(sitesByInst[site.InstanceID], "、"))
 			}
 			for _, d := range failedDoms {
 				items = append(items, configItem{Domain: d, Provider: "aliyun_esa", ZoneID: zone, Action: "failed", Error: errMsg, Warnings: append([]string(nil), baseWarnings...)})
