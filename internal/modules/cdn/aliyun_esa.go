@@ -87,7 +87,7 @@ func esaFriendlyErr(err error) error {
 	case strings.Contains(msg, "QuotaExceed.WildCardRecord"):
 		return fmt.Errorf("ESA 泛域名记录数已达上限：请清理该站点不再使用的泛域名记录后重试（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordUnsupport"):
-		return fmt.Errorf("ESA 拒绝在该站点下创建加速记录：最常见原因是套餐实例已被其他站点占用（ESA 各套餐版本支持 1 个站点接入，企业版除外），请更换空闲套餐实例重试；若确认实例空闲，请将回源地址改为服务器 IP 或改用阿里云 CDN / EdgeOne（%v）", err)
+		return fmt.Errorf("ESA 拒绝该加速记录请求（官方文案称 CNAME 接入站点仅支持 A/AAAA/CNAME 类型记录，但实测同类型请求也被拒，文案与实际限制不符；真实原因以报错附带的诊断信息为准）（%v）", err)
 	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordNoProxied"):
 		return fmt.Errorf("CNAME 接入的 ESA 站点记录必须开启代理加速（%v）", err)
 	case strings.Contains(msg, "Record.Conflict"):
@@ -193,36 +193,126 @@ func (p *esaProvider) verifyOwnership(site esaSiteInfo, root string, req Connect
 }
 
 // ensureRecord 建/复用 proxied 加速记录，返回记录 ID 与分配的加速 CNAME。
+// 实测 CNAME 接入站点对 A/AAAA+proxied 请求也回 CnameSiteRecordUnsupport（官方文案称
+// 仅支持 A/AAAA/CNAME 类型记录，与实测不符），故按参数变体阶梯自动降级：
+// 代理+业务类型 → 代理无业务类型 → 不开代理（成功后用 UpdateRecord 补开代理）；
+// 全部被拒时附站点状态与站点下已有记录清单，供下一轮定位真实限制。
 func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (string, string, error) {
 	resp, lerr := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), RecordName: tea.String(domain), PageSize: tea.Int32(100), PageNumber: tea.Int32(1)})
 	if lerr == nil && resp.Body != nil {
 		for _, r := range resp.Body.Records {
-			if tea.StringValue(r.RecordName) == domain {
-				return strconv.FormatInt(tea.Int64Value(r.RecordId), 10), tea.StringValue(r.RecordCname), nil
+			if tea.StringValue(r.RecordName) != domain {
+				continue
 			}
+			id := strconv.FormatInt(tea.Int64Value(r.RecordId), 10)
+			if r.Proxied == nil || tea.BoolValue(r.Proxied) {
+				return id, tea.StringValue(r.RecordCname), nil
+			}
+			// 同名记录未开代理（此前降级创建的）：补开代理后复用
+			if uerr := p.recordProxyOn(id, rtype, origin); uerr != nil {
+				return id, "", fmt.Errorf("ESA 记录 %s 已存在但未开启代理加速，自动开启被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne", domain, esaFriendlyErr(uerr))
+			}
+			cn, _ := p.recordCname(id)
+			return id, cn, nil
 		}
 	}
-	resp2, err := p.c.CreateRecord(&esa.CreateRecordRequest{
-		SiteId:     tea.Int64(siteID),
-		RecordName: tea.String(domain),
-		Type:       tea.String(rtype),
-		Proxied:    tea.Bool(true),
-		BizName:    tea.String("web"),
-		Ttl:        tea.Int32(1),
-		Data:       &esa.CreateRecordRequestData{Value: tea.String(origin)},
-	})
+	buildReq := func(proxied, biz bool) *esa.CreateRecordRequest {
+		req := &esa.CreateRecordRequest{
+			SiteId:     tea.Int64(siteID),
+			RecordName: tea.String(domain),
+			Type:       tea.String(rtype),
+			Ttl:        tea.Int32(1),
+			Data:       &esa.CreateRecordRequestData{Value: tea.String(origin)},
+		}
+		req.Proxied = tea.Bool(proxied)
+		if biz {
+			req.BizName = tea.String("web")
+		}
+		return req
+	}
+	attempts := []struct {
+		desc string
+		req  *esa.CreateRecordRequest
+	}{
+		{"代理加速+web业务类型", buildReq(true, true)},
+		{"代理加速(无业务类型)", buildReq(true, false)},
+		{"不开代理", buildReq(false, false)},
+	}
+	var tried []string
+	unproxiedID := ""
+	for _, at := range attempts {
+		resp2, err := p.c.CreateRecord(at.req)
+		if err == nil && resp2.Body != nil {
+			id := strconv.FormatInt(tea.Int64Value(resp2.Body.RecordId), 10)
+			if tea.BoolValue(at.req.Proxied) {
+				cn, cerr := p.recordCname(id)
+				if cerr != nil {
+					return id, "", nil // CNAME 未就绪不视为失败（归属校验生效后重新应用可取到）
+				}
+				return id, cn, nil
+			}
+			unproxiedID = id
+			break
+		}
+		if err == nil {
+			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
+		}
+		if !strings.Contains(err.Error(), "CnameSiteRecordUnsupport") {
+			return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
+		}
+		tried = append(tried, at.desc+" → "+err.Error())
+	}
+	if unproxiedID != "" {
+		uerr := p.recordProxyOn(unproxiedID, rtype, origin)
+		if uerr == nil {
+			cn, _ := p.recordCname(unproxiedID)
+			return unproxiedID, cn, nil
+		}
+		return unproxiedID, "", fmt.Errorf("ESA 记录 %s 已创建（未开代理），自动开启代理加速被拒：%v。请到 ESA 控制台该站点 DNS 记录页手动开启「代理加速」后重新应用，或改用阿里云 CDN / EdgeOne", domain, esaFriendlyErr(uerr))
+	}
+	// 全部变体被拒：错误文案与实测不符，附站点状态与站点下已有记录定位真实原因
+	diag := "已自动尝试参数组合：\n  " + strings.Join(tried, "\n  ")
+	if _, at, st, _, derr := p.siteDetail(siteID); derr == nil {
+		diag += fmt.Sprintf("\n站点状态：接入方式=%s 状态=%s", at, st)
+	}
+	if dump := p.recordsDump(siteID); dump != "" {
+		diag += "\n站点下已有记录：" + dump
+	}
+	return "", "", fmt.Errorf("创建 ESA 加速记录 %s 被拒：%s", domain, diag)
+}
+
+// recordProxyOn 用 UpdateRecord 为未开代理的记录补开代理加速（降级链路用）。
+func (p *esaProvider) recordProxyOn(recordID, rtype, origin string) error {
+	id, err := strconv.ParseInt(recordID, 10, 64)
 	if err != nil {
-		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
+		return err
 	}
-	if resp2.Body == nil {
-		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
+	_, err = p.c.UpdateRecord(&esa.UpdateRecordRequest{
+		RecordId: tea.Int64(id),
+		Type:     tea.String(rtype),
+		Proxied:  tea.Bool(true),
+		BizName:  tea.String("web"),
+		Ttl:      tea.Int32(1),
+		Data:     &esa.UpdateRecordRequestData{Value: tea.String(origin)},
+	})
+	return err
+}
+
+// recordsDump 站点下已有记录概览（诊断用，最多 10 条）。
+func (p *esaProvider) recordsDump(siteID int64) string {
+	resp, err := p.c.ListRecords(&esa.ListRecordsRequest{SiteId: tea.Int64(siteID), PageSize: tea.Int32(10), PageNumber: tea.Int32(1)})
+	if err != nil || resp.Body == nil || len(resp.Body.Records) == 0 {
+		return ""
 	}
-	id := strconv.FormatInt(tea.Int64Value(resp2.Body.RecordId), 10)
-	cn, cerr := p.recordCname(id)
-	if cerr != nil {
-		return id, "", nil // CNAME 未就绪不视为失败（归属校验生效后重新应用可取到）
+	parts := make([]string, 0, len(resp.Body.Records))
+	for _, r := range resp.Body.Records {
+		px := "?"
+		if r.Proxied != nil {
+			px = strconv.FormatBool(tea.BoolValue(r.Proxied))
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s/proxied=%s/ttl=%d/biz=%s", tea.StringValue(r.RecordName), tea.StringValue(r.RecordType), px, tea.Int64Value(r.Ttl), tea.StringValue(r.BizName)))
 	}
-	return id, cn, nil
+	return strings.Join(parts, "、")
 }
 
 func (p *esaProvider) recordCname(recordID string) (string, error) {
