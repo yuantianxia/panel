@@ -1,6 +1,10 @@
 package cdn
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // TestRootDomain 根域推断：多段后缀取三段，普通取两段。
 func TestRootDomain(t *testing.T) {
@@ -93,6 +97,52 @@ func TestCdnSources(t *testing.T) {
 	}
 	if got := cdnSources("origin.a.com"); got != `[{"content":"origin.a.com","priority":"20","type":"domain","weight":"10"}]` {
 		t.Fatalf("域名 Sources = %s", got)
+	}
+}
+
+// TestEoDomainTXTName EdgeOne 归属校验 TXT 完整记录名：Subdomain 可能是相对校验域名的
+// 裸前缀、根域 zone 相对形态（含校验域名根域之上的标签）或完整名，按形态甄别拼接。
+func TestEoDomainTXTName(t *testing.T) {
+	cases := []struct{ sub, domain, root, want string }{
+		// 站点级：主机记录相对根域
+		{"edgeonereclaim", "example.com", "example.com", "edgeonereclaim.example.com"},
+		// 域名级：裸前缀相对校验域名
+		{"edgeonereclaim", "a.example.com", "example.com", "edgeonereclaim.a.example.com"},
+		// 域名级：根域 zone 相对形态（含根域之上的标签）
+		{"edgeonereclaim.a", "a.example.com", "example.com", "edgeonereclaim.a.example.com"},
+		// 域名级：完整名原样保留
+		{"edgeonereclaim.a.example.com", "a.example.com", "example.com", "edgeonereclaim.a.example.com"},
+		// 域名级：多级域名下裸前缀
+		{"edgeonereclaim", "test.a.example.com", "example.com", "edgeonereclaim.test.a.example.com"},
+		// Subdomain 为空：退化为校验域名本身
+		{"", "a.example.com", "example.com", "a.example.com"},
+	}
+	for _, tc := range cases {
+		if got := eoDomainTXTName(tc.sub, tc.domain, tc.root); got != tc.want {
+			t.Fatalf("eoDomainTXTName(%q, %q, %q) = %q, want %q", tc.sub, tc.domain, tc.root, got, tc.want)
+		}
+	}
+}
+
+// TestEoFriendlyErr EdgeOne 错误码映射：命中关键词返回可操作提示，未命中原样透传。
+func TestEoFriendlyErr(t *testing.T) {
+	cases := []struct{ code, contains string }{
+		{"ResourceUnavailable.DomainAlreadyExists", "域名找回"},
+		{"ResourceInUse.DnsRecord", "DNS 记录页"},
+		{"OperationDenied.DomainNoICP", "ICP 备案"},
+		{"InvalidParameterValue.DomainNotMatchZone", "不匹配"},
+		{"UnauthorizedOperation.NoPermission", "CAM"},
+		{"InvalidParameter.InvalidOriginIp", "内网"},
+	}
+	for _, tc := range cases {
+		got := eoFriendlyErr(fmt.Errorf("CreateAccelerationDomain fail, code: %s, msg: x", tc.code)).Error()
+		if !strings.Contains(got, tc.contains) {
+			t.Fatalf("eoFriendlyErr(%s) = %s, 不含 %q", tc.code, got, tc.contains)
+		}
+	}
+	plain := "网络超时"
+	if eoFriendlyErr(fmt.Errorf("%s", plain)).Error() != plain {
+		t.Fatalf("未命中错误码应原样透传")
 	}
 }
 
