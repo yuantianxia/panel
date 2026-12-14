@@ -534,19 +534,52 @@ func (p *eoProvider) Destroy(list []CdnSite) (deleted int, errs []string) {
 	return deleted, errs
 }
 
-// EOOptions EdgeOne 套餐列表（接入时选择 PlanId，需为已购买套餐）。
+// zonesByPlan 各套餐已绑定的站点名（分页拉全量站点，按 Resources[].PlanId 归组；
+// Zone.Resources 是站点计费资源列表，PlanId 即绑定套餐）。
+func (p *eoProvider) zonesByPlan() map[string][]string {
+	byPlan := map[string][]string{}
+	offset := int64(0)
+	for {
+		resp, err := p.teo.DescribeZones(&teo.DescribeZonesRequest{Offset: common.Int64Ptr(offset), Limit: common.Int64Ptr(100)})
+		if err != nil || resp.Response == nil {
+			break
+		}
+		for _, z := range resp.Response.Zones {
+			name := teoStr(z.ZoneName)
+			if name == "" {
+				continue
+			}
+			for _, r := range z.Resources {
+				if pid := teoStr(r.PlanId); pid != "" {
+					byPlan[pid] = append(byPlan[pid], name)
+				}
+			}
+		}
+		if len(resp.Response.Zones) < 100 {
+			break
+		}
+		offset += 100
+	}
+	return byPlan
+}
+
+// EOOptions EdgeOne 套餐列表（接入时选择 PlanId，需为已购买套餐），附带各套餐已绑定的
+// 站点域名（同款套餐多份时靠域名辨认，如免费版一套餐一站点）。
 func (p *eoProvider) EOOptions() []gin.H {
 	resp, err := p.teo.DescribePlans(&teo.DescribePlansRequest{Limit: common.Int64Ptr(100), Offset: common.Int64Ptr(0)})
 	if err != nil || resp.Response == nil {
 		return nil
 	}
+	byPlan := p.zonesByPlan()
 	out := []gin.H{}
 	for _, pl := range resp.Response.Plans {
+		pid := teoStr(pl.PlanId)
 		out = append(out, gin.H{
-			"plan_id":   teoStr(pl.PlanId),
+			"plan_id":   pid,
 			"plan_type": teoStr(pl.PlanType),
 			"area":      teoStr(pl.Area),
 			"status":    teoStr(pl.Status),
+			"sites":     byPlan[pid],
 		})
 	}
 	return out
