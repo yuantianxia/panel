@@ -1,1 +1,0 @@
-import{r as e}from"./rolldown-runtime-BLXQ4ufn.js";import{Mn as t,Wn as n}from"./vendor-react-74B5w49F.js";var r=e(n(),1),i=t(),a=(0,r.createContext)(null);function o({value:e,children:t}){return(0,i.jsx)(a.Provider,{value:e,children:t})}function s(){let e=(0,r.useContext)(a);if(!e)throw Error(`usePage must be used inside PageProvider`);return e}export{s as n,o as t};
