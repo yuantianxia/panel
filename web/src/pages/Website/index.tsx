@@ -55,7 +55,7 @@ function CdnProviderFields({ model, update }: { model: ReturnType<typeof useWebs
     <>
       <FormField label="CDN 厂商"><SelectField value={provider} onChange={(value) => model.setCDNProvider(String(value))} options={CDN_PROVIDER_OPTIONS} /></FormField>
       {provider !== 'hscdn' ? <FormField label="加速区域" help={provider === 'aliyun_esa' || provider === 'aliyun_cdn' ? '选择中国大陆需域名已完成 ICP 备案' : '按套餐支持区域下发'}><SelectField value={model.cdnCfg.coverage} onChange={(value) => update('coverage', String(value))} options={CDN_COVERAGE_OPTIONS} /></FormField> : null}
-      {provider === 'aliyun_esa' ? <FormField label="ESA 套餐实例" help="创建 ESA 站点必填套餐实例；留空自动选取第一个可用实例"><SelectField value={model.cdnCfg.instance_id} onChange={(value) => update('instance_id', String(value))} options={[{ value: '', label: model.cdnOptionsLoading ? '加载实例…' : '自动选取' }, ...(model.cdnOptions.instances || []).map((i: any) => ({ value: String(i.instance_id), label: `${i.plan_name || i.instance_id}${i.status ? `（${i.status}）` : ''}` }))]} /></FormField> : null}
+      {provider === 'aliyun_esa' ? <FormField label="ESA 套餐实例" help="按根域建站点：归属校验一次后，站点下最多可添加套餐配额（如 100 条）的子域名加速记录，同根域站点自动复用；创建站点需套餐实例，留空自动选取"><SelectField value={model.cdnCfg.instance_id} onChange={(value) => update('instance_id', String(value))} options={[{ value: '', label: model.cdnOptionsLoading ? '加载实例…' : '自动选取' }, ...(model.cdnOptions.instances || []).map((i: any) => ({ value: String(i.instance_id), label: `${i.plan_name || i.instance_id}${i.status ? `（${i.status}）` : ''} · ${i.instance_id}` }))]} /></FormField> : null}
       {provider === 'tencent_eo' ? <FormField label="EdgeOne 套餐" help="创建站点需绑定套餐（需先在腾讯云 EdgeOne 控制台购买）；留空自动选取第一个"><SelectField value={model.cdnCfg.plan_id} onChange={(value) => update('plan_id', String(value))} options={[{ value: '', label: model.cdnOptionsLoading ? '加载套餐…' : '自动选取' }, ...(model.cdnOptions.plans || []).map((p: any) => ({ value: String(p.plan_id), label: `${p.plan_type || p.plan_id}${p.area ? ` · ${p.area}` : ''}` }))]} /></FormField> : null}
     </>
   )
@@ -290,7 +290,7 @@ export default function WebsitePage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="primary" loading={model.cdnApplying} onClick={() => void model.applyCdnCfg()}>应用 CDN 配置</Button>
-            <span className="text-xs text-muted">同一站点只能使用一个 CDN 厂商；切换前先删除现有绑定。已有绑定的域名重跑仅补 DNS。</span>
+            <span className="text-xs text-muted">同一站点只能使用一个 CDN 厂商；切换前先删除现有绑定。已有绑定的域名重跑仅补 DNS。ESA/EdgeOne 按根域建站点：归属校验一次，站点下逐域名添加加速记录（ESA 记录数受套餐配额，常见 100 条），同根域站点自动复用。</span>
           </div>
         </Panel>
         <Panel title="当前绑定" dense><DataTable columns={[{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'provider', header: '厂商', width: 130, cell: (row) => cdnProviderName(row.provider) }, { key: 'cname', header: 'CNAME', cell: (row) => <span className="font-mono text-xs">{row.cname}</span> }, { key: 'package', header: '购买记录', width: 100, cell: (row) => row.sold_package_id ? `#${row.sold_package_id}` : '—' }, { key: 'status', header: '状态', width: 90, cell: (row) => <StatusPill label={row.status || '已绑定'} tone="ok" /> }]} rows={model.cdnBindings} rowKey={(row) => row.id || row.domain} emptyTitle="暂无 CDN 绑定" ariaLabel="CDN 绑定" /></Panel>

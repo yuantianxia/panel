@@ -73,6 +73,24 @@ func validateAliyunCreds(creds map[string]string) (map[string]any, error) {
 	return info, nil
 }
 
+// esaFriendlyErr ESA 常见配额/接入限制错误码 → 可操作的中文提示（CNAME 接入模型：根域站点下逐域名挂加速记录）。
+func esaFriendlyErr(err error) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "QuotaExceed.RecordCount"):
+		return fmt.Errorf("ESA 站点记录数已达套餐上限（常见 100 条）：请到 ESA 控制台清理该站点不再使用的记录，或升级套餐后重试（%v）", err)
+	case strings.Contains(msg, "QuotaExceed.WildCardRecord"):
+		return fmt.Errorf("ESA 泛域名记录数已达上限：请清理该站点不再使用的泛域名记录后重试（%v）", err)
+	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordUnsupport"):
+		return fmt.Errorf("CNAME 接入的 ESA 站点仅支持 A/AAAA/CNAME 类型加速记录（%v）", err)
+	case strings.Contains(msg, "InvalidParameter.CnameSiteRecordNoProxied"):
+		return fmt.Errorf("CNAME 接入的 ESA 站点记录必须开启代理加速（%v）", err)
+	case strings.Contains(msg, "Record.Conflict"):
+		return fmt.Errorf("ESA 同名记录冲突或超过同名上限：请到 ESA 控制台检查该域名已有记录（%v）", err)
+	}
+	return err
+}
+
 type esaSiteInfo struct {
 	SiteID     int64
 	Status     string
@@ -96,7 +114,7 @@ func (p *esaProvider) ensureSite(root, instanceID, coverage string) (esaSiteInfo
 		InstanceId: tea.String(instanceID),
 	})
 	if err != nil {
-		return esaSiteInfo{}, false, fmt.Errorf("创建 ESA 站点 %s: %v", root, err)
+		return esaSiteInfo{}, false, fmt.Errorf("创建 ESA 站点 %s: %v", root, esaFriendlyErr(err))
 	}
 	out := esaSiteInfo{Status: "pending"}
 	if cr.Body != nil {
@@ -146,7 +164,7 @@ func (p *esaProvider) ensureRecord(siteID int64, domain, rtype, origin string) (
 		Data:      &esa.CreateRecordRequestData{Value: tea.String(origin)},
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, err)
+		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: %v", domain, esaFriendlyErr(err))
 	}
 	if cr.Body == nil {
 		return "", "", fmt.Errorf("创建 ESA 加速记录 %s: 响应为空", domain)
@@ -236,7 +254,7 @@ func (p *esaProvider) Connect(req ConnectRequest) ([]configItem, error) {
 		}
 		var warnings []string
 		if created {
-			warnings = append(warnings, "已在 ESA 创建 CNAME 接入站点 "+g.Root)
+			warnings = append(warnings, "已在 ESA 创建 CNAME 接入站点 "+g.Root+"（根域归属校验一次即可；站点下可继续添加子域名加速记录，数量受套餐配额限制）")
 		}
 		if site.Status != "active" {
 			warnings = append(warnings, p.verifyOwnership(site, g.Root, req)...)
