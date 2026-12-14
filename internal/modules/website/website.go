@@ -126,6 +126,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/placeholder", m.placeholderSet)
 	// SSL 证书页「部署到网站」：证书 SAN 覆盖站点域名校验 + 绑定证书启用 HTTPS
 	g.POST("/apply-cert", m.applyCert)
+	g.POST("/redeploy-cert", m.redeployCert)
 	// 站点反测绘与蜜罐（404 归一 + 慢速陷阱 + canary 令牌 + 自动封禁）：
 	// 静态路由 /antimap/* 优先于 /:id 参数段（与 /panel-proxy 同段共存先例一致）
 	g.GET("/antimap/status", m.antimapStatus)

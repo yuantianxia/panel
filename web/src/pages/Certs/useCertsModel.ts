@@ -8,11 +8,23 @@ export interface CertRow {
   not_after?: string
   days_left: number
   source: string
+  ca?: string
+  challenge?: string
+  staging?: boolean
+  panel_tls?: boolean
+  auto_renew?: boolean
+  issued_at?: string
+  renew?: { last_attempt?: string; last_success?: string; last_error?: string }
+  bound_sites?: string[]
 }
 export interface CertCA { id: string; name: string; doc?: string; eab?: string; has_staging?: boolean }
 export interface CertDNSProvider { id: string; name: string; fields: Array<{ key: string; label: string; required?: boolean; secret?: boolean; textarea?: boolean; placeholder?: string }> }
 export interface DnsAccountRef { id: number; name: string; provider: string }
 export interface CertSite { id: number; name: string; domains: string }
+export interface PreflightPort { free: boolean; engine_label?: string; yieldable?: boolean }
+export interface PreflightDomain { domain: string; is_ip?: boolean; private?: boolean; resolves?: boolean; resolved_addrs?: string[]; resolves_to_server?: boolean; warning?: string }
+export interface PreflightReport { public_ips?: string[]; ports?: Record<string, PreflightPort>; domains?: PreflightDomain[] }
+export interface DeployResult { site_id: number; site: string; ok: boolean; error?: string }
 export interface IssueForm {
   domains: string
   email: string
@@ -44,6 +56,16 @@ export function sourceLabel(source: string): string {
   return ({ upload: '上传', acme: 'ACME', xinssl: '付费' } as Record<string, string>)[source] || source
 }
 
+// renewBadge 证书行"自动续期"列的状态徽标：null 显示 "—"。
+// staging 优先级最高（测试环境证书不受信任）；其次续期异常；再是自动续期中。
+export function renewBadge(row: Pick<CertRow, 'source' | 'staging' | 'auto_renew' | 'renew'>): { label: string; tone: 'ok' | 'warn' | 'danger'; tip?: string } | null {
+  if (row.source !== 'acme') return null
+  if (row.staging) return { label: 'staging', tone: 'warn', tip: '测试环境签发，不受浏览器信任；建议切回正式环境重签' }
+  const err = row.renew?.last_error
+  if (err) return { label: '续期异常', tone: 'danger', tip: `最近一次自动续期失败：${err}` }
+  return { label: '自动续期', tone: 'ok', tip: '到期前自动续期，续期后自动同步站点与 CDN' }
+}
+
 // domainCoveredBy 站点域名是否被证书 SAN 覆盖（与后端 website.domainCovered 同口径）：
 // 精确相等（大小写不敏感，IP 同口径）；证书泛域名 *.suffix 仅单层覆盖 foo.suffix
 // （多级子域与裸域不受泛域名证书信任）；站点泛域名仅相等命中。
@@ -63,6 +85,15 @@ export function domainCoveredBy(host: string, sans: string[]): boolean {
   })
 }
 
+// issuePhase 签发进行中的阶段提示文案（按已耗时秒数推进）。
+export function issuePhase(sec: number, dns: boolean): string {
+  if (sec < 10) return '正在提交 ACME 订单…'
+  if (dns) return sec < 60 ? '已下发 DNS 验证记录，等待记录生效…' : '等待 DNS 记录生效并完成验证（可能需要数分钟）…'
+  if (sec < 45) return '等待域名/IP 验证…'
+  if (sec < 120) return '验证通过，等待 CA 签发证书…'
+  return '仍在等待 CA 签发（最长 3 分钟），请勿关闭…'
+}
+
 export function useCertsModel() {
   const [certs, setCerts] = useState<CertRow[]>([])
   const [loading, setLoading] = useState(false)
@@ -75,18 +106,24 @@ export function useCertsModel() {
   const [dnsAccounts, setDNSAccounts] = useState<DnsAccountRef[]>([])
   const [dnsAccountProviders, setDNSAccountProviders] = useState<Array<{ id: string; name: string }>>([])
   const [cas, setCas] = useState<CertCA[]>([])
+  const [pf, setPf] = useState<PreflightReport | null>(null)
+  const [pfLoading, setPfLoading] = useState(false)
   const [deployDlg, setDeployDlg] = useState(false)
   const [deployRow, setDeployRow] = useState<CertRow | null>(null)
-  const [deploySite, setDeploySite] = useState('')
   const [sites, setSites] = useState<CertSite[]>([])
+  const [deploySites, setDeploySites] = useState<string[]>([])
   const [deployForceHTTPS, setDeployForceHTTPS] = useState(true)
   const [deploying, setDeploying] = useState(false)
+  const [deployResults, setDeployResults] = useState<DeployResult[] | null>(null)
+  const [redeploying, setRedeploying] = useState(false)
+  const [renewDomain, setRenewDomain] = useState('')
   const [up, setUp] = useState({ cert: '', key: '' })
 
   const expiringCount = certs.filter((cert) => (cert.days_left ?? 999) < 30).length
   const curCA = cas.find((ca) => ca.id === issue.ca)
   const curDnsFields = dnsProviders.find((provider) => provider.id === issue.dns_provider)?.fields || []
   const isIPCert = issue.domains.split(/[,;\s]+/).filter(Boolean).some(isIPStr)
+  const isDnsChallenge = !isIPCert && issue.challenge === 'dns01'
   const challengeOptions = [
     { label: 'HTTP-01', value: 'http01' },
     { label: 'TLS-ALPN-01', value: 'tlsalpn01' },
@@ -132,18 +169,46 @@ export function useCertsModel() {
     return () => window.clearTimeout(timer)
   }, [issue.dns_provider])
 
+  // 签发进行中：每秒推进已耗时（阶段提示按秒数切换）
+  const [issueElapsed, setIssueElapsed] = useState(0)
+  useEffect(() => {
+    if (!issuing) return
+    const t0 = Date.now()
+    const timer = window.setInterval(() => setIssueElapsed(Math.floor((Date.now() - t0) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [issuing])
+
+  // runPreflight 环境预检：公网 IP、80/443 端口占用、域名解析/内网 IP 校验。
+  // domains 缺省取当前输入框内容。
+  const runPreflight = async (domains?: string) => {
+    setPfLoading(true)
+    try {
+      const list = (domains ?? issue.domains).split(/[,;\s]+/).filter(Boolean)
+      const rep = await api.post('/certs/preflight', { domains: list }) as PreflightReport
+      setPf(rep || null)
+    } catch { setPf(null) } finally { setPfLoading(false) }
+  }
+
+  // fillPublicIP 把预检出的第一个 IPv4 填进域名/IP 输入框（IP 证书快速入口）。
+  const fillPublicIP = () => {
+    const ip = pf?.public_ips?.find((item) => /^\d{1,3}(\.\d{1,3}){3}$/.test(item))
+    if (!ip) return
+    setIssue((current) => ({ ...current, domains: ip }))
+  }
+
   const openIssue = () => {
     if (!dnsProviders.length) void loadDnsProviders()
     if (!cas.length) void loadCAs()
     void loadDnsAccounts() // 每次打开抽屉刷新：域名解析页可能刚添加过账户
     setIssueDlg(true)
+    void runPreflight()
   }
   const updateIssue = <K extends keyof IssueForm>(key: K, value: IssueForm[K]) => setIssue((current) => ({ ...current, [key]: value }))
   const updateDNSField = (key: string, value: string) => setIssue((current) => ({ ...current, dns_fields: { ...current.dns_fields, [key]: value } }))
 
   const openDeploy = async (row: CertRow) => {
     setDeployRow(row)
-    setDeploySite('')
+    setDeployResults(null)
     setDeployForceHTTPS(true)
     try {
       // /sites 返回 [{site, conf_exists}] 包装结构（同 Website 页解包口径）；不解包
@@ -151,47 +216,94 @@ export function useCertsModel() {
       // 选中值 site_id 传成 NaN
       const raw = await api.get('/sites') as Array<any>
       const all = (raw || []).map((entry) => (entry?.site ? entry.site : entry))
-      // 按域名匹配命中：只展示证书 SAN（domains，含主域兜底）覆盖的站点，
-      // 默认选中第一个匹配站点；后端 /sites/apply-cert 同口径强校验兜底
+      // 只列出证书 SAN（domains，含主域兜底）覆盖的站点；全部预选——批量部署一次铺到位
       const sans = row.domains?.length ? row.domains : [row.domain]
       const matched = all.filter((site) => (site.domains || '').split(/[\s,;]+/).filter(Boolean).some((host: string) => domainCoveredBy(host, sans)))
       setSites(matched)
-      if (matched.length) setDeploySite(String(matched[0].id))
-    } catch { setSites([]) }
+      setDeploySites(matched.map((site) => String(site.id)))
+    } catch { setSites([]); setDeploySites([]) }
     setDeployDlg(true)
   }
+
+  const toggleDeploySite = (id: string) => setDeploySites((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))
+  const setAllDeploySites = (on: boolean) => setDeploySites(on ? sites.map((site) => String(site.id)) : [])
+
+  // doDeploy 批量部署：一次请求把证书铺到全部选中站点（后端逐站校验覆盖并返回结果）
   const doDeploy = async () => {
-    if (!deploySite) return toast.warning('请选择目标网站')
+    if (!deploySites.length) return toast.warning('请选择目标网站')
     setDeploying(true)
     try {
-      const result = await api.post('/sites/apply-cert', { site_id: Number(deploySite), cert_domain: deployRow?.domain, force_https: deployForceHTTPS }) as { site?: string }
-      toast.success('已部署到站点 ' + (result.site || '') + ' 并启用 HTTPS')
-      setDeployDlg(false)
+      const resp = await api.post('/sites/apply-cert', {
+        site_ids: deploySites.map(Number), cert_domain: deployRow?.domain, force_https: deployForceHTTPS
+      }) as { results?: DeployResult[] }
+      const results = resp.results || []
+      setDeployResults(results)
+      const okCount = results.filter((r) => r.ok).length
+      if (results.length && okCount === results.length) {
+        toast.success(`已部署到 ${okCount} 个站点并启用 HTTPS`)
+        setDeployDlg(false)
+      } else if (okCount > 0) {
+        toast.warning(`部署完成：${okCount}/${results.length} 个站点成功，其余见详情`)
+      } else {
+        toast.error('部署失败：所选站点域名均未被该证书覆盖')
+      }
+      void load()
     } finally { setDeploying(false) }
+  }
+
+  // doRedeploy 同步重部署：把该证书重新铺到所有已绑定站点（重新生成配置 + reload + CDN 推送）
+  const doRedeploy = async () => {
+    if (!deployRow) return
+    setRedeploying(true)
+    try {
+      const resp = await api.post('/sites/redeploy-cert', { cert_domain: deployRow.domain }) as { results?: DeployResult[] }
+      const results = resp.results || []
+      setDeployResults(results)
+      const okCount = results.filter((r) => r.ok).length
+      if (results.length && okCount === results.length) toast.success(`已同步重部署 ${okCount} 个站点`)
+      else toast.warning(`重部署完成：${okCount}/${results.length} 个站点成功，其余见详情`)
+      void load()
+    } finally { setRedeploying(false) }
+  }
+
+  // doRenew 立即续期：复用签发元数据与凭据引用，最长 3 分钟；成功后站点/CDN 自动同步
+  const doRenew = async (row: CertRow) => {
+    if (renewDomain) return
+    try {
+      await confirmBox({ title: '立即续期', content: `对「${row.domain}」立即发起 ACME 续期？最长需 3 分钟，成功后自动同步已绑定站点与 CDN。`, okText: '续期', cancelText: '取消' })
+    } catch { return }
+    setRenewDomain(row.domain)
+    try {
+      await api.post(`/certs/${encodeURIComponent(row.domain)}/renew`, {}, { timeout: 200000 })
+      toast.success('续期成功，证书已换新并自动同步站点')
+      void load()
+    } finally { setRenewDomain('') }
   }
 
   const doIssue = async () => {
     if (!issue.domains || !issue.email) return toast.warning('请填写域名与邮箱')
     // WEB-11：DNS-01 必须把凭据来源送到接口（账户引用或手填凭据二选一），
     // 其他挑战类型不发送无关 DNS 秘密；IP 证书不支持 DNS-01。
-    const isDnsChallenge = !isIPCert && issue.challenge === 'dns01'
-    if (isDnsChallenge && issue.dns_mode === 'account' && !issue.dns_account_id) return toast.warning('请选择域名解析账户，或将凭据来源切换为手动填写')
-    if (isDnsChallenge && issue.dns_mode === 'manual' && !issue.dns_provider) return toast.warning('DNS-01 验证需选择 DNS 服务商')
+    const dnsChallenge = !isIPCert && issue.challenge === 'dns01'
+    if (dnsChallenge && issue.dns_mode === 'account' && !issue.dns_account_id) return toast.warning('请选择域名解析账户，或将凭据来源切换为手动填写')
+    if (dnsChallenge && issue.dns_mode === 'manual' && !issue.dns_provider) return toast.warning('DNS-01 验证需选择 DNS 服务商')
     setIssuing(true)
     try {
       await api.post('/certs/issue', {
         domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
         ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
         challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge,
-        ...(isDnsChallenge
+        ...(dnsChallenge
           ? issue.dns_mode === 'account'
             ? { dns_account_id: Number(issue.dns_account_id) } // 引用制：凭据后端运行时读取，不发明文
             : { dns_provider: issue.dns_provider, dns_fields: issue.dns_fields }
           : {})
       }, { timeout: 200000 })
-      toast.success('签发成功')
+      toast.success('签发成功，证书已加入列表')
       setIssueDlg(false)
       void load()
+      // 签发后直接进入部署弹窗（匹配站点已全选，一键铺开）；无匹配站点时弹窗会给出引导
+      void openDeploy({ domain: issue.domains.split(/[,;\s]+/).filter(Boolean)[0], domains: issue.domains.split(/[,;\s]+/).filter(Boolean), days_left: 90, source: 'acme' })
     } finally { setIssuing(false) }
   }
 
@@ -224,9 +336,8 @@ export function useCertsModel() {
 
 
   // ---- 证书多格式下载 ----
-  // 用 Button+Dialog 而非 DropdownMenu：操作列三个按钮同为 HeroButton（tertiary/
-  // tertiary/danger-soft 同规格），视觉完全统一；格式选择/PFX 密码在对话框完成，
-  // 避免表格行内下拉菜单的样式覆盖与溢出问题（v0.42.143 triggerClassName 教训）。
+  // 用 Button+Dialog 而非 DropdownMenu：操作列按钮同为 HeroButton 同规格，视觉完全统一；
+  // 格式选择/PFX 密码在对话框完成，避免表格行内下拉菜单的样式覆盖与溢出问题。
   const [downDlg, setDownDlg] = useState(false)
   const [downRow, setDownRow] = useState<CertRow | null>(null)
   const [downFormat, setDownFormat] = useState('zip')
@@ -268,11 +379,14 @@ export function useCertsModel() {
   }
 
   return {
-    certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, challengeOptions, options,
-    dnsAccounts, issueDlg, issuing, upDlg, uploading, up, deployDlg, deployRow, deploySite, deployForceHTTPS, setDeployForceHTTPS, deploying,
+    certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, isDnsChallenge, challengeOptions, options,
+    dnsAccounts, issueDlg, issuing, issueElapsed, upDlg, uploading, up,
+    pf, pfLoading, runPreflight, fillPublicIP,
+    deployDlg, deployRow, sites, deploySites, deployForceHTTPS, setDeployForceHTTPS, deploying, deployResults, redeploying,
     load, openIssue, updateIssue, updateDNSField, setIssueDlg, setUpDlg, setUp,
+    openDeploy, toggleDeploySite, setAllDeploySites, setDeployDlg, doDeploy, doRedeploy, doRenew, renewDomain,
+    doIssue, doUpload, del,
     downDlg, setDownDlg, downRow, downFormat, setDownFormat, downPass, setDownPass, downBusy,
-    openDownloadDlg, doDownload,
-    openDeploy, setDeployDlg, setDeploySite, doDeploy, doIssue, doUpload, del
+    openDownloadDlg, doDownload
   }
 }

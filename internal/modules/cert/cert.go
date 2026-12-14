@@ -95,6 +95,35 @@ type certMeta struct {
 	IssuedAt time.Time `json:"issued_at"`
 }
 
+// RenewState 单张证书的续期状态（持久化到证书目录 renew-state.json，
+// 重启不丢失；同时供证书列表展示"最近一次续期结果"）。
+type RenewState struct {
+	LastAttempt  time.Time `json:"last_attempt,omitempty"`  // 最近一次续期尝试（成功或失败）
+	LastSuccess  time.Time `json:"last_success,omitempty"`  // 最近一次续期成功
+	LastError    string    `json:"last_error,omitempty"`    // 最近一次失败原因（空 = 最近尝试成功）
+	LastNotified time.Time `json:"last_notified,omitempty"` // 最近一次失败通知（24h 去重）
+}
+
+// readRenewState 读续期状态（不存在/损坏时返回零值）。
+func readRenewState(dir string) RenewState {
+	var st RenewState
+	if raw, err := os.ReadFile(filepath.Join(dir, "renew-state.json")); err == nil {
+		_ = json.Unmarshal(raw, &st)
+	}
+	return st
+}
+
+// writeRenewState 原子写入续期状态（复用 meta 的 tmp+rename 通道，失败仅记日志）。
+func writeRenewState(dir string, st RenewState) {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	if err := writeMetaAtomic(filepath.Join(dir, "renew-state.json"), raw); err != nil {
+		slog.Warn("写入续期状态失败", "dir", dir, "err", err)
+	}
+}
+
 // Info 对外展示的证书信息。
 type Info struct {
 	Domain    string    `json:"domain"`
@@ -103,7 +132,15 @@ type Info struct {
 	NotAfter  time.Time `json:"not_after"`
 	DaysLeft  int       `json:"days_left"`
 	Source    string    `json:"source"`
-	CertPath  string    `json:"cert_path"` // 绝对路径（nginx 反代引用）
+	CA        string    `json:"ca,omitempty"`        // ACME CA id（letsencrypt/zerossl/...）
+	Challenge string    `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01
+	Staging   bool      `json:"staging,omitempty"`   // 测试环境签发（不受信任）
+	PanelTLS  bool      `json:"panel_tls,omitempty"` // 面板 HTTPS 托管证书
+	AutoRenew bool      `json:"auto_renew"`          // ACME 签发 → 到期自动续期
+	IssuedAt  time.Time `json:"issued_at,omitempty"` // 最近一次签发/续期时间
+	Renew     *RenewState `json:"renew,omitempty"`   // 最近续期尝试状态（ACME 证书）
+	BoundSites []string `json:"bound_sites,omitempty"` // 引用该证书的站点名
+	CertPath  string    `json:"cert_path"`           // 绝对路径（nginx 反代引用）
 	KeyPath   string    `json:"key_path"`
 }
 
@@ -147,10 +184,12 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/dns-providers", dnsProvidersMeta)
 	g.GET("/cas", casMeta)
 	g.POST("/upload", m.upload)
-	g.POST("/:domain/download", m.download)
-	g.DELETE("/:domain", m.remove)
 	g.POST("/issue", m.issue)
 	g.POST("/issue-account", m.issueAccount)
+	g.POST("/preflight", m.preflight)
+	g.POST("/:domain/download", m.download)
+	g.POST("/:domain/renew", m.renew)
+	g.DELETE("/:domain", m.remove)
 }
 
 func (m *Module) Start() {
@@ -158,7 +197,7 @@ func (m *Module) Start() {
 		time.Sleep(time.Minute)
 		for {
 			m.checkExpiry()
-			time.Sleep(6 * time.Hour)
+			time.Sleep(time.Hour)
 		}
 	}()
 }
@@ -182,6 +221,21 @@ func (m *Module) list(c *gin.Context) {
 func (m *Module) scan() ([]Info, []certMeta) {
 	var items []Info
 	var metas []certMeta
+	// 站点证书引用一次查出（列表页"绑定站点"展示 + 重部署提示）；测试 Module 无 db 时跳过。
+	boundByPath := map[string][]string{}
+	if m.db != nil {
+		var rows []struct {
+			Name    string `gorm:"column:name"`
+			SSLCert string `gorm:"column:ssl_cert"`
+		}
+		if err := m.db.Table("sites").Select("name, ssl_cert").Find(&rows).Error; err == nil {
+			for _, r := range rows {
+				if r.SSLCert != "" {
+					boundByPath[r.SSLCert] = append(boundByPath[r.SSLCert], r.Name)
+				}
+			}
+		}
+	}
 	entries, err := os.ReadDir(m.certsDir())
 	if err != nil {
 		return items, metas
@@ -217,12 +271,23 @@ func (m *Module) scan() ([]Info, []certMeta) {
 		for _, ip := range leaf.IPAddresses {
 			doms = append(doms, ip.String())
 		}
-		items = append(items, Info{
+		info := Info{
 			Domain: e.Name(), Domains: doms,
 			NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, DaysLeft: days, Source: meta.Source,
+			CA: meta.CA, Challenge: meta.Challenge, Staging: meta.Staging, PanelTLS: meta.PanelTLS,
+			AutoRenew: meta.Source == "acme", IssuedAt: meta.IssuedAt,
 			CertPath: absPath(filepath.Join(m.certsDir(), e.Name(), "fullchain.pem")),
 			KeyPath:  absPath(filepath.Join(m.certsDir(), e.Name(), "privkey.pem")),
-		})
+		}
+		if meta.Source == "acme" {
+			if st := readRenewState(filepath.Join(m.certsDir(), e.Name())); st.LastAttempt.After(meta.IssuedAt) {
+				info.Renew = &st
+			}
+		}
+		if names := boundByPath[info.CertPath]; len(names) > 0 {
+			info.BoundSites = names
+		}
+		items = append(items, info)
 	}
 	return items, metas
 }
@@ -852,8 +917,11 @@ func (m *Module) ImportCert(certPEM, keyPEM []byte, source string) (*ImportResul
 
 func (m *Module) upload(c *gin.Context) {
 	var req struct {
-		CertPEM string `binding:"required"`
-		KeyPEM  string `binding:"required"`
+		// JSON tag 必须显式：encoding/json 对 cert_pem 与 CertPEM 不匹配（下划线
+		// 打断大小写不敏感匹配），无 tag 时前端 snake_case 载荷全部落空、上传恒报
+		// 参数错误（HeroUI 迁移后一直处于损坏状态）。
+		CertPEM string `json:"cert_pem" binding:"required"`
+		KeyPEM  string `json:"key_pem" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
@@ -1451,6 +1519,15 @@ func (m *Module) issueAccount(c *gin.Context) {
 
 // ---- 到期监控与自动续期 ----
 
+// 续期节流常量：成功续期后 24h 内不再尝试（防 ACME 速率限制）；失败退避 2h 后
+// 随下一轮巡检重试；失败通知 24h 去重。巡检每 1 小时一轮（短有效期 IP 证书
+// ≈6 天在剩 4 天即触发，1h 粒度足够）。状态持久化在 renew-state.json，重启不丢。
+const (
+	renewSuccessDedup = 24 * time.Hour
+	renewFailureRetry = 2 * time.Hour
+	renewNotifyDedup  = 24 * time.Hour
+)
+
 // renewDnsCfg 续期凭据解析（CLOUD-08）：优先按 meta.DnsAccountID 引用运行时取
 // 「域名解析」模块当前凭据（账户轮换后继续可用）；引用缺失/读取失败回退签发时
 // 快照（存量证书兼容，续期不中断）。返回 nil 表示非 DNS-01 续期。
@@ -1494,38 +1571,73 @@ func needsRenew(info Info) bool {
 	return info.DaysLeft <= renewThresholdDays(info) && info.DaysLeft > -30
 }
 
+// renewDomains 按证书元数据执行一次续期签发（自动续期与手动续期共用）。
+// 存量证书 meta.Domains 可能为空（旧版 IP 证书），回退证书 SAN 全集。
+func (m *Module) renewDomains(info Info, meta certMeta) (string, error) {
+	domains := meta.Domains
+	if len(domains) == 0 {
+		domains = info.Domains
+	}
+	if len(domains) == 0 {
+		return "", fmt.Errorf("证书元数据缺少域名，无法续期")
+	}
+	var dns *dnsCfg
+	if meta.DNSProvider != "" || meta.DnsAccountID > 0 {
+		dns = m.renewDnsCfg(meta)
+	}
+	return m.issueDomains(meta.CA, domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS)
+}
+
+// tryRenew 对单张 ACME 证书做一次续期尝试（带状态持久化与节流）。
+// attempted=false 表示被节流跳过；err 非空表示尝试了但失败。
+// 不持按域锁进入签发：saveCert 内部自带 lockDomain（不可重入），并发手动+
+// 自动续期由 certIntents 语义收敛（新意图覆盖旧结果）；状态文件为 tmp+rename
+// 原子写，并发写互不损坏。
+func (m *Module) tryRenew(info Info, meta certMeta) (attempted bool, err error) {
+	dir := filepath.Join(m.certsDir(), info.Domain)
+	st := readRenewState(dir)
+	now := time.Now()
+	if !st.LastAttempt.IsZero() {
+		backoff := renewSuccessDedup
+		if st.LastError != "" {
+			backoff = renewFailureRetry
+		}
+		if now.Sub(st.LastAttempt) < backoff {
+			return false, nil
+		}
+	}
+	st.LastAttempt = now
+	writeRenewState(dir, st)
+	slog.Info("证书即将到期，尝试自动续期", "domain", info.Domain, "days_left", info.DaysLeft)
+	if _, err := m.renewDomains(info, meta); err != nil {
+		st.LastError = err.Error()
+		// 失败通知 24h 去重，避免每轮巡检重复推送
+		shouldNotify := st.LastNotified.IsZero() || now.Sub(st.LastNotified) >= renewNotifyDedup
+		if shouldNotify {
+			st.LastNotified = now
+		}
+		writeRenewState(dir, st)
+		if shouldNotify {
+			notify.Send(m.db, "证书续期失败: "+info.Domain,
+				fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v（2 小时后自动重试）", info.Domain, info.DaysLeft, err))
+		}
+		return true, err
+	}
+	st.LastError = ""
+	st.LastSuccess = now
+	writeRenewState(dir, st)
+	slog.Info("证书自动续期成功", "domain", info.Domain, "days_left", info.DaysLeft)
+	return true, nil
+}
+
 func (m *Module) checkExpiry() {
 	infos, metas := m.scan()
 	for i, info := range infos {
 		meta := metas[i]
 		switch {
 		case meta.Source == "acme" && needsRenew(info):
-			// N13：续期尝试 24h 去重——短有效期证书（如 IP 证书 ≈6 天）签完即满足旧阈值 30 天，
-			// 不去重时每次扫描（每 6 小时）都重签一次，既浪费也易触发 ACME 速率限制。
-			if last, ok := m.alerted["renew:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {
-				continue
-			}
-			m.alerted["renew:"+info.Domain] = time.Now()
-			slog.Info("证书即将到期，尝试自动续期", "domain", info.Domain, "days_left", info.DaysLeft)
-			// 续期凭据（CLOUD-08）：优先按 meta.DnsAccountID 引用运行时取「域名解析」
-			// 模块当前凭据（账户轮换后继续可用，不依赖长期明文快照）；引用缺失或
-			// 读取失败时回退签发时快照（存量证书兼容，续期不中断）。
-			var dns *dnsCfg
-			if meta.DNSProvider != "" || meta.DnsAccountID > 0 {
-				dns = m.renewDnsCfg(meta)
-			}
-			if _, err := m.issueDomains(meta.CA, meta.Domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS); err != nil {
+			if _, err := m.tryRenew(info, meta); err != nil {
 				slog.Warn("证书自动续期失败", "domain", info.Domain, "err", err)
-				// CLOUD-08：失败短退避——续期尝试去重键回拨，30 分钟后可重试
-				//（短暂故障恢复后及时重试；成功续期仍维持 24h 去重防 ACME 速率限制）。
-				m.alerted["renew:"+info.Domain] = time.Now().Add(-24*time.Hour + 30*time.Minute)
-				// N13：失败通知 24h 去重，避免每轮扫描重复推送
-				if last, ok := m.alerted["fail:"+info.Domain]; ok && time.Since(last) < 24*time.Hour {
-					continue
-				}
-				m.alerted["fail:"+info.Domain] = time.Now()
-				notify.Send(m.db, "证书续期失败: "+info.Domain,
-					fmt.Sprintf("域名 %s 证书剩余 %d 天，自动续期失败: %v（30 分钟后自动重试）", info.Domain, info.DaysLeft, err))
 			}
 		case info.DaysLeft <= 15 && info.DaysLeft > -15:
 			if last, ok := m.alerted[info.Domain]; ok && time.Since(last) < 7*24*time.Hour {
@@ -1537,4 +1649,159 @@ func (m *Module) checkExpiry() {
 					info.NotAfter.Format("2006-01-02"), info.DaysLeft))
 		}
 	}
+}
+
+// renew POST /certs/:domain/renew：手动立即续期（复用签发元数据与凭据引用）。
+// 成功返回新证书目录；失败带原因。与自动续期共用 tryRenew 的状态记录。
+func (m *Module) renew(c *gin.Context) {
+	domain := c.Param("domain")
+	dir := filepath.Join(m.certsDir(), filepath.Clean("/"+domain))
+	if dir == m.certsDir() || !strings.HasPrefix(dir, m.certsDir()) {
+		core.Err(c, 400, "非法证书名")
+		return
+	}
+	var meta certMeta
+	if raw, err := os.ReadFile(filepath.Join(dir, "meta.json")); err != nil {
+		core.Err(c, 404, "证书不存在: "+domain)
+		return
+	} else if json.Unmarshal(raw, &meta) != nil {
+		core.Err(c, 400, "证书元数据损坏")
+		return
+	}
+	if meta.Source != "acme" {
+		core.Err(c, 400, "仅 ACME 签发的证书支持续期（上传证书请重新上传或换用 ACME 签发）")
+		return
+	}
+	for _, info := range func() []Info { items, _ := m.scan(); return items }() {
+		if info.Domain == domain {
+			if _, err := m.tryRenew(info, meta); err != nil {
+				core.Err(c, 500, err.Error())
+				return
+			}
+			core.OK(c, gin.H{"domain": domain, "dir": absPath(dir)})
+			return
+		}
+	}
+	core.Err(c, 404, "证书不存在: "+domain)
+}
+
+// ---- 签发环境预检 ----
+
+// preflightPort 一个挑战端口的本机可用性。
+type preflightPort struct {
+	Free        bool   `json:"free"`                   // 本机可绑定（挑战能直接监听）
+	EngineLabel string `json:"engine_label,omitempty"` // 被占时若是已知 Web 引擎
+	Yieldable   bool   `json:"yieldable"`              // 被占时签发流程可自动让位（临时停引擎）
+}
+
+// preflightDomain 单个域名/IP 的预检结论。
+type preflightDomain struct {
+	Domain           string `json:"domain"`
+	IsIP             bool   `json:"is_ip"`
+	Private          bool   `json:"private,omitempty"`            // 内网/保留地址（无法签公网证书）
+	Resolves         bool   `json:"resolves,omitempty"`           // 域名可解析
+	ResolvedAddrs    []string `json:"resolved_addrs,omitempty"`   // 解析结果
+	ResolvesToServer bool   `json:"resolves_to_server,omitempty"` // 解析指向本服务器公网 IP
+	Warning          string `json:"warning,omitempty"`
+}
+
+// preflightReport 预检报告（前端申请抽屉的环境检测卡）。
+type preflightReport struct {
+	PublicIPs []string          `json:"public_ips"`
+	Ports     map[string]preflightPort `json:"ports"` // key: "80" | "443"
+	Domains   []preflightDomain `json:"domains"`
+}
+
+// probePort 本机端口绑定探测：可绑定 → 挑战可直接监听；被占时尝试归属到已知
+// Web 引擎（引擎运行中即视为占用者——nginx/caddy/apache 默认监听 80/443，
+// 签发流程可临时让位）。无法归属的占用者不可让位，HTTP-01/TLS-ALPN-01 会失败。
+func probePort(port string) preflightPort {
+	ln, err := net.Listen("tcp", ":"+port)
+	if err == nil {
+		_ = ln.Close()
+		return preflightPort{Free: true, Yieldable: true}
+	}
+	for _, e := range websrv.List() {
+		if !e.Installed() {
+			continue
+		}
+		if running, known := e.Active(); known && running {
+			return preflightPort{Free: false, EngineLabel: e.Label, Yieldable: true}
+		}
+	}
+	return preflightPort{Free: false, Yieldable: false}
+}
+
+// isPrivateIP 内网/回环/链路本地/未指定地址（这些不能签发公网证书）。
+func isPrivateIP(ip net.IP) bool {
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+// buildPreflight 组装预检报告：公网 IP、80/443 端口占用、逐域解析校验。
+// 域名解析并行执行（单域 3s 超时，总体 6s 封顶），不阻塞前端抽屉打开。
+func (m *Module) buildPreflight(domains []string) preflightReport {
+	rep := preflightReport{Ports: map[string]preflightPort{"80": probePort("80"), "443": probePort("443")}}
+	for _, ip := range selfcert.PublicIPs() {
+		rep.PublicIPs = append(rep.PublicIPs, ip.String())
+	}
+	serverIPs := map[string]bool{}
+	for _, ip := range rep.PublicIPs {
+		serverIPs[ip] = true
+	}
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			continue
+		}
+		pd := preflightDomain{Domain: d}
+		if ip := net.ParseIP(d); ip != nil {
+			pd.IsIP = true
+			if isPrivateIP(ip) {
+				pd.Private = true
+				pd.Warning = "内网/保留地址无法签发公网证书，请填写服务器公网 IP"
+			} else {
+				pd.Warning = "IP 证书：Let's Encrypt shortlived 短有效期（约 6 天），到期前自动续期；仅支持 HTTP-01/TLS-ALPN-01"
+			}
+			rep.Domains = append(rep.Domains, pd)
+			continue
+		}
+		if !domainRe.MatchString(d) {
+			pd.Warning = "域名格式非法"
+			rep.Domains = append(rep.Domains, pd)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		addrs, err := net.DefaultResolver.LookupHost(ctx, d)
+		cancel()
+		if err != nil || len(addrs) == 0 {
+			pd.Warning = "域名当前无法解析（DNS 未生效或无记录）；HTTP-01/TLS-ALPN-01 需域名解析到本服务器，DNS-01 不受影响"
+		} else {
+			pd.Resolves = true
+			pd.ResolvedAddrs = addrs
+			for _, a := range addrs {
+				if serverIPs[a] {
+					pd.ResolvesToServer = true
+					break
+				}
+			}
+			if !pd.ResolvesToServer {
+				pd.Warning = fmt.Sprintf("域名解析到 %s，未指向本服务器公网 IP（%s）——HTTP-01/TLS-ALPN-01 可能失败（经 CDN/代理接入时请改用 DNS-01）",
+					strings.Join(addrs, "、"), strings.Join(rep.PublicIPs, "、"))
+			}
+		}
+		rep.Domains = append(rep.Domains, pd)
+	}
+	return rep
+}
+
+func (m *Module) preflight(c *gin.Context) {
+	var req struct {
+		Domains []string `json:"domains"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	core.OK(c, m.buildPreflight(req.Domains))
 }

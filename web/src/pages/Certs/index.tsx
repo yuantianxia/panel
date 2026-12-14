@@ -1,8 +1,33 @@
-import { RefreshCw, Stamp } from 'lucide-react'
+import { CheckCircle2, Gauge, RefreshCw, Stamp, UploadCloud, XCircle } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
-import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { Checkbox } from '@heroui/react/checkbox'
+import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, Tooltip, type DataTableColumn } from '../../components/kit'
 import { PaidCertPanel } from '../../components/certs/PaidCertPanel'
-import { sourceLabel, useCertsModel, type CertRow } from './useCertsModel'
+import { issuePhase, renewBadge, sourceLabel, useCertsModel, type CertRow, type PreflightDomain } from './useCertsModel'
+
+// portPill 预检端口状态徽标：可用 / 被 Web 引擎占用（签发时自动让位）/ 被未知进程占用。
+function portPill(model: ReturnType<typeof useCertsModel>, port: '80' | '443') {
+  const info = model.pf?.ports?.[port]
+  if (!info) return <StatusPill label={`${port} 未知`} tone="neutral" />
+  if (info.free) return <StatusPill label={`${port} 可用`} tone="ok" />
+  if (info.yieldable) return <StatusPill label={`${port} 占用（${info.engine_label || 'Web 服务'}，签发时自动让位）`} tone="warn" />
+  return <StatusPill label={`${port} 被其他进程占用`} tone="danger" />
+}
+
+// domainPill 预检单域名/IP 结论徽标与告警文案。
+function domainPill(d: PreflightDomain) {
+  const label = d.is_ip ? (d.private ? '内网 IP' : '公网 IP') : d.resolves ? (d.resolves_to_server ? '解析正确' : '解析不一致') : '未解析'
+  const tone: 'ok' | 'warn' | 'danger' = d.private || (!d.resolves && !d.is_ip) || (d.resolves && !d.resolves_to_server && !d.is_ip) ? 'danger' : d.is_ip || d.resolves_to_server ? 'ok' : 'warn'
+  return (
+    <div key={d.domain} className="flex flex-col gap-0.5">
+      <div className="flex items-center gap-2">
+        <span className="font-mono text-xs">{d.domain}</span>
+        <StatusPill label={label} tone={tone} />
+      </div>
+      {d.warning ? <p className="text-xs text-muted">{d.warning}</p> : null}
+    </div>
+  )
+}
 
 export default function CertsPage() {
   const model = useCertsModel()
@@ -10,15 +35,26 @@ export default function CertsPage() {
     { key: 'domain', header: '主域名', width: 170, cell: (row) => <b className="font-mono">{row.domain}</b> },
     { key: 'domains', header: '包含域名', width: 250, cell: (row) => <div className="truncate font-mono" title={(row.domains || []).join(', ')}>{(row.domains || []).join(', ')}</div> },
     { key: 'expiry', header: '到期时间', width: 130, cell: (row) => <span className="font-mono">{row.not_after?.slice(0, 10)}</span> },
-    { key: 'days', header: '剩余', width: 110, cell: (row) => <StatusPill label={`${row.days_left} 天`} tone={row.days_left < 15 ? 'danger' : row.days_left < 30 ? 'warn' : 'ok'} /> },
-    { key: 'source', header: '来源', width: 100, cell: (row) => <StatusPill label={sourceLabel(row.source)} tone={row.source === 'upload' ? 'neutral' : 'info'} /> },
+    { key: 'days', header: '剩余', width: 100, cell: (row) => <StatusPill label={`${row.days_left} 天`} tone={row.days_left < 15 ? 'danger' : row.days_left < 30 ? 'warn' : 'ok'} /> },
+    { key: 'source', header: '来源', width: 90, cell: (row) => <StatusPill label={sourceLabel(row.source)} tone={row.source === 'upload' ? 'neutral' : 'info'} /> },
     {
-      key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => (
+      key: 'renew', header: '自动续期', width: 110, cell: (row) => {
+        const badge = renewBadge(row)
+        if (!badge) return <span className="text-xs text-muted">—</span>
+        const pill = <StatusPill label={badge.label} tone={badge.tone} />
+        return badge.tip ? <Tooltip title={badge.tip}>{pill}</Tooltip> : pill
+      }
+    },
+    {
+      key: 'actions', header: '操作', width: 250, align: 'end', cell: (row) => (
         <div className="flex justify-end items-center gap-1">
-          {/* 三按钮均为 HeroButton 同规格（tertiary/tertiary/danger-soft），视觉完全统一；
-              下载经 Dialog 选格式，避开表格行内 DropdownMenu 的样式覆盖与溢出问题 */}
+          {/* 四按钮同为 HeroButton 同规格；下载经 Dialog 选格式，避开表格行内 DropdownMenu
+              的样式覆盖与溢出问题；续期仅对 ACME 证书开放（上传证书无法续签） */}
           <Button type="text" size="sm" onClick={() => void model.openDeploy(row)}>部署</Button>
           <Button type="text" size="sm" onClick={() => model.openDownloadDlg(row)}>下载</Button>
+          {row.source === 'acme' ? (
+            <Button type="text" size="sm" loading={model.renewDomain === row.domain} disabled={!!model.renewDomain && model.renewDomain !== row.domain} onClick={() => void model.doRenew(row)}>续期</Button>
+          ) : null}
           <Button type="danger-ghost" size="sm" onClick={() => void model.del(row)}>删除</Button>
         </div>
       )
@@ -29,7 +65,7 @@ export default function CertsPage() {
     <main className="flex min-w-0 flex-col gap-4">
       <Panel
         title="证书列表"
-        description="ACME 证书剩余 30 天内自动续期，到期前推送告警"
+        description="ACME 证书到期自动续期并同步站点与 CDN，异常自动重试与告警"
         icon={Stamp}
         flush
         actions={<div className="flex flex-wrap items-center gap-2">
@@ -63,10 +99,36 @@ export default function CertsPage() {
           {model.isIPCert ? <Alert tone="warn">检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口），不支持 DNS 验证。签发期间对应端口必须可达且未被占用。</Alert> : null}
           <FormField label="邮箱"><Input value={model.issue.email} onChange={(value) => model.updateIssue('email', value)} placeholder="用于 ACME 账户注册" /></FormField>
         </Panel>
+
+        <Panel
+          title="环境检测"
+          icon={Gauge}
+          dense
+          actions={<Button size="sm" type="text" loading={model.pfLoading} icon={RefreshCw} onClick={() => void model.runPreflight()}>重新检测</Button>}
+        >
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {portPill(model, '80')}
+              {portPill(model, '443')}
+              <span className="text-xs text-muted">检测本机端口占用与公网出口</span>
+            </div>
+            {!!model.pf?.public_ips?.length ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted">本机公网 IP：</span>
+                {model.pf.public_ips.map((ip) => <span key={ip} className="rounded-md bg-surface-tertiary px-1.5 py-0.5 font-mono text-xs">{ip}</span>)}
+                <Button size="sm" type="text" icon={UploadCloud} onClick={model.fillPublicIP}>填入 IPv4</Button>
+              </div>
+            ) : null}
+            {!!model.pf?.domains?.length ? <div className="flex flex-col gap-1.5">{model.pf.domains.map(domainPill)}</div> : null}
+            {!model.pf?.domains?.length ? <p className="text-xs text-muted">填写域名/IP 后点「重新检测」：校验解析是否指向本机、端口是否可验证（DNS-01 不依赖解析与端口）。</p> : null}
+          </div>
+        </Panel>
+
         {model.curCA?.eab ? <Panel title={`EAB 外部账户绑定${model.curCA.eab === 'required' ? '（必填）' : '（可选）'}`} dense>
           <FormField label="EAB KeyID"><Input value={model.issue.eab_kid} onChange={(value) => model.updateIssue('eab_kid', value)} className="font-mono text-xs" placeholder={model.curCA.eab === 'required' ? '必填' : '可选'} /></FormField>
           <FormField label="EAB HMAC Key"><PasswordInput value={model.issue.eab_hmac} onChange={(value) => model.updateIssue('eab_hmac', value)} className="font-mono text-xs" placeholder={model.curCA.eab === 'required' ? '必填（base64url 字符串）' : '可选'} /></FormField>
         </Panel> : null}
+
         <Panel title="校验方式" dense>
           <FormField label="挑战类型" help="HTTP-01 需 80 端口可达；TLS-ALPN-01 需 443 端口可达；泛域名必须使用 DNS-01。">
             <RadioGroup label="挑战类型" button options={model.challengeOptions} value={model.issue.challenge} onChange={(value) => model.updateIssue('challenge', value)} />
@@ -91,16 +153,67 @@ export default function CertsPage() {
             <Switch isSelected={model.issue.staging} isDisabled={!model.curCA?.has_staging} onChange={(value) => model.updateIssue('staging', value)} aria-label="测试环境"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control></Switch.Content></Switch>
           </FormField>
         </Panel>
+
+        {model.issuing ? (
+          <Alert tone="neutral">
+            {issuePhase(model.issueElapsed, model.isDnsChallenge)}
+            <span className="ml-1 font-mono text-xs text-muted">{model.issueElapsed}s</span>
+          </Alert>
+        ) : null}
       </Drawer>
 
-      <Dialog open={model.deployDlg} title={`部署 ${model.deployRow?.domain || ''} 到网站`} confirmLoading={model.deploying} okText="部署并启用 HTTPS" onOpenChange={model.setDeployDlg} onOk={() => void model.doDeploy()}>
-        <FormField label="目标网站" help="仅列出证书域名可覆盖的站点（精确或泛域名匹配）；已按域名匹配自动选中。部署写入 nginx 配置并 reload 生效。">
-          <SelectField options={model.options.sites} value={model.deploySite} onChange={(value) => model.setDeploySite(String(value))} placeholder="选择目标网站" />
-        </FormField>
-        {!model.options.sites.length ? <Alert tone="warn">没有域名匹配的站点：站点需绑定证书的域名（或其子域名，泛域名证书覆盖单层子域名）。可先到「网站管理」修改站点域名后重试。</Alert> : null}
+      <Dialog open={model.deployDlg} title={`部署 ${model.deployRow?.domain || ''} 到网站`} width={640} confirmLoading={model.deploying} okText="部署并启用 HTTPS" onOpenChange={model.setDeployDlg} onOk={() => void model.doDeploy()}>
+        {!!model.deployRow?.bound_sites?.length ? (
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Alert tone="info">该证书已绑定 {model.deployRow.bound_sites.length} 个站点（{model.deployRow.bound_sites.join('、')}），续期后自动生效。站点 HTTPS 异常时可一键同步重部署。</Alert>
+            </div>
+            <Button size="sm" loading={model.redeploying} onClick={() => void model.doRedeploy()}>同步重部署</Button>
+          </div>
+        ) : null}
+        {!!model.sites.length ? (
+          <FormField label="目标网站" help="仅列出证书域名可覆盖的站点（精确或泛域名匹配）；默认全选，可按需取消。部署逐站校验并返回结果。">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted">已选 {model.deploySites.length}/{model.sites.length}</span>
+              <span className="flex items-center gap-2 text-xs text-muted">
+                <button type="button" className="underline decoration-dotted" onClick={() => model.setAllDeploySites(true)}>全选</button>
+                <button type="button" className="underline decoration-dotted" onClick={() => model.setAllDeploySites(false)}>清空</button>
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              {model.sites.map((site) => {
+                const id = String(site.id)
+                return (
+                  <Checkbox key={id} isSelected={model.deploySites.includes(id)} onChange={() => model.toggleDeploySite(id)} aria-label={site.name}>
+                    <Checkbox.Content>
+                      <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+                      <span className="text-sm">{site.name}</span>
+                      {site.domains ? <span className="ml-1 font-mono text-xs text-muted">{site.domains}</span> : null}
+                    </Checkbox.Content>
+                  </Checkbox>
+                )
+              })}
+            </div>
+          </FormField>
+        ) : (
+          <Alert tone="warn">没有域名匹配的站点：站点需绑定证书的域名（或其子域名，泛域名证书覆盖单层子域名）。可先到「网站管理」修改站点域名后重试。</Alert>
+        )}
         <FormField label="强制 HTTPS" help="开启后站点 80 端口访问自动 301 跳转到 HTTPS。">
           <Switch isSelected={model.deployForceHTTPS} onChange={(value) => model.setDeployForceHTTPS(value)} aria-label="强制 HTTPS"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>{model.deployForceHTTPS ? '开启' : '关闭'}</Switch.Content></Switch>
         </FormField>
+        {!!model.deployResults?.length ? (
+          <FormField label="部署结果">
+            <div className="flex flex-col gap-1">
+              {model.deployResults.map((r) => (
+                <div key={r.site_id} className="flex items-start gap-1.5 text-xs">
+                  {r.ok ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-accent" /> : <XCircle className="mt-0.5 size-3.5 shrink-0 text-danger" />}
+                  <span className="font-medium">{r.site}</span>
+                  {r.error ? <span className="text-muted">{r.error}</span> : null}
+                </div>
+              ))}
+            </div>
+          </FormField>
+        ) : null}
       </Dialog>
 
       <Dialog open={model.upDlg} title="上传证书" width={720} showCancel confirmLoading={model.uploading} okText="上传" onOpenChange={model.setUpDlg} onOk={() => void model.doUpload()}>

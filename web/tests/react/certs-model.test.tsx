@@ -12,7 +12,7 @@ const { apiMock, feedbackMock } = vi.hoisted(() => ({
 vi.mock('../../src/api', () => ({ default: apiMock }))
 vi.mock('../../src/feedback', () => feedbackMock)
 
-import { useCertsModel } from '../../src/pages/Certs/useCertsModel'
+import { issuePhase, renewBadge, useCertsModel } from '../../src/pages/Certs/useCertsModel'
 
 // 初始加载在 window.setTimeout(0) 中触发，需 fake timers 显式推进（同 paidcert-model.test.tsx 模式）
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -34,6 +34,7 @@ beforeEach(() => {
   apiMock.put.mockReset().mockResolvedValue({})
   apiMock.delete.mockReset().mockResolvedValue({})
   Object.values(feedbackMock.toast).forEach((fn) => fn.mockReset())
+  feedbackMock.confirmBox.mockReset().mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -49,10 +50,12 @@ const openDrawer = async () => {
 }
 
 describe('DNS-01 凭据来源（引用「域名解析」账户 vs 手动填写）', () => {
-  it('打开抽屉加载域名解析账户与服务商映射', async () => {
+  it('打开抽屉加载域名解析账户与服务商映射，并触发环境预检', async () => {
     const result = await openDrawer()
     expect(result.current.dnsAccounts).toEqual([{ id: 3, name: '华为云主账户', provider: 'huaweicloud' }])
     expect(result.current.options.dnsAccounts).toEqual([{ value: '3', label: '华为云主账户（华为云 DNS）' }])
+    const pfCalls = apiMock.post.mock.calls.filter(([url]) => url === '/certs/preflight')
+    expect(pfCalls.length).toBe(1)
   })
 
   it('账户模式：payload 带 dns_account_id，不发明文凭据', async () => {
@@ -116,26 +119,61 @@ describe('DNS-01 凭据来源（引用「域名解析」账户 vs 手动填写�
     expect(payload.dns_fields).toBeUndefined()
   })
 })
-describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
-  it('解包 entry.site 后只列出证书 SAN 覆盖的站点并默认命中第一个', async () => {
+
+describe('环境预检（公网 IP / 端口占用 / 域名解析）', () => {
+  it('runPreflight 上报当前输入的域名并保存报告', async () => {
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === '/certs/preflight') {
+        return Promise.resolve({
+          public_ips: ['1.94.177.173', 'fd00::1'],
+          ports: { '80': { free: false, engine_label: 'Caddy', yieldable: true } },
+          domains: [{ domain: 'example.com', is_ip: false, resolves: true, resolves_to_server: true }]
+        })
+      }
+      return Promise.resolve({})
+    })
+    const result = await openDrawer()
+    act(() => { result.current.updateIssue('domains', 'example.com') })
+    await act(async () => { await result.current.runPreflight() })
+    expect(apiMock.post.mock.calls.filter(([url]) => url === '/certs/preflight').length).toBe(2) // openIssue 1 次 + 手动 1 次
+    expect(result.current.pf?.public_ips).toEqual(['1.94.177.173', 'fd00::1'])
+    // fillPublicIP 只取 IPv4 填入
+    act(() => { result.current.fillPublicIP() })
+    expect(result.current.issue.domains).toBe('1.94.177.173')
+  })
+})
+
+describe('部署弹窗目标网站列表（按域名匹配命中 + 多选批量部署）', () => {
+  it('解包 entry.site 后只列出证书 SAN 覆盖的站点并全部预选', async () => {
     apiMock.get.mockImplementation((url: string) => {
       // /sites 实际返回 [{site, conf_exists}] 包装结构；此前直接当站点数组用，
       // name/domains/id 全为 undefined——下拉显示 "undefined (undefined)" 且 site_id 传 NaN
       if (url === '/sites') return [
         { site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true },
+        { site: { id: 8, name: 'www 站', domains: 'www.example.com' }, conf_exists: true },
         { site: { id: 9, name: '别的站', domains: 'other.com' }, conf_exists: true }
       ]
       return defaultGet(url)
     })
     const { result } = renderHook(() => useCertsModel())
     await flush()
-    // 证书 domains SAN 全集含 *.example.com：覆盖单层子域 mc.example.com，
-    // 不覆盖 other.com（异域）——只列匹配站点并默认选中（按域名匹配命中）
+    // 证书 domains SAN 全集含 *.example.com：覆盖单层子域 mc/www.example.com，
+    // 不覆盖 other.com（异域）——匹配站点全部预选（批量部署默认铺满）
     await act(async () => {
       await result.current.openDeploy({ domain: 'example.com', domains: ['example.com', '*.example.com'], days_left: 89, source: 'acme' })
     })
-    expect(result.current.options.sites).toEqual([{ value: '7', label: 'mc 站（mc.example.com）' }])
-    expect(result.current.deploySite).toBe('7')
+    expect(result.current.options.sites).toEqual([
+      { value: '7', label: 'mc 站（mc.example.com）' },
+      { value: '8', label: 'www 站（www.example.com）' }
+    ])
+    expect(result.current.deploySites).toEqual(['7', '8'])
+    // 取消一个再全选
+    act(() => { result.current.toggleDeploySite('7') })
+    expect(result.current.deploySites).toEqual(['8'])
+    act(() => { result.current.setAllDeploySites(true) })
+    expect(result.current.deploySites).toEqual(['7', '8'])
+    act(() => { result.current.setAllDeploySites(false) })
+    expect(result.current.deploySites).toEqual([])
   })
 
   it('无匹配站点时列表为空（弹窗展示告警提示）', async () => {
@@ -149,13 +187,22 @@ describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
       await result.current.openDeploy({ domain: 'example.com', domains: ['example.com'], days_left: 89, source: 'acme' })
     })
     expect(result.current.options.sites).toEqual([])
-    expect(result.current.deploySite).toBe('')
+    expect(result.current.deploySites).toEqual([])
   })
 
-  it('doDeploy 携带 force_https 与证书域名', async () => {
+  it('doDeploy 批量提交 site_ids 并展示逐站结果', async () => {
     apiMock.get.mockImplementation((url: string) => {
-      if (url === '/sites') return [{ site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true }]
+      if (url === '/sites') return [
+        { site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true },
+        { site: { id: 8, name: 'www 站', domains: 'www.example.com' }, conf_exists: true }
+      ]
       return defaultGet(url)
+    })
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === '/sites/apply-cert') {
+        return Promise.resolve({ results: [{ site_id: 7, site: 'mc 站', ok: true }, { site_id: 8, site: 'www 站', ok: false, error: 'conf 写入失败' }] })
+      }
+      return Promise.resolve({})
     })
     const { result } = renderHook(() => useCertsModel())
     await flush()
@@ -164,7 +211,71 @@ describe('部署弹窗目标网站列表（按域名匹配命中）', () => {
     })
     await act(async () => { await result.current.doDeploy() })
     const call = apiMock.post.mock.calls.filter(([url]) => url === '/sites/apply-cert')[0]
-    expect(call[1]).toEqual({ site_id: 7, cert_domain: 'example.com', force_https: true })
+    expect(call[1]).toEqual({ site_ids: [7, 8], cert_domain: 'example.com', force_https: true })
+    expect(result.current.deployResults).toEqual([
+      { site_id: 7, site: 'mc 站', ok: true },
+      { site_id: 8, site: 'www 站', ok: false, error: 'conf 写入失败' }
+    ])
+    expect(feedbackMock.toast.warning).toHaveBeenCalled()
+  })
+
+  it('未选站点被拦截（不发请求）', async () => {
+    apiMock.get.mockImplementation((url: string) => {
+      if (url === '/sites') return [{ site: { id: 7, name: 'mc 站', domains: 'mc.example.com' }, conf_exists: true }]
+      return defaultGet(url)
+    })
+    const { result } = renderHook(() => useCertsModel())
+    await flush()
+    await act(async () => {
+      await result.current.openDeploy({ domain: 'example.com', domains: ['example.com'], days_left: 89, source: 'acme' })
+    })
+    act(() => { result.current.setAllDeploySites(false) })
+    await act(async () => { await result.current.doDeploy() })
+    expect(feedbackMock.toast.warning).toHaveBeenCalled()
+    expect(apiMock.post.mock.calls.filter(([url]) => url === '/sites/apply-cert').length).toBe(0)
+  })
+
+  it('doRedeploy 同步重部署已绑定站点', async () => {
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === '/sites/redeploy-cert') {
+        return Promise.resolve({ results: [{ site_id: 7, site: 'mc 站', ok: true }] })
+      }
+      return Promise.resolve({})
+    })
+    const { result } = renderHook(() => useCertsModel())
+    await flush()
+    await act(async () => {
+      await result.current.openDeploy({ domain: 'example.com', domains: ['example.com'], days_left: 89, source: 'acme', bound_sites: ['mc 站'] })
+    })
+    await act(async () => { await result.current.doRedeploy() })
+    const call = apiMock.post.mock.calls.filter(([url]) => url === '/sites/redeploy-cert')[0]
+    expect(call[1]).toEqual({ cert_domain: 'example.com' })
+    expect(result.current.deployResults?.[0].ok).toBe(true)
     expect(feedbackMock.toast.success).toHaveBeenCalled()
+  })
+})
+
+describe('立即续期与自动续期徽标', () => {
+  it('doRenew 经确认后 POST /certs/:domain/renew', async () => {
+    const { result } = renderHook(() => useCertsModel())
+    await flush()
+    await act(async () => { await result.current.doRenew({ domain: 'example.com', days_left: 4, source: 'acme' }) })
+    expect(feedbackMock.confirmBox).toHaveBeenCalled()
+    const call = apiMock.post.mock.calls.filter(([url]) => url === '/certs/example.com/renew')[0]
+    expect(call).toBeTruthy()
+    expect(feedbackMock.toast.success).toHaveBeenCalled()
+  })
+
+  it('renewBadge：staging > 续期异常 > 自动续期；上传证书无徽标', () => {
+    expect(renewBadge({ source: 'upload' })).toBeNull()
+    expect(renewBadge({ source: 'acme', staging: true })?.label).toBe('staging')
+    expect(renewBadge({ source: 'acme', renew: { last_error: '验证失败' } })).toMatchObject({ label: '续期异常', tone: 'danger' })
+    expect(renewBadge({ source: 'acme' })).toMatchObject({ label: '自动续期', tone: 'ok' })
+  })
+
+  it('issuePhase 按耗时切换阶段文案', () => {
+    expect(issuePhase(3, false)).toContain('ACME 订单')
+    expect(issuePhase(30, true)).toContain('DNS')
+    expect(issuePhase(130, false)).toContain('CA 签发')
   })
 })

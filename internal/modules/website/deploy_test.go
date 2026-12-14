@@ -92,6 +92,7 @@ func newApplyCertFixture(t *testing.T, domains string) *siteFixture {
 	m.runtime = &siteRuntime{dir: dir, run: f.run, write: atomicConfigWrite, running: func() (bool, bool) { return true, true }}
 	f.router = gin.New()
 	f.router.POST("/sites/apply-cert", m.applyCert)
+	f.router.POST("/sites/redeploy-cert", m.redeployCert)
 	return f
 }
 
@@ -118,33 +119,48 @@ func postApplyCert(f *siteFixture, body string) *httptest.ResponseRecorder {
 	return w
 }
 
+func postRedeploy(f *siteFixture, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/sites/redeploy-cert", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	return w
+}
+
 type applyCertResp struct {
 	Code int    `json:"code"` // core 契约：HTTP 恒 200，业务码在 body.code（0=成功）
 	Msg  string `json:"msg"`
 	Data struct {
-		Site string `json:"site"`
+		Cert    string `json:"cert"`
+		Results []struct {
+			SiteID uint   `json:"site_id"`
+			Site   string `json:"site"`
+			OK     bool   `json:"ok"`
+			Error  string `json:"error"`
+		} `json:"results"`
 	} `json:"data"`
 }
 
 // 按域名匹配命中：SAN 精确相等 / 泛域名单层覆盖 / IP 相等均部署成功；
-// 不匹配（异域/多级子域/裸域/站点泛域名）显式拒绝，杜绝浏览器告警的假 HTTPS。
+// 不匹配（异域/多级子域/裸域/站点泛域名）单站结果显式拒绝（ok=false + 不覆盖），
+// 杜绝浏览器告警的假 HTTPS。
 func TestApplyCertDomainMatching(t *testing.T) {
 	certPEM, keyPEM := genTestCertPEM(t, []string{"example.org", "*.example.com", "1.2.3.4"})
 
 	cases := []struct {
 		name    string
 		domains string
-		want    int // 期望 body.code（0=成功）
+		ok      bool
 		msgPart string
 	}{
-		{name: "精确相等", domains: "example.org", want: 0},
-		{name: "多域名任一命中", domains: "old.cn mc.example.com", want: 0},
-		{name: "泛域名单层覆盖", domains: "www.example.com", want: 0},
-		{name: "IP SAN 相等", domains: "1.2.3.4", want: 0},
-		{name: "异域拒绝", domains: "other.com", want: 400, msgPart: "不覆盖"},
-		{name: "多级子域拒绝", domains: "a.b.example.com", want: 400, msgPart: "不覆盖"},
-		{name: "裸域不被泛域名覆盖", domains: "example.com", want: 400, msgPart: "不覆盖"},
-		{name: "站点泛域名不相等拒绝", domains: "*.example.cn", want: 400, msgPart: "不覆盖"},
+		{name: "精确相等", domains: "example.org", ok: true},
+		{name: "多域名任一命中", domains: "old.cn mc.example.com", ok: true},
+		{name: "泛域名单层覆盖", domains: "www.example.com", ok: true},
+		{name: "IP SAN 相等", domains: "1.2.3.4", ok: true},
+		{name: "异域拒绝", domains: "other.com", msgPart: "不覆盖"},
+		{name: "多级子域拒绝", domains: "a.b.example.com", msgPart: "不覆盖"},
+		{name: "裸域不被泛域名覆盖", domains: "example.com", msgPart: "不覆盖"},
+		{name: "站点泛域名不相等拒绝", domains: "*.example.cn", msgPart: "不覆盖"},
 	}
 
 	for _, tc := range cases {
@@ -159,12 +175,16 @@ func TestApplyCertDomainMatching(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 				t.Fatal(err)
 			}
-			if resp.Code != tc.want {
-				t.Fatalf("body.code %d, want %d: %s", resp.Code, tc.want, w.Body.String())
+			if resp.Code != 0 {
+				t.Fatalf("body.code %d: %s", resp.Code, w.Body.String())
 			}
-			if resp.Code == 0 {
-				if resp.Data.Site != "mc-site" {
-					t.Fatalf("响应 site=%q, want mc-site", resp.Data.Site)
+			if len(resp.Data.Results) != 1 {
+				t.Fatalf("results 应为 1 项: %s", w.Body.String())
+			}
+			r := resp.Data.Results[0]
+			if tc.ok {
+				if !r.OK || r.Site != "mc-site" {
+					t.Fatalf("结果 ok=%v site=%q, want ok=true mc-site", r.OK, r.Site)
 				}
 				// reload 已执行，active conf 含证书路径
 				if !strings.Contains(f.running, "ssl_certificate") {
@@ -175,11 +195,98 @@ func TestApplyCertDomainMatching(t *testing.T) {
 				if err := f.m.db.First(&s, f.old.ID).Error; err != nil || s.SSLCert == "" {
 					t.Fatalf("DB ssl_cert 未更新: %v %q", err, s.SSLCert)
 				}
-			} else if !strings.Contains(resp.Msg, tc.msgPart) {
-				t.Fatalf("错误信息应含 %q: %q", tc.msgPart, resp.Msg)
+			} else {
+				if r.OK || !strings.Contains(r.Error, tc.msgPart) {
+					t.Fatalf("结果应拒绝且含 %q: ok=%v err=%q", tc.msgPart, r.OK, r.Error)
+				}
+				var s Site
+				if err := f.m.db.First(&s, f.old.ID).Error; err == nil && s.SSLCert != "" {
+					t.Fatalf("拒绝场景 DB ssl_cert 不应更新")
+				}
 			}
 		})
 	}
+}
+
+// 批量部署：site_ids 一次把证书铺到多个匹配站点，逐站返回结果；
+// 单站失败不影响其余站点。
+func TestApplyCertBatch(t *testing.T) {
+	certPEM, keyPEM := genTestCertPEM(t, []string{"example.org", "*.example.com"})
+	f := newApplyCertFixture(t, "mc.example.com")
+	// 第二个匹配站点 + 一个异域站点
+	extra := Site{Name: "web-site", Type: "static", Root: "/www/wwwroot/web-site", Domains: "www.example.com", Enabled: true, AccessMode: "none"}
+	if err := f.m.db.Create(&extra).Error; err != nil {
+		t.Fatal(err)
+	}
+	other := Site{Name: "other-site", Type: "static", Root: "/www/wwwroot/other-site", Domains: "other.com", Enabled: true, AccessMode: "none"}
+	if err := f.m.db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	putCert(t, f, "example.com", certPEM, keyPEM)
+	w := postApplyCert(f, fmt.Sprintf(`{"site_ids":[%d,%d,%d],"cert_domain":"example.com"}`, f.old.ID, extra.ID, other.ID))
+	var resp applyCertResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Code != 0 {
+		t.Fatalf("code=%d err=%v: %s", resp.Code, err, w.Body.String())
+	}
+	if len(resp.Data.Results) != 3 {
+		t.Fatalf("results 应为 3 项: %s", w.Body.String())
+	}
+	okBySite := map[string]bool{}
+	for _, r := range resp.Data.Results {
+		okBySite[r.Site] = r.OK
+	}
+	if !okBySite["mc-site"] || !okBySite["web-site"] {
+		t.Fatalf("匹配站点应部署成功: %s", w.Body.String())
+	}
+	if okBySite["other-site"] {
+		t.Fatalf("异域站点应失败")
+	}
+	var s Site
+	if err := f.m.db.First(&s, extra.ID).Error; err != nil || s.SSLCert == "" {
+		t.Fatalf("第二个站点 DB ssl_cert 未更新: %v", err)
+	}
+}
+
+// 重部署：已绑定站点重新生成配置并 reload；无绑定站点显式 404。
+func TestRedeployCert(t *testing.T) {
+	certPEM, keyPEM := genTestCertPEM(t, []string{"example.com"})
+
+	t.Run("无绑定站点 404", func(t *testing.T) {
+		f := newApplyCertFixture(t, "example.com")
+		putCert(t, f, "example.com", certPEM, keyPEM)
+		w := postRedeploy(f, `{"cert_domain":"example.com"}`)
+		var resp applyCertResp
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Code != 404 || !strings.Contains(resp.Msg, "没有站点引用") {
+			t.Fatalf("code=%d msg=%q, want 404 没有站点引用", resp.Code, resp.Msg)
+		}
+	})
+
+	t.Run("已绑定站点重部署成功", func(t *testing.T) {
+		f := newApplyCertFixture(t, "example.com")
+		putCert(t, f, "example.com", certPEM, keyPEM)
+		// 先部署建立绑定
+		if w := postApplyCert(f, fmt.Sprintf(`{"site_id":%d,"cert_domain":"example.com"}`, f.old.ID)); w.Code != http.StatusOK {
+			t.Fatalf("部署失败: %s", w.Body.String())
+		}
+		// 破坏 active conf 模拟配置异常
+		if err := os.WriteFile(f.active, []byte("# broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := postRedeploy(f, `{"cert_domain":"example.com"}`)
+		var resp applyCertResp
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Code != 0 {
+			t.Fatalf("code=%d err=%v: %s", resp.Code, err, w.Body.String())
+		}
+		if len(resp.Data.Results) != 1 || !resp.Data.Results[0].OK {
+			t.Fatalf("重部署结果应成功: %s", w.Body.String())
+		}
+		if !strings.Contains(f.running, "ssl_certificate") {
+			t.Fatalf("重部署后 conf 未恢复证书配置: %s", f.running)
+		}
+	})
 }
 
 func TestApplyCertGuardsAndForceHTTPS(t *testing.T) {
