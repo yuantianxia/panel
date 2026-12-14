@@ -216,6 +216,9 @@ func main() {
 	objectstore.New(db).Register(protected)
 	firewall.Register(protected, cfg.Server.Listen, db)
 	websiteMod := website.New(db, cfg.DataDir)
+	// 证书续期后重载引用该证书的站点引擎：文件挑战不停站续期（以及 dns01/
+	// tlsalpn01 续期）落盘的新证书须 reload 才被引擎加载
+	certMod.SetWebReloadHook(websiteMod.ReloadCertBoundSites)
 	if err := websiteMod.Start(); err != nil {
 		slog.Error("网站模块启动失败", "err", err)
 	}

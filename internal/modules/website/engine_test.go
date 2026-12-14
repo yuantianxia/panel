@@ -263,7 +263,7 @@ func apacheEngine() websrv.Engine {
 }
 
 // TestGenCaddyConfAddressScheme 地址方案映射 nginx 语义：无证书 http://、
-// 证书+强制 HTTPS 裸域名（Caddy 自动 80→443 跳转）、仅证书 https://。
+// 证书（强制与否）https://，强制 HTTPS 额外输出 http:// 接管块（挑战直通+重定向）。
 func TestGenCaddyConfAddressScheme(t *testing.T) {
 	e := caddyEngine()
 	base := Site{WebServer: websrv.Caddy, Name: "demo", Domains: "a.com b.com", Type: "static", Root: "/www/wwwroot/demo"}
@@ -289,11 +289,16 @@ func TestGenCaddyConfAddressScheme(t *testing.T) {
 	tlsForce := tlsNoForce
 	tlsForce.ForceHTTPS = true
 	out = genCaddyConf(e, &tlsForce)
-	if strings.Contains(out, "http://") || strings.Contains(out, "https://") {
-		t.Fatalf("强制 HTTPS 应为裸域名（Caddy 自动跳转），got:\n%s", out)
+	// 裸域名地址会让 Caddy 自动建 80→443 跳转（杀掉 ACME HTTP-01 挑战直通）：
+	// 主块 https:// 前缀 + 独立 http:// 接管块（挑战直通 + 其余重定向）
+	if !strings.Contains(out, "\nhttps://a.com, https://b.com {\n") {
+		t.Fatalf("强制 HTTPS 主块应为 https:// 前缀，got:\n%s", out)
 	}
-	if !strings.Contains(out, "\na.com, b.com {\n") {
-		t.Fatalf("裸域名地址块缺失，got:\n%s", out)
+	if !strings.Contains(out, "\nhttp://a.com, http://b.com {\n") {
+		t.Fatalf("80 接管块缺失，got:\n%s", out)
+	}
+	if !strings.Contains(out, "@acme path /.well-known/acme-challenge/*") {
+		t.Fatalf("挑战直通路径缺失，got:\n%s", out)
 	}
 }
 

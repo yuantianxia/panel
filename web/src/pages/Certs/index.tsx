@@ -5,12 +5,15 @@ import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, Pass
 import { PaidCertPanel } from '../../components/certs/PaidCertPanel'
 import { issuePhase, renewBadge, sourceLabel, useCertsModel, type CertRow, type PreflightDomain } from './useCertsModel'
 
-// portPill 预检端口状态徽标：可用 / 被 Web 引擎占用（签发时自动让位）/ 被未知进程占用。
+// portPill 预检端口状态徽标：可用 / 被 Web 引擎占用（挑战直通不停站或签发时自动让位）/ 被未知进程占用。
 function portPill(model: ReturnType<typeof useCertsModel>, port: '80' | '443') {
   const info = model.pf?.ports?.[port]
   if (!info) return <StatusPill label={`${port} 未知`} tone="neutral" />
   if (info.free) return <StatusPill label={`${port} 可用`} tone="ok" />
-  if (info.yieldable) return <StatusPill label={`${port} 占用（${info.engine_label || 'Web 服务'}，签发时自动让位）`} tone="warn" />
+  if (info.yieldable) {
+    if (info.file_challenge) return <StatusPill label={`${port} 占用（${info.engine_label || 'Web 服务'}，挑战直通不停站）`} tone="ok" />
+    return <StatusPill label={`${port} 占用（${info.engine_label || 'Web 服务'}，签发时自动让位）`} tone="warn" />
+  }
   return <StatusPill label={`${port} 被其他进程占用`} tone="danger" />
 }
 
@@ -96,7 +99,7 @@ export default function CertsPage() {
           <FormField label="域名 / IP">
             <Input value={model.issue.domains} onChange={(value) => model.updateIssue('domains', value)} placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）" className="font-mono text-xs" />
           </FormField>
-          {model.isIPCert ? <Alert tone="warn">检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口），不支持 DNS 验证。签发期间对应端口必须可达且未被占用。</Alert> : null}
+          {model.isIPCert ? <Alert tone="warn">检测到 IP 地址：IP 证书仅 Let's Encrypt 支持，强制使用 shortlived 短有效期（约 6 天，自动续期）；仅支持 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口），不支持 DNS 验证。签发期间对应端口必须对外可达（被面板 Web 服务器占用时走挑战直通或自动让位，不停站）。</Alert> : null}
           <FormField label="邮箱"><Input value={model.issue.email} onChange={(value) => model.updateIssue('email', value)} placeholder="用于 ACME 账户注册" /></FormField>
         </Panel>
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,22 @@ const (
 	Caddy     = "caddy"
 	Apache    = "apache"
 )
+
+// ACME HTTP-01 直通的跨模块布局约定（cert 签发侧写挑战文件 / website 保障
+// 引擎 catch-all 配置，两侧共用同一目录与文件名，改动即断链）：
+//   - 挑战文件：panel dataDir/<ACMEChallengeDirName>/.well-known/acme-challenge/<token>
+//     （统一 root 布局：nginx root 指令 / Caddy file_server / Apache DocumentRoot
+//     都按「root + 完整 URI」取文件，无需各自 alias/strip）；
+//   - 直通配置：<SiteConfDir>/<ACMEConfName><SiteConfExt>，catch-all 监听 80。
+const (
+	ACMEChallengeDirName = "acme-challenge"
+	ACMEConfName         = "clupanel-acme"
+)
+
+// ACMEConfPath 引擎 ACME HTTP-01 直通配置文件路径（站点 conf 目录内）。
+func (e Engine) ACMEConfPath() string {
+	return filepath.Join(e.SiteConfDir, ACMEConfName+e.SiteConfExt)
+}
 
 // 语法/日志格式族：nginx 家族共用一套配置模板与 combined 日志；
 // caddy 用 Caddyfile 与 JSON 日志；apache 用 vhost 与 combined 日志。

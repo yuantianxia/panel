@@ -82,7 +82,12 @@ type Module struct {
 	runtime *siteRuntime // nil 使用真实 I/O；回归测试注入临时目录/模拟命令
 }
 
-func New(db *gorm.DB, dataDir string) *Module { return &Module{db: db, dataDir: dataDir} }
+func New(db *gorm.DB, dataDir string) *Module {
+	// ACME HTTP-01 挑战根目录（cert 模块签发侧写文件、catch-all 配置按 URI
+	// 映射到此；生成器/资产保障共用同一包级根，生产经 New 锚定真实数据目录）
+	acmeChallengeRootDir = filepath.Join(dataDir, websrv.ACMEChallengeDirName)
+	return &Module{db: db, dataDir: dataDir}
+}
 
 func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/sites")
@@ -774,6 +779,10 @@ func (m *Module) panelProxyToggle(c *gin.Context) {
 
 // nginxLogDir Nginx 站点日志目录（测试注入临时目录；包级变量仅测试改写，运行期只读）。
 var nginxLogDir = "/var/log/nginx"
+
+// acmeChallengeRootDir ACME HTTP-01 挑战文件根目录（website.New 锚定真实数据
+// 目录；默认值仅兜底测试直调生成器——断言子串 acme-challenge 即可）。
+var acmeChallengeRootDir = websrv.ACMEChallengeDirName
 
 // siteLogFilePath 站点日志文件路径（nginx 形态，测试注入 nginxLogDir 后断言用）。
 // 站点名经 validate 的 nameRe 白名单校验（小写字母/数字/点/短横线），无路径穿越风险。

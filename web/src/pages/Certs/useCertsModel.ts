@@ -21,7 +21,7 @@ export interface CertCA { id: string; name: string; doc?: string; eab?: string; 
 export interface CertDNSProvider { id: string; name: string; fields: Array<{ key: string; label: string; required?: boolean; secret?: boolean; textarea?: boolean; placeholder?: string }> }
 export interface DnsAccountRef { id: number; name: string; provider: string }
 export interface CertSite { id: number; name: string; domains: string }
-export interface PreflightPort { free: boolean; engine_label?: string; yieldable?: boolean }
+export interface PreflightPort { free: boolean; engine_label?: string; yieldable?: boolean; file_challenge?: boolean }
 export interface PreflightDomain { domain: string; is_ip?: boolean; private?: boolean; resolves?: boolean; resolved_addrs?: string[]; resolves_to_server?: boolean; warning?: string }
 export interface PreflightReport { public_ips?: string[]; ports?: Record<string, PreflightPort>; domains?: PreflightDomain[] }
 export interface DeployResult { site_id: number; site: string; ok: boolean; error?: string }

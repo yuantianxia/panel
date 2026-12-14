@@ -109,7 +109,11 @@ func genNginxConf(s *Site) string {
 
 	if s.SSLCert != "" && s.SSLKey != "" {
 		if s.ForceHTTPS {
-			w("server {\n    listen 80;\n    server_name %s;\n    return 301 https://$host$request_uri;\n}\n\n", domains)
+			// 强制 HTTPS 的 301 不能放 server 块顶（return 在 location 选择前执行，
+			// 会杀掉 ACME HTTP-01 挑战直通）——挑战路径豁免 + 其余请求在 location / 内跳转
+			w("server {\n    listen 80;\n    server_name %s;\n", domains)
+			w("    location ^~ /.well-known/acme-challenge/ {\n        root %s;\n    }\n", acmeChallengeRootDir)
+			w("    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n")
 		}
 		w("server {\n    listen 443 ssl;\n    server_name %s;\n", domains)
 		w("    ssl_certificate %s;\n    ssl_certificate_key %s;\n", s.SSLCert, s.SSLKey)
@@ -180,25 +184,26 @@ func genNginxConf(s *Site) string {
 
 // genCaddyConf Caddyfile 站点块。地址方案与 nginx genConf 语义对齐：
 //   - 无证书：http:// 前缀（仅 80，无自动 HTTPS）；
-//   - 有证书 + 强制 HTTPS：裸域名（Caddy 自动建 80→443 跳转）；
-//   - 有证书不强制：https:// 前缀（仅 443）。
+//   - 有证书（强制与否）：https:// 前缀（仅 443）；强制 HTTPS 额外输出独立
+//     http:// 接管块（挑战直通 + 其余 80 请求重定向）——裸域名地址会让 Caddy
+//     自动建 80→443 跳转，把 ACME HTTP-01 挑战一并重定向杀掉。
 func genCaddyConf(e websrv.Engine, s *Site) string {
 	domains := splitDomains(s.Domains)
 	hasTLS := s.SSLCert != "" && s.SSLKey != ""
 	addrs := make([]string, 0, len(domains))
 	for _, d := range domains {
-		switch {
-		case !hasTLS:
-			addrs = append(addrs, "http://"+d)
-		case s.ForceHTTPS:
-			addrs = append(addrs, d)
-		default:
+		if hasTLS {
 			addrs = append(addrs, "https://"+d)
+		} else {
+			addrs = append(addrs, "http://"+d)
 		}
 	}
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	w("# 云枢面板站点配置（clupanel_%s）——由面板站点管理维护，勿手工删除\n", s.Name)
+	if hasTLS && s.ForceHTTPS {
+		w("%s", caddyForceHTTPSHTTPBlock(domains, acmeChallengeRootDir))
+	}
 	w("%s {\n", strings.Join(addrs, ", "))
 	w("\tlog {\n\t\toutput file %s\n\t}\n", filepath.Join(e.LogDir, fmt.Sprintf("clupanel_%s.access.log", s.Name)))
 	if hasTLS {
@@ -279,13 +284,18 @@ func genApacheConf(e websrv.Engine, s *Site) string {
 	w("# 云枢面板站点配置（clupanel_%s）——由面板站点管理维护，勿手工删除\n", s.Name)
 
 	if hasTLS && s.ForceHTTPS {
+		// 挑战豁免：RewriteCond 跳过 ACME 路径，Alias 按 URI 直通挑战文件
+		//（RewriteRule 在 vhost 级先于 Alias 执行，豁免后 Alias 才能命中）
 		w("<VirtualHost *:80>\n")
 		w("    ServerName %s\n", serverName)
 		if aliases != "" {
 			w("    ServerAlias %s\n", aliases)
 		}
 		w("    RewriteEngine On\n")
+		w("    RewriteCond %%{REQUEST_URI} !^/\\.well-known/acme-challenge/\n")
 		w("    RewriteRule ^ https://%%{HTTP_HOST}%%{REQUEST_URI} [R=301,L,NE]\n")
+		w("    Alias /.well-known/acme-challenge/ %s/.well-known/acme-challenge/\n", acmeChallengeRootDir)
+		w("    <Directory %s/.well-known/acme-challenge>\n        Require all granted\n    </Directory>\n", acmeChallengeRootDir)
 		w("    ErrorLog %s\n    CustomLog \"%s\" clupanel\n", logErr, logAcc)
 		w("</VirtualHost>\n\n")
 	}
@@ -391,7 +401,12 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 		}
 	}
 	if m.runtime != nil {
-		// 测试注入非 nginx 引擎（预留）：走注入替身，默认放行
+		// 测试注入非 nginx 引擎（预留）：走注入替身，默认放行；目录跟随注入
+		//（默认 e.SiteConfDir 是真实系统路径，测试不得触写）
+		dir := e.SiteConfDir
+		if m.runtime.dir != "" {
+			dir = m.runtime.dir
+		}
 		check := func() error { return nil }
 		signal := func() error { return nil }
 		running := func() (bool, bool) { return true, true }
@@ -402,7 +417,7 @@ func (m *Module) engineRunner(e websrv.Engine) confRunner {
 		if m.runtime.running != nil {
 			running = m.runtime.running
 		}
-		return confRunner{dir: e.SiteConfDir, check: check, signal: signal, running: running, write: r.write}
+		return confRunner{dir: dir, check: check, signal: signal, running: running, write: r.write}
 	}
 	return confRunner{
 		dir: e.SiteConfDir,
@@ -449,12 +464,25 @@ func (m *Module) EnsureAllAssets() error {
 func (m *Module) ensureEngineAssets(e websrv.Engine) error {
 	switch e.Family {
 	case websrv.FamilyNginx:
-		return m.ensureNginxFamilyAssets(e)
+		if err := m.ensureNginxFamilyAssets(e); err != nil {
+			return err
+		}
 	case websrv.FamilyCaddy:
-		return m.ensureCaddyAssets(e)
+		if err := m.ensureCaddyAssets(e); err != nil {
+			return err
+		}
 	default:
-		return m.ensureApacheAssets(e)
+		if err := m.ensureApacheAssets(e); err != nil {
+			return err
+		}
 	}
+	// ACME HTTP-01 直通（catch-all 配置 + 存量强制 HTTPS conf 豁免升级）；
+	// 失败不阻断其他资产（签发侧有让位兜底）
+	if err := m.ensureACMEChallengeAssets(e); err != nil {
+		slog.Warn("ACME 直通资产保障失败（签发时将回退让位停站）", "engine", e.Name, "err", err)
+		return nil
+	}
+	return nil
 }
 
 // ensureNginxFamilyAssets nginx 家族：日志目录 + clupanel 日志格式文件；

@@ -155,10 +155,24 @@ type Module struct {
 	// 同一目录留下失配的证书/元数据代次）。
 	certMu    sync.Mutex
 	certLocks map[string]*sync.Mutex
+	// http01Probe HTTP-01 文件挑战可用性探测（运行中的引擎 + 直通配置就位）；
+	// 测试注入替身。nil 时视为不可用。
+	http01Probe func() (websrv.Engine, bool)
+	// webReloadHook ACME 证书发布后重载引用该证书的站点引擎（cmd/server 装配
+	// 时指向 website 模块）：文件挑战不停站续期后引擎内存中仍是旧证书，须
+	// reload 才生效；dns01/tlsalpn01 续期此前也从未 reload，一并修复。
+	webReloadHook func(certPath string)
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
-	return &Module{db: db, dataDir: dataDir, alerted: map[string]time.Time{}}
+	m := &Module{db: db, dataDir: dataDir, alerted: map[string]time.Time{}}
+	m.http01Probe = m.probeHTTP01Serving
+	return m
+}
+
+// SetWebReloadHook 注入证书发布后的站点引擎重载回调。
+func (m *Module) SetWebReloadHook(fn func(certPath string)) {
+	m.webReloadHook = fn
 }
 
 // SetPanelCertHook 注入面板证书续期回写回调。
@@ -1078,71 +1092,6 @@ func currentCertIntent(domain string) uint64 {
 // yieldMu 串行化 HTTP-01 签发期间的 80 端口让位（stop→签发→start），避免并发续期交错启停。
 var yieldMu sync.Mutex
 
-// yieldWebServer80 80 端口所属引擎运行中时临时停止以释放 80（HTTP-01 挑战需要）；
-// 引擎按签发域名归属站点判定（无绑定站点默认 nginx）。返回恢复函数（未运行
-// 或停止失败时返回 nil，无需恢复）。
-// CLOUD-05：is-active --quiet 在服务活跃时退出码 0 且**无任何 stdout**——必须依据
-// 退出码判断；此前误判"stdout != active"会把正常运行中的 nginx 判为未运行，
-// 让位失败导致独占监听的 HTTP-01 挑战必然失败。
-func (m *Module) yieldWebServer80(tag string, domains []string) func() {
-	e, err := websrv.Resolve(m.engineNameForDomains(domains))
-	if err != nil || !e.Installed() {
-		return nil
-	}
-	if running, known := e.Active(); !known || !running {
-		return nil
-	}
-	if _, err := e.Action("stop"); err != nil {
-		return nil
-	}
-	slog.Info("ACME HTTP-01：临时停止 Web 服务器释放 80 端口", "engine", e.Label)
-	return func() {
-		// 此前吞错：start 失败（或面板进程在签发中途死亡致 defer 丢失）
-		// 后服务停摆无人知晓，站点/反代持续不可用（2026-12-09 现场停摆
-		// 近一小时）。必须显式告警。
-		if _, err := e.Action("start"); err != nil {
-			slog.Warn("ACME HTTP-01 结束后恢复 Web 服务器失败，服务未启动，需人工检查", "engine", e.Label, "err", err)
-			return
-		}
-		// start 返回 0 不代表服务真 active（空 pid 文件残留等发行版怪癖），复验。
-		if running, known := e.Active(); !known || !running {
-			slog.Warn("ACME HTTP-01 结束后已执行服务启动，但服务未进入 active，需人工检查", "engine", e.Label)
-			return
-		}
-		slog.Info("ACME HTTP-01 完成，Web 服务器已恢复", "engine", e.Label)
-	}
-}
-
-// engineNameForDomains 签发域名归属站点的引擎（首个命中）；无命中回退 nginx。
-func (m *Module) engineNameForDomains(domains []string) string {
-	if m.db == nil {
-		return websrv.Nginx
-	}
-	var rows []struct {
-		WebServer string `gorm:"column:web_server"`
-		Domains   string `gorm:"column:domains"`
-	}
-	if err := m.db.Table("sites").Select("web_server, domains").Find(&rows).Error; err != nil {
-		return websrv.Nginx
-	}
-	repl := strings.NewReplacer(",", " ", ";", " ", "\n", " ")
-	for _, r := range rows {
-		set := map[string]bool{}
-		for _, d := range strings.Fields(repl.Replace(r.Domains)) {
-			set[strings.ToLower(strings.TrimSpace(d))] = true
-		}
-		for _, d := range domains {
-			if set[strings.ToLower(strings.TrimSpace(d))] {
-				if _, err := websrv.Resolve(r.WebServer); err == nil && r.WebServer != "" {
-					return r.WebServer
-				}
-				return websrv.Nginx
-			}
-		}
-	}
-	return websrv.Nginx
-}
-
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
 // challenge：http01（默认，占 80）/ tlsalpn01（占 443）/ dns01（仅域名，不支持 IP）。
@@ -1169,18 +1118,25 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			return "", fmt.Errorf("IP 证书不支持 DNS 验证，请使用 HTTP-01（80 端口）或 TLS-ALPN-01（443 端口）")
 		}
 	}
-	// HTTP-01 挑战占 80：Web 服务器 vhost 若正占用则临时让位（含自动续期路径——IP 证书
-	// 短期续期必然走 http01，不让位时续期必然失败）。
+	// HTTP-01 挑战占 80：面板托管引擎运行中且直通配置就位 → 文件挑战（token
+	// 由引擎对外服务，全程不停站——IP 证书 ~6 天一续，让位式停站不再发生）；
+	// 否则退回让位路径（含自动续期）。文件挑战被验证方拒绝（直通未生效/引擎
+	// 状态漂移）时，Obtain 后回退让位重试一次。
+	useFileChallenge := false
 	if dns == nil && challenge != "tlsalpn01" {
-		yieldMu.Lock()
-		restore := m.yieldWebServer80("cert:http01", domains)
-		if restore != nil {
-			defer func() {
-				restore()
-				yieldMu.Unlock()
-			}()
+		if _, ok := m.http01Probe(); ok {
+			useFileChallenge = true
 		} else {
-			yieldMu.Unlock()
+			yieldMu.Lock()
+			restore := m.yieldAllWebServers()
+			if restore != nil {
+				defer func() {
+					restore()
+					yieldMu.Unlock()
+				}()
+			} else {
+				yieldMu.Unlock()
+			}
 		}
 	}
 	// CLOUD-15：先确定实际生效目录，账户文件按该目录分区——staging/生产/Google
@@ -1233,7 +1189,12 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			return "", err
 		}
 	} else {
-		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
+		if useFileChallenge {
+			if err := client.Challenge.SetHTTP01Provider(fileHTTP01Provider{root: m.acmeChallengeRoot()}); err != nil {
+				acmeMu.Unlock()
+				return "", err
+			}
+		} else if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
 			acmeMu.Unlock()
 			return "", err
 		}
@@ -1271,6 +1232,27 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	acmeMu.Unlock()
 	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
 		Profile: profileStr(ipCert)})
+	if err != nil && useFileChallenge && strings.Contains(err.Error(), "acme: error") {
+		// 文件挑战被验证方拒绝（直通配置未生效/引擎状态漂移/防火墙等）：让位
+		// 重试一次——临时停引擎 → 内置监听 80 签发 → 结束恢复。无运行引擎时
+		// 直接以内置监听重试（80 空闲）。
+		slog.Warn("ACME HTTP-01 文件挑战签发失败，回退让位重试", "domains", strings.Join(domains, ","), "err", err)
+		yieldMu.Lock()
+		restore := m.yieldAllWebServers()
+		if restore != nil {
+			defer func() {
+				restore()
+				yieldMu.Unlock()
+			}()
+		} else {
+			yieldMu.Unlock()
+		}
+		if serr := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); serr != nil {
+			return "", serr
+		}
+		res, err = client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
+			Profile: profileStr(ipCert)})
+	}
 	if err != nil {
 		return "", fmt.Errorf("签发失败: %w", err)
 	}
@@ -1296,6 +1278,11 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	certDir, err := m.saveCert(primary, res.Certificate, res.PrivateKey, meta)
 	if err != nil {
 		return "", err
+	}
+	// 文件挑战不停站续期：引擎内存中仍是旧证书，重载引用该证书的站点引擎使
+	// 新证书生效（无绑定站点时空操作；让位路径恢复时自然加载，此处幂等）
+	if m.webReloadHook != nil {
+		m.webReloadHook(filepath.Join(certDir, "fullchain.pem"))
 	}
 	// 面板 HTTPS 证书：续期出的新证书立即回写面板路径（TLS 握手按 mtime 动态加载，免重启）
 	if meta.PanelTLS && m.panelHook != nil {
@@ -1692,6 +1679,9 @@ type preflightPort struct {
 	Free        bool   `json:"free"`                   // 本机可绑定（挑战能直接监听）
 	EngineLabel string `json:"engine_label,omitempty"` // 被占时若是已知 Web 引擎
 	Yieldable   bool   `json:"yieldable"`              // 被占时签发流程可自动让位（临时停引擎）
+	// FileChallenge 被面板托管引擎占用且 ACME 直通配置就位：80 端口挑战经
+	// 引擎 catch-all 直通服务（token 文件），不停站。
+	FileChallenge bool `json:"file_challenge,omitempty"`
 }
 
 // preflightDomain 单个域名/IP 的预检结论。
@@ -1713,9 +1703,10 @@ type preflightReport struct {
 }
 
 // probePort 本机端口绑定探测：可绑定 → 挑战可直接监听；被占时尝试归属到已知
-// Web 引擎（引擎运行中即视为占用者——nginx/caddy/apache 默认监听 80/443，
-// 签发流程可临时让位）。无法归属的占用者不可让位，HTTP-01/TLS-ALPN-01 会失败。
-func probePort(port string) preflightPort {
+// Web 引擎（引擎运行中即视为占用者——nginx/caddy/apache 默认监听 80/443：
+// 80 挑战可经文件直通或让位，443 仅可让位）。无法归属的占用者不可让位，
+// HTTP-01/TLS-ALPN-01 会失败。
+func (m *Module) probePort(port string) preflightPort {
 	ln, err := net.Listen("tcp", ":"+port)
 	if err == nil {
 		_ = ln.Close()
@@ -1726,7 +1717,11 @@ func probePort(port string) preflightPort {
 			continue
 		}
 		if running, known := e.Active(); known && running {
-			return preflightPort{Free: false, EngineLabel: e.Label, Yieldable: true}
+			p := preflightPort{Free: false, EngineLabel: e.Label, Yieldable: true}
+			if port == "80" && m.acmeConfExists(e) {
+				p.FileChallenge = true
+			}
+			return p
 		}
 	}
 	return preflightPort{Free: false, Yieldable: false}
@@ -1741,7 +1736,7 @@ func isPrivateIP(ip net.IP) bool {
 // buildPreflight 组装预检报告：公网 IP、80/443 端口占用、逐域解析校验。
 // 域名解析并行执行（单域 3s 超时，总体 6s 封顶），不阻塞前端抽屉打开。
 func (m *Module) buildPreflight(domains []string) preflightReport {
-	rep := preflightReport{Ports: map[string]preflightPort{"80": probePort("80"), "443": probePort("443")}}
+	rep := preflightReport{Ports: map[string]preflightPort{"80": m.probePort("80"), "443": m.probePort("443")}}
 	for _, ip := range selfcert.PublicIPs() {
 		rep.PublicIPs = append(rep.PublicIPs, ip.String())
 	}
