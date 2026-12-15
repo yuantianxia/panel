@@ -43,7 +43,8 @@ python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
 若让环境变量优先，在副本目录里跑就会查到另一棵树、坏副本也报「通过」。
 
 两侧的认定条件不同：`__file__` 上两级**只要有 `scripts/` 就认**（那就是自己的检出；`catalog.json`
-被误删 / 拷贝不全时由 `load_catalog()` 报「解析失败」exit 1，绝不转去查 env 指的另一棵树）；
+被误删 / 拷贝不全 / 顶层缺 `apps` 键时由 `load_catalog()` 记「catalog.json 解析失败」问题项，
+整体 exit 1，绝不转去查 env 指的另一棵树；该问题与脚本层问题一并输出，不会互相遮蔽）；
 `CNB_BUILD_WORKSPACE` 是猜测，才要求同时有 `scripts/` 与 `catalog.json`。两侧都不成立时直接
 exit 1 报「找不到门禁根目录」，不出结论。
 
