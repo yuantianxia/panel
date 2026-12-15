@@ -15,9 +15,8 @@ jiaoben:
         - name: gate
           script: |
             set -eu
-            echo "==> cwd-before=$(pwd) git=$(command -v git || echo none) ws=${CNB_BUILD_WORKSPACE:-} cwd-has-ci=$( [ -f .ci/gate.py ] && echo yes || echo no ) env-cnb-ws=$(env | grep -c "^CNB_.*WORKSPACE")"
-            cd "$(git rev-parse --show-toplevel 2>/dev/null || echo "${CNB_BUILD_WORKSPACE:-.}")"
-            echo "==> gate-root=$(pwd)"
+            # 门禁只看 cwd 所在检出：cwd 不对就红，绝不退到可能指向别处的 env
+            [ -f .ci/gate.py ] || { echo "门禁根目录错误：$(pwd) 下没有 .ci/gate.py" >&2; exit 1; }
             python3 .ci/gate.py
   pull_request:
     - name: script-gate
@@ -29,8 +28,7 @@ jiaoben:
         - name: gate
           script: |
             set -eu
-            echo "==> cwd-before=$(pwd) git=$(command -v git || echo none) ws=${CNB_BUILD_WORKSPACE:-} cwd-has-ci=$( [ -f .ci/gate.py ] && echo yes || echo no ) env-cnb-ws=$(env | grep -c "^CNB_.*WORKSPACE")"
-            cd "$(git rev-parse --show-toplevel 2>/dev/null || echo "${CNB_BUILD_WORKSPACE:-.}")"
-            echo "==> gate-root=$(pwd)"
+            # 门禁只看 cwd 所在检出：cwd 不对就红，绝不退到可能指向别处的 env
+            [ -f .ci/gate.py ] || { echo "门禁根目录错误：$(pwd) 下没有 .ci/gate.py" >&2; exit 1; }
             # PR 阶段放宽：未登记的 scripts/*.sh 只提示不 fail，其余（{{ / bash -n / sha256 / 已登记条目）照查
             GATE_MODE=pr python3 .ci/gate.py
