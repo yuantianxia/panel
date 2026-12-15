@@ -474,3 +474,8 @@ catalog.json 语法错误（尾逗号、中文引号、注释混入）。`python
 | `scripts/java-env-manage.sh` | 枚举动作参数（action 下拉）+ 动作分发；卸载默认时自动回退 |
 | `scripts/pmail.sh` | 加速前缀轮试（`PMAIL_DL_MIRRORS`，含官方直链兜底空前缀）+ 官方 digest 固定 SHA256（分架构摘要）；systemd 托管 + 端口放行 + 服务验证 |
 | `scripts/iredmail.sh` | 安装前强制环境检测（发行版/内存/磁盘/FQDN/冲突组件/端口，不带病安装）；官方安装器 `AUTO_*` 非交互部署；不重写防火墙规则防面板端口失联 |
+| `scripts/gitlab-ce.sh` | TUNA apt 源 + 独立 keyring：先核对 OpenPGP 主密钥指纹再交给 apt 校验 InRelease；`external_url` 幂等可改（配置未变则跳过 `gitlab-ctl reconfigure`）；凭据取自 `/etc/gitlab/initial_root_password` 走 `PANEL_INFO_FILE` |
+| `scripts/gitbucket.sh` | war 包 + `java -jar` 由 systemd 托管；`java_xmx` 内存参数化（格式校验）、端口参数化；已装短路幂等（只同步配置差异并确保服务在线） |
+| `scripts/gitea.sh` | 专用用户 `git` 运行 + `install -o/-g` 定权属；`http_port` 与 `ssh_port` 互斥校验；`app.ini` 就地按参数更新（重复执行字节一致） |
+| `scripts/gogs.sh` | 专用用户运行 + `/etc/gogs/conf/app.ini` 独立路径幂等更新；`domain` 边界正则校验 |
+| `scripts/forgejo.sh` | 无可用国内镜像：直连官方 + 分架构固定 SHA256 强校验；拒绝以 root 运行（专用用户 + systemd `User=`） |
