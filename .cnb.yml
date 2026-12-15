@@ -1,0 +1,30 @@
+# jiaoben（软件商店脚本仓库）分支门禁：push / PR 即跑，纯确定性检查，不联网。
+# 覆盖：scripts/*.sh 不得残留 {{ 占位符（引擎不替换 script，出现即恒缺参）；
+#       脚本 bash -n；catalog.json 的 script_sha256 与脚本字节一致（内容变了才会强制重下）；
+#       清单 params 与脚本 PANEL_PARAM_* 一一对应；script 为 jiaoben raw 直链。
+# {{ 只扫 scripts/*.sh：docs/DEVELOPMENT.md 要讲 compose/native 的 {{参数}} 替换语义，全仓扫必误报。
+jiaoben:
+  push:
+    - name: script-gate
+      runner:
+        cpus: 2
+      docker:
+        image: python:3.12-slim
+      stages:
+        - name: gate
+          script: |
+            set -eu
+            cd "${CNB_BUILD_WORKSPACE:-.}"
+            python3 .ci/gate.py
+  pull_request:
+    - name: script-gate
+      runner:
+        cpus: 2
+      docker:
+        image: python:3.12-slim
+      stages:
+        - name: gate
+          script: |
+            set -eu
+            cd "${CNB_BUILD_WORKSPACE:-.}"
+            python3 .ci/gate.py

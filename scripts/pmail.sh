@@ -114,11 +114,8 @@ pmail_verify_service() {
 }
 
 pmail_main() {
-  local raw_port="{{web_port}}"
-  case "$raw_port" in
-    ''|'{{'*) echo '错误: 请填写参数 web_port（或清单 params 漏声明）'; exit 1 ;;
-  esac
-  WEB_PORT=${PANEL_PARAM_WEB_PORT:-80}
+  WEB_PORT=${PANEL_PARAM_WEB_PORT:-}
+  [[ -n $WEB_PORT ]] || { pmail_fail '请填写参数 web_port'; return 1; }
   [[ $WEB_PORT =~ ^[1-9][0-9]{0,4}$ && $WEB_PORT -le 65535 ]] || { pmail_fail 'web_port 必须为 1-65535 的整数'; return 1; }
   pmail_init
   ARCH=$(pmail_arch)

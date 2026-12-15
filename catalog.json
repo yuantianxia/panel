@@ -33,6 +33,7 @@
       "category": "运维工具",
       "icon": "💽",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/disk-mount.sh",
+      "script_sha256": "dc65b5760f56198c2070369b4100260690cd85c41974e8be15f11d7b6a18976a",
       "params": [
         { "key": "disk", "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）", "def": "", "required": true },
         { "key": "mount_point", "label": "挂载点（如 /data）", "def": "/data", "required": true },
@@ -58,6 +59,7 @@
       "category": "网络",
       "icon": "🧭",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bind-dns-panel.sh",
+      "script_sha256": "6c60f8dda1b2bc4a74abf33b95fa0daddd07b8fe9aac5bf97c8c946e156ce9ba",
       "params": [
         { "key": "port", "label": "面板端口", "def": "16723", "required": true },
         { "key": "admin_pass", "label": "管理员密码（留空自动生成）", "def": "" }
@@ -72,6 +74,7 @@
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",
+      "script_sha256": "362a7868f9a8cb433c49b8f575ed7973486235080ddb9c9a90972a7e21efdbe0",
       "versions_url": "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/",
       "versions_param": "java_major",
       "params": [
@@ -111,6 +114,7 @@
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env-manage.sh",
+      "script_sha256": "3ebdac4a786d2338bfa73060b99c4bd963a82e11a2c36452f155786a1cebcbab",
       "params": [
         {
           "key": "action",
@@ -131,10 +135,11 @@
       "name": "PMail 邮件服务器",
       "desc": "PMail v2.9.10 轻量个人邮件服务器（Go 单二进制）：SMTP/POP3 收发 + Web 端邮箱管理，支持 DKIM/SPF 校验与 Let's Encrypt 证书自动获取，运行内存占用 <10MB。下载走加速镜像优先、官方 GitHub 直链兜底并强校验 SHA256；安装到 /opt/pmail 并以 systemd 服务（pmail）托管，装后浏览器访问 http://服务器IP:Web端口 完成引导配置（域名与管理员账号均在引导页设置，引导端口建议 80 以便自动签发证书）；端口自动放行（ufw/firewalld；云服务器安全组需自行放行 25/80/110/443/465/587/993/995）。幂等可重复执行（已装跳过）；卸载应用不删除 /opt/pmail（配置与邮件库在其 config 子目录）。",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "网络",
       "icon": "📧",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/pmail.sh",
+      "script_sha256": "4b404e28920f071f0fb83c383ddfecdd4463274d856024e8ec3c85e566f4a401",
       "params": [
         { "key": "web_port", "label": "Web 引导配置端口（引导完成后可在配置文件修改）", "def": "80", "required": true }
       ]
@@ -144,10 +149,11 @@
       "name": "iRedMail 邮件套件",
       "desc": "iRedMail 1.8.11 一站式邮件服务器（Postfix+Dovecot+MariaDB+NGINX+iRedAdmin+Roundcube+Fail2ban，可选 SOGo）：安装前强制环境检测（发行版/FQDN 主机名/已有邮件或 Web/数据库组件/端口占用/内存磁盘/基础工具），任一不满足会明确提示先准备对应环境、绝不带病安装；检测通过后官方安装器全自动部署（安装约 10-30 分钟，软件包走官方镜像站 + 清华 pip 镜像；不重写防火墙规则以防面板端口失联，脚本自行放行邮件端口）。仅支持全新干净服务器；装后凭据见商店「登录信息」（管理员 postmaster@邮件域名）。幂等（已安装跳过，iRedMail 不支持重复安装）；卸载应用不删除邮件服务与 /var/vmail 数据。",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "网络",
       "icon": "📮",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/iredmail.sh",
+      "script_sha256": "73b194ca9adbf532b8a94b994170b172bc3f498203cb227fb313e2c3ed56bd63",
       "params": [
         { "key": "mail_domain", "label": "首个邮件域名（如 example.com，不能与主机名相同）", "def": "", "required": true },
         { "key": "admin_pass", "label": "管理员密码（postmaster@邮件域名，留空自动生成；仅字母/数字/_.@+*-）", "def": "" },

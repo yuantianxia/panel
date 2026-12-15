@@ -19,11 +19,15 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 ```
 ├── README.md                 # 本文件
 ├── catalog.json              # 应用清单
+├── .cnb.yml                  # push / PR 门禁流水线
+├── .ci/gate.py               # 门禁脚本：scripts/*.sh 无 {{ 残留、bash -n、script_sha256 一致
 └── scripts/                  # 安装脚本（文件名 = 清单 key）
     ├── bind-dns-panel.sh
     ├── disk-mount.sh
+    ├── iredmail.sh
     ├── java-env.sh
-    └── java-env-manage.sh
+    ├── java-env-manage.sh
+    └── pmail.sh
 ```
 
 > DDNS-GO 为 `kind: "native"` 条目（二进制 + systemd 托管），直接定义在 catalog.json，无需脚本。
@@ -34,8 +38,12 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
    环境变量读取（不要拼接进代码），边界做显式校验，危险操作（格式化/删除等）必须有
    显式授权参数，幂等可重复执行。
 2. 在 `catalog.json` 的 `apps` 追加一条登记（`kind: "script"`，`script` 填本分支 raw 直链，
-   `params` 声明与脚本读取一致的参数 key）。
-3. `git push origin jiaoben` → 面板「应用源刷新」（或等定时刷新）→ 商店出现 → 安装。
+   `script_sha256` 填脚本字节的 SHA256，`params` 声明与脚本读取一致的参数 key）。
+3. `python3 .ci/gate.py` 自测 → `git push origin jiaoben` → 面板「应用源刷新」（或自动刷新）
+   → 商店出现 → 安装。
+
+> 改已有脚本时**必须同步更新 `catalog.json` 里的 `script_sha256`**：清单不变时面板判定无变化，
+> 复用旧快照字节，脚本修复不会落地（只能靠人肉点商店「刷新」）。
 
 ## 当前应用一览
 

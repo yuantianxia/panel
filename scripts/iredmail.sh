@@ -276,16 +276,10 @@ PY
 }
 
 ired_main() {
-  local raw_domain="{{mail_domain}}" raw_pass="{{admin_pass}}" raw_webmail="{{webmail}}"
-  case "$raw_domain" in
-    ''|'{{'*) echo '错误: 请填写参数 mail_domain（或清单 params 漏声明）'; exit 1 ;;
-  esac
-  case "$raw_webmail" in
-    ''|'{{'*) echo '错误: 请填写参数 webmail（或清单 params 漏声明）'; exit 1 ;;
-  esac
   MAIL_DOMAIN=${PANEL_PARAM_MAIL_DOMAIN:-}
   ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
   WEBMAIL=${PANEL_PARAM_WEBMAIL:-roundcube}
+  [[ -n $MAIL_DOMAIN ]] || { ired_fail '请填写参数 mail_domain'; return 1; }
   [[ $MAIL_DOMAIN =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && $MAIL_DOMAIN == *.* && ${#MAIL_DOMAIN} -le 253 ]] || { ired_fail 'mail_domain 必须为合法小写域名（如 example.com，且不能与主机名相同）'; return 1; }
   if [[ -n $ADMIN_PASS ]]; then
     printf '%s' "$ADMIN_PASS" | LC_ALL=C grep -qE '^[A-Za-z0-9_.@+*-]{8,64}$' || { ired_fail 'admin_pass 仅允许字母/数字/_.@+*- 字符，长度 8-64'; return 1; }
