@@ -2,8 +2,11 @@ package cert
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,6 +15,7 @@ import (
 
 	sqlite "github.com/glebarez/sqlite"
 	"github.com/gin-gonic/gin"
+	"github.com/go-acme/lego/v4/certificate"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -276,5 +280,70 @@ func TestBuildPreflight(t *testing.T) {
 	}
 	if !private || !invalid || !host {
 		t.Fatalf("预检条目缺失: private=%v invalid=%v host=%v", private, invalid, host)
+	}
+}
+
+// TestTransientNetErr 瞬时传输层错误判定：net.Error 超时（含 lego obtainError
+// 多层 %w 包装）与常见链路抖动文案命中；协议层错误（acme: error 限频/拒收）不命中。
+func TestTransientNetErr(t *testing.T) {
+	urlTimeout := &url.Error{Op: "Post", URL: "https://acme-v02.api.letsencrypt.org/acme/authz/1/2",
+		Err: errors.New("net/http: timeout awaiting response headers")}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"裸 url.Error 超时", urlTimeout, true},
+		{"lego 多层包装", fmt.Errorf("failed to initiate challenge: %w", urlTimeout), true},
+		{"connection reset", errors.New("read tcp 1.2.3.4:5->5.6.7.8:443: connection reset by peer"), true},
+		{"TLS 握手超时", errors.New("net/http: TLS handshake timeout"), true},
+		{"no such host", errors.New("Post \"https://x\": dial tcp: lookup acme-v02.api.letsencrypt.org: no such host"), true},
+		{"acme 协议层拒收", errors.New(`acme: error: 0 :: https://acme-v02.api.letsencrypt.org/acme/finalize :: "Invalid response" 404`), false},
+		{"ACME 限频", errors.New("acme: error: 429 :: too many failed authorizations"), false},
+		{"普通业务错误", errors.New("签发被更新的请求取代"), false},
+	}
+	for _, c := range cases {
+		if got := transientNetErr(c.err); got != c.want {
+			t.Errorf("%s: transientNetErr=%v want %v (err=%v)", c.name, got, c.want, c.err)
+		}
+	}
+}
+
+// TestObtainWithRetry 瞬时网络错误重试：超时后重试成功；协议层错误不重试；
+// 连续超时三次耗尽如实上抛。
+func TestObtainWithRetry(t *testing.T) {
+	urlTimeout := &url.Error{Op: "Post", URL: "https://acme-v02.api.letsencrypt.org/x",
+		Err: errors.New("net/http: timeout awaiting response headers")}
+
+	ok := &certificate.Resource{Domain: "1.94.177.173"}
+	calls := 0
+	res, err := obtainWithRetry(func() (*certificate.Resource, error) {
+		calls++
+		if calls == 1 {
+			return nil, fmt.Errorf("error: one or more domains had a problem:\n[1.94.177.173] %w", urlTimeout)
+		}
+		return ok, nil
+	})
+	if err != nil || res != ok || calls != 2 {
+		t.Fatalf("瞬时错误后重试应成功: calls=%d res=%v err=%v", calls, res, err)
+	}
+
+	calls = 0
+	_, err = obtainWithRetry(func() (*certificate.Resource, error) {
+		calls++
+		return nil, errors.New("acme: error: 429 :: rate limited")
+	})
+	if err == nil || calls != 1 {
+		t.Fatalf("协议层错误不应重试: calls=%d err=%v", calls, err)
+	}
+
+	calls = 0
+	_, err = obtainWithRetry(func() (*certificate.Resource, error) {
+		calls++
+		return nil, urlTimeout
+	})
+	if err == nil || calls != 3 {
+		t.Fatalf("连续瞬时错误应尝试 3 次: calls=%d err=%v", calls, err)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -1094,6 +1095,51 @@ func currentCertIntent(domain string) uint64 {
 // yieldMu 串行化 HTTP-01 签发期间的 80 端口让位（stop→签发→start），避免并发续期交错启停。
 var yieldMu sync.Mutex
 
+// transientNetErr 瞬时传输层网络错误判定：只对这类错误自动重试 Obtain。
+// 国内服务器到 LE API 链路抖动实测（2026-12-15 真机：5 连请求 1 次整超时、其余
+// 1.3~8s 高方差），challenge 常已被 LE 验证通过、只是回读 authz 的 POST 撞上
+// lego 的 30s ResponseHeaderTimeout——重试即秒签。协议层拒绝（acme: error 的
+// 限频/挑战拒收）不在此列，重试会撞限频。
+func transientNetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"timeout awaiting response headers", "connection reset", "connection refused",
+		"broken pipe", "tls handshake timeout", "i/o timeout", "no such host", "eof",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// obtainWithRetry Obtain 瞬时网络抖动重试：最多 3 次尝试（间隔 5s/15s），仅
+// transientNetErr 命中的错误重试。lego 客户端默认每请求 30s 头超时、2min 总超时，
+// 三连全败即认为链路当下不可用，如实上抛（自动续期 2h 退避兜底）。
+func obtainWithRetry(obtain func() (*certificate.Resource, error)) (*certificate.Resource, error) {
+	var res *certificate.Resource
+	var err error
+	for attempt := 1; ; attempt++ {
+		res, err = obtain()
+		if err == nil || !transientNetErr(err) || attempt >= 3 {
+			return res, err
+		}
+		backoff := 5 * time.Second
+		if attempt == 2 {
+			backoff = 15 * time.Second
+		}
+		slog.Warn("ACME 签发遇瞬时网络错误，稍后重试", "attempt", attempt, "next_wait", backoff.String(), "err", err)
+		time.Sleep(backoff)
+	}
+}
+
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
 // challenge：http01（默认，占 80）/ tlsalpn01（占 443）/ dns01（仅域名，不支持 IP）。
@@ -1232,12 +1278,16 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		}
 	}
 	acmeMu.Unlock()
-	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
-		Profile: profileStr(ipCert)})
-	if err != nil && useFileChallenge && strings.Contains(err.Error(), "acme: error") {
+	obtain := func() (*certificate.Resource, error) {
+		return client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
+			Profile: profileStr(ipCert)})
+	}
+	res, err := obtainWithRetry(obtain)
+	if err != nil && useFileChallenge && !transientNetErr(err) && strings.Contains(err.Error(), "acme: error") {
 		// 文件挑战被验证方拒绝（直通配置未生效/引擎状态漂移/防火墙等）：让位
 		// 重试一次——临时停引擎 → 内置监听 80 签发 → 结束恢复。无运行引擎时
-		// 直接以内置监听重试（80 空闲）。
+		// 直接以内置监听重试（80 空闲）。纯传输层网络错误不进让位：停站救不了
+		// 链路抖动，obtainWithRetry 已重试过。
 		slog.Warn("ACME HTTP-01 文件挑战签发失败，回退让位重试", "domains", strings.Join(domains, ","), "err", err)
 		yieldMu.Lock()
 		restore := m.yieldAllWebServers()
@@ -1252,8 +1302,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		if serr := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); serr != nil {
 			return "", serr
 		}
-		res, err = client.Certificate.Obtain(certificate.ObtainRequest{Domains: domains, Bundle: true,
-			Profile: profileStr(ipCert)})
+		res, err = obtainWithRetry(obtain)
 	}
 	if err != nil {
 		return "", fmt.Errorf("签发失败: %w", err)
