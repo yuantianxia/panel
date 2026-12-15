@@ -1,7 +1,7 @@
 #!/bin/bash
 # GitBucket 4.48.0：基于 JVM 的轻量 Git 平台（war 包，java -jar 直跑，systemd 托管）。
 # 下载走加速镜像轮试、官方 GitHub 直链兜底，按官方固定 SHA256 强校验；幂等可重复执行。
-# 前置：需要已安装 Java（可先在商店安装 java-env 应用，本脚本不自动装 JVM）。
+# 前置：需要已安装 Java 17+（可先在商店安装 java-env 应用并选 17+，本脚本不自动装 JVM）。
 set -euo pipefail
 umask 077
 
@@ -29,7 +29,7 @@ gb_arch_ok() {
   esac
 }
 
-gb_port_ok() { [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -le 65535 ]]; }
+gb_port_ok() { [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -ge 1024 && $1 -le 65535 ]]; }
 
 gb_mem_ok() { [[ $1 =~ ^[0-9]{1,5}[MmGg]$ ]]; }
 
@@ -97,7 +97,8 @@ Type=simple
 User=$GB_USER
 Group=$GB_GROUP
 Environment=GITBUCKET_HOME=$GB_DATA
-ExecStart=$GB_JAVA_BIN -Xms128M -Xmx$GB_XMX -Djava.awt.headless=true -jar $GB_WAR --gitbucket.port=$GB_PORT
+Environment=GITBUCKET_PORT=$GB_PORT
+ExecStart=$GB_JAVA_BIN -Xms128M -Xmx$GB_XMX -Djava.awt.headless=true -jar $GB_WAR
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
@@ -123,7 +124,7 @@ gb_main() {
   # ---- 1. 参数读取与校验（最前） ----
   GB_PORT=${PANEL_PARAM_PORT:-8080}
   GB_XMX=${PANEL_PARAM_JAVA_XMX:-768m}
-  gb_port_ok "$GB_PORT" || { gb_fail 'port 必须为 1-65535 的整数'; return 1; }
+  gb_port_ok "$GB_PORT" || { gb_fail 'port 必须为 1024-65535 的整数（服务以非 root 用户运行，1023 及以下无法绑定）'; return 1; }
   gb_mem_ok "$GB_XMX" || { gb_fail 'java_xmx 格式无效（如 512m / 1g / 2048M）'; return 1; }
 
   # ---- 2. 工具/环境检查 ----
@@ -135,10 +136,13 @@ gb_main() {
   # 不自动装 JVM：缺 java 就友好报错，提示先装商店的 java-env 应用
   GB_JAVA_BIN=$(command -v java || true)
   [[ -n $GB_JAVA_BIN ]] || {
-    gb_fail '未检测到 Java 运行环境。请先在软件商店安装「java-env」应用（或自行安装 Java 8+）后再安装 GitBucket，本脚本不自动安装 JVM'
+    gb_fail '未检测到 Java 运行环境。GitBucket 4.48.0 需 Java 17+，请先在软件商店安装「java-env」应用（选择 Java 17 及以上版本）后再安装，本脚本不自动安装 JVM'
     return 1
   }
   "$GB_JAVA_BIN" -version >/dev/null 2>&1 || { gb_fail "Java 运行验证失败（$GB_JAVA_BIN）"; return 1; }
+  # GitBucket 4.48.0 需要 Java 17+（war 内 class 文件 major 61，Java 8/11 会启动即 UnsupportedClassVersionError）
+  GB_JAVA_VER=$("$GB_JAVA_BIN" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
+  [[ $GB_JAVA_VER =~ ^[0-9]+$ && $GB_JAVA_VER -ge 17 ]] || { gb_fail "Java 主版本过低（当前 $GB_JAVA_VER，需 17+）。请先在软件商店通过「java-env」安装 Java 17 及以上版本，或用 java-env-manage 切换默认版本"; return 1; }
 
   # ---- 3. 并发防护 + 临时目录 ----
   exec 9>/run/lock/hanyuxin-gitbucket.lock
@@ -188,11 +192,10 @@ gb_main() {
 
   # ---- 7. 安装：专用非 root 用户 + 独立目录 + systemd 托管 ----
   echo "==> 安装到 $GB_ROOT 并创建专用系统用户 $GB_USER"
-  mkdir -p -- "$GB_ROOT" "$GB_DATA"
+  install -d -m 0755 -o root -g root -- "$GB_ROOT"
   gb_make_user
+  install -d -m 0750 -o "$GB_USER" -g "$GB_GROUP" -- "$GB_DATA"
   install -o "$GB_USER" -g "$GB_GROUP" -m 0644 -- "$WORK/gitbucket.war" "$GB_WAR"
-  chown "$GB_USER:$GB_GROUP" -- "$GB_DATA"
-  chmod 0750 -- "$GB_DATA"
   gb_write_unit
   install -m 0644 -- "$WORK/gitbucket.service" "$GB_UNIT"
   systemctl daemon-reload
@@ -200,19 +203,27 @@ gb_main() {
 
   gb_open_firewall "$GB_PORT"
 
-  # ---- 8. 验证服务 ----
+  # ---- 8. 验证服务（失败则回滚本次落地物，避免重装撞「目录已存在且非空」） ----
   echo '==> 验证服务（首次启动需初始化数据库，稍作等待）'
   local i
   for i in $(seq 1 30); do
     gb_verify_service && break
     sleep 2
   done
-  gb_verify_service || { gb_fail '服务或本机 HTTP 验证失败；排查: systemctl status gitbucket 与面板脚本日志'; return 1; }
+  if ! gb_verify_service; then
+    systemctl disable --now gitbucket >/dev/null 2>&1 || true
+    rm -f -- "$GB_UNIT" "$GB_WAR"
+    systemctl daemon-reload
+    rm -rf -- "$GB_DATA"
+    rmdir -- "$GB_ROOT" 2>/dev/null || true
+    gb_fail '服务或本机 HTTP 验证失败，已回滚本次安装。排查: journalctl -u gitbucket（安装期日志）与面板脚本日志；如残留目录无法自动清理，手动执行: rm -rf -- '"$GB_ROOT $GB_UNIT $GB_MARK"
+    return 1
+  fi
 
   printf 'version=%s\n' "$GB_VERSION" > "$GB_MARK"
   gb_info_file
   echo "==> 完成: GitBucket $GB_VERSION 已安装并启动，访问 http://<服务器IP>:$GB_PORT"
-  echo '==> 管理员初始账号已写入商店「登录信息」（root / 初始密码 root），首次登录后请立即修改密码'
+  echo '==> 管理员初始账号已写入商店「登录信息」（初始账号 root，密码以登录信息为准），首次登录后请立即修改密码'
   echo "==> 提示: 仓库数据存于 $GB_DATA；卸载本应用不会删除服务与数据，如需彻底清理: systemctl disable --now gitbucket && rm -rf -- $GB_ROOT $GB_UNIT $GB_MARK"
 }
 

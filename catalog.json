@@ -185,15 +185,15 @@
     {
       "key": "gitbucket",
       "name": "GitBucket 轻量 Git 平台",
-      "desc": "GitBucket 4.48.0 一键安装（基于 JVM 的轻量 Git 平台，war 包 java -jar 直跑，systemd 托管）。下载走加速镜像轮试+官方 GitHub 直链兜底并按官方固定 SHA256 强校验；需先安装 Java（可先装商店 java-env 应用），本脚本不自动装 JVM；幂等可重复执行，重复运行只同步 systemd 配置差异；初始账号 root/root（首次登录后请立即修改）走面板登录信息；卸载应用不移除服务与数据，彻底清理: systemctl disable --now gitbucket && rm -rf /opt/gitbucket /etc/systemd/system/gitbucket.service /var/lib/hanyuxin-gitbucket.installed",
+      "desc": "GitBucket 4.48.0 一键安装（基于 JVM 的轻量 Git 平台，war 包 java -jar 直跑，systemd 托管）。下载走加速镜像轮试+官方 GitHub 直链兜底并按官方固定 SHA256 强校验；需 Java 17+（可先装商店 java-env 应用并选 17+），本脚本不自动装 JVM；幂等可重复执行，重复运行只同步 systemd 配置差异；初始账号 root（密码走面板登录信息，首次登录后请立即修改）；卸载应用不移除服务与数据，彻底清理: systemctl disable --now gitbucket && rm -rf /opt/gitbucket /etc/systemd/system/gitbucket.service /var/lib/hanyuxin-gitbucket.installed",
       "kind": "script",
       "version": "1.0.0",
       "category": "开发工具",
       "icon": "🪣",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitbucket.sh",
-      "script_sha256": "9216be0107e253a02097ec42ebc1812588a86a144434f116f860af150773b111",
+      "script_sha256": "b75e2320a20a3f069fe9ee34bcc8b69632b64e66221c2bcbe23b2789d705848b",
       "params": [
-        { "key": "port", "label": "服务端口（1-65535，安装前做占用检测）", "def": "8080", "required": true },
+        { "key": "port", "label": "服务端口（1024-65535，非 root 服务无法绑定 1023 及以下；安装前做占用检测）", "def": "8080", "required": true },
         { "key": "java_xmx", "label": "JVM 堆上限（如 512m / 1g / 2g）", "def": "768m", "required": false }
       ]
     },
