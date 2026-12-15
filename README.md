@@ -65,4 +65,4 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | gitea | Gitea 自托管 Git 服务（专用用户 git 运行、内置 SSH 服务不占 22、app.ini 独立路径幂等改写） | domain, http_port, ssh_port |
 | gitlab-ce | GitLab CE 代码托管平台（TUNA apt 源 + 官方 keyring 校验 InRelease 签名，external_url 幂等可改） | external_url |
 | gogs | Gogs 轻量自托管 Git 服务（专用用户 git 运行、/etc/gogs/conf/app.ini 独立路径幂等改写） | domain, http_port |
-| forgejo | Forgejo 自托管 Git 服务（无国内镜像，直连官方 + 写死 SHA256 强校验；专用用户 git 运行，app.ini 不覆盖、管理员口令按参数同步） | web_port, ssh_port, domain, admin_user, admin_pass |
+| forgejo | Forgejo 自托管 Git 服务（无国内镜像，直连官方 + 写死 SHA256 强校验；专用用户 git 运行，重跑按参数幂等改写 app.ini——四把预生成密钥原样保留并做改写前后自检，改端口先做占用预检，配置有变化才重启并放行新端口防火墙，管理员口令按参数同步） | web_port, ssh_port, domain, admin_user, admin_pass |
