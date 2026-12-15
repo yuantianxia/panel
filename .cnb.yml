@@ -12,7 +12,10 @@ jiaoben:
         image: python:3.12-slim
       stages:
         - name: gate
-          script: python3 .ci/gate.py
+          script: |
+            set -eu
+            cd "${CNB_BUILD_WORKSPACE:-.}"
+            python3 .ci/gate.py
   pull_request:
     - name: script-gate
       runner:
@@ -21,4 +24,7 @@ jiaoben:
         image: python:3.12-slim
       stages:
         - name: gate
-          script: python3 .ci/gate.py
+          script: |
+            set -eu
+            cd "${CNB_BUILD_WORKSPACE:-.}"
+            python3 .ci/gate.py
