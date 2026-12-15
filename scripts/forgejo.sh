@@ -46,19 +46,49 @@ forgejo_init() {
 }
 
 forgejo_check_ports() {
+  # 端口预检：无参数时校验 WEB_PORT/SSH_PORT（首装）；已装重跑只传「本次真正改动的端口」，
+  # 否则未改动的端口正被本服务自己监听，会被误判成「已被其他进程监听」。
   command -v ss >/dev/null || return 0
-  local p
-  for p in "$WEB_PORT" "$SSH_PORT"; do
+  local ports=("$@") p
+  [[ ${#ports[@]} -gt 0 ]] || ports=("$WEB_PORT" "$SSH_PORT")
+  for p in "${ports[@]}"; do
     if ss -tlnH "sport = :$p" 2>/dev/null | grep -q .; then
       forgejo_fail "端口 $p 已被其他进程监听，请改端口或先停用占用进程"; return 1
     fi
   done
 }
 
+forgejo_conf_value() {
+  # 读 app.ini [server] 段某键的现值（不存在则输出空）。
+  awk -v key="$1" '
+    /^[[:space:]]*\[/ { insec = ($0 ~ /^[[:space:]]*\[server\][[:space:]]*$/); next }
+    insec && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+      sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit
+    }
+  ' "$FORGEJO_CONF"
+}
+
+forgejo_changed_ports() {
+  # 输出本次参数相对 app.ini 现值「发生变化的端口」（空格分隔）。
+  # 已装重跑的端口预检只能查这些：未改动的端口正由本服务自己监听，查了会被误判成被占用。
+  # 现值读不到（键缺失）时按「未改动」处理，宁可不预检也不能误报端口冲突。
+  local cur_web cur_ssh out=''
+  cur_web=$(forgejo_conf_value HTTP_PORT)
+  cur_ssh=$(forgejo_conf_value SSH_LISTEN_PORT)
+  if [[ -z $cur_ssh ]]; then cur_ssh=$(forgejo_conf_value SSH_PORT); fi
+  if [[ -n $cur_web && $cur_web != "$WEB_PORT" ]]; then out+=" $WEB_PORT"; fi
+  if [[ -n $cur_ssh && $cur_ssh != "$SSH_PORT" ]]; then out+=" $SSH_PORT"; fi
+  printf '%s' "${out# }"
+}
+
 forgejo_open_firewall() {
+  # ufw/firewall-cmd 加端口均幂等，可重复调用（首装与改参重跑都走这里）。
+  # 结果记进 FORGEJO_FW=ufw|firewalld|none，供调用方判断要不要留痕。
   local ports="$WEB_PORT $SSH_PORT" p
+  FORGEJO_FW=none
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
     for p in $ports; do ufw allow "$p/tcp" >/dev/null 2>&1 || true; done
+    FORGEJO_FW=ufw
     echo '==> 已在 ufw 放行 Web 与 SSH 端口'
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     for p in $ports; do
@@ -66,6 +96,7 @@ forgejo_open_firewall() {
       firewall-cmd --add-port="$p/tcp" >/dev/null 2>&1 || true
     done
     firewall-cmd --reload >/dev/null 2>&1 || true
+    FORGEJO_FW=firewalld
     echo '==> 已在 firewalld 放行 Web 与 SSH 端口'
   else
     echo "==> 未检测到生效的 ufw/firewalld，跳过本机放行；云服务器请自行在安全组放行: $WEB_PORT/tcp 与 $SSH_PORT/tcp"
@@ -421,10 +452,19 @@ forgejo_main() {
   echo "==> 实例: ${PANEL_APP_NAME:-unknown} | 版本 $FORGEJO_VERSION | 架构 $ARCH | Web $WEB_PORT | SSH $SSH_PORT | 域 $DOMAIN"
   if [[ -f $MARK && -x $ROOT/forgejo && -f $FORGEJO_CONF ]]; then
     echo '==> Forgejo 已安装过，跳过安装步骤（幂等）'
+    local changed_ports=()
+    read -r -a changed_ports <<< "$(forgejo_changed_ports)" || true
+    if [[ ${#changed_ports[@]} -gt 0 ]]; then
+      forgejo_check_ports "${changed_ports[@]}" || return 1
+    fi
     forgejo_apply_params || return 1
     if [[ -n $FORGEJO_CONF_MD5 && $FORGEJO_CONF_MD5 != "$(md5sum < "$FORGEJO_CONF" 2>/dev/null || true)" ]]; then
       echo '==> 配置已变化，重启服务使其按新参数生效'
       systemctl restart forgejo >/dev/null 2>&1 || true
+      forgejo_open_firewall
+      # 只有端口真的变了才留这条痕（只改域名时端口没变，不谎报「已为新端口放行」）
+      [ "$FORGEJO_FW" == none ] || [[ ${#changed_ports[@]} -eq 0 ]] \
+        || echo "==> 已为新端口放行防火墙（$FORGEJO_FW）: $WEB_PORT/tcp 与 $SSH_PORT/tcp"
     elif systemctl is-active --quiet forgejo; then
       echo '==> 配置无变化，跳过重启'
     else
