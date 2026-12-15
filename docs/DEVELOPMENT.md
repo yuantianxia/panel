@@ -12,11 +12,31 @@
 ```bash
 git switch jiaoben                                    # 检出脚本分支
 $EDITOR scripts/my-app.sh                             # 1. 写脚本（文件名 = key）
-$EDITOR catalog.json                                  # 2. apps 数组登记（script 填 raw 直链）
-bash -n scripts/my-app.sh && git push origin jiaoben  # 3. 语法检查 + 推送，push 即生效
+$EDITOR catalog.json                                  # 2. apps 数组登记（script 填 raw 直链
+                                                      #    + 该应用 script_sha256）
+python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
 ```
 
-推送后面板任一途径生效：商店「应用源刷新」按钮 / 面板重启 / 每 6 小时定时刷新。
+推送后生效路径（**改脚本一定要动清单**）：`script_sha256` 变了 → 自动刷新判定清单 `changed`
+→ 强制重下脚本并物化新快照 → 新安装即用新脚本。只改脚本不改清单时，自动刷新拿到 304、
+且 `scripts.go` 在 `force=false` 下 `Script`/`ScriptSHA256` 未变就复用旧快照字节，
+**修复不会落地**，只能靠人在商店点「刷新」（`refreshAllSources` → `force=true`）。
+已安装实例的快照是固化的，升级 = 卸载后重装。
+
+---
+
+## 0.1 门禁（.cnb.yml + .ci/gate.py）
+
+本分支自带 push / PR 门禁流水线（`.cnb.yml`，镜像 `python:3.12-slim`，不联网），跑一份
+确定性检查 `.ci/gate.py`，本地同一条命令即可预览结果：
+
+| 检查 | 说明 |
+|---|---|
+| `{{` 残留 | **只扫 `scripts/*.sh`**（`docs/DEVELOPMENT.md` 要讲 compose/native 的 `{{参数}}`，全仓扫必误报） |
+| `bash -n` | 每个 `scripts/*.sh` 语法检查 |
+| `script_sha256` | 清单 `script_sha256` 必须存在且与脚本字节一致——缺了就自动刷新复用旧快照，修复落不了地 |
+| 参数对应 | 清单 `params` 与脚本内 `PANEL_PARAM_*` 双向一一对应（多一个少一个都算错） |
+| 登记完整 | `kind=script` 应用的 `script` 必须是本分支 raw 直链，`scripts/` 下脚本都要在清单登记 |
 
 ---
 
@@ -121,7 +141,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | 字段 | 说明 |
 |---|---|
 | `script` | **URL（推荐）**：指向本分支 `scripts/` 的 raw 直链，脚本更新无需改清单。**内嵌内容**：JSON 字符串里写完整 bash，改脚本要重发清单，仅适合极短一次性脚本 |
-| `script_sha256` | 可选发布内容摘要（64 位 hex）。物化脚本包时校验，不匹配拒绝——**建议填写**，锁住脚本内容 |
+| `script_sha256` | **必填**发布内容摘要（64 位 hex，脚本文件字节的 SHA256）。物化脚本包时校验，不匹配拒绝；同时它一变清单即视为 `changed`，自动刷新才会强制重下脚本（否则复用旧快照字节） |
 | `versions_url` | 可选动态版本：镜像站目录页 URL，面板解析数字子目录（`href="21/"` 形态）为版本下拉 |
 | `versions_param` | 与 `versions_url` 配套：用户选中版本注入的参数 key（须已在 params 声明）。该参数静态 options 仅作镜像拉取失败兜底 |
 
@@ -172,7 +192,10 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
 - 清单刷新时面板把脚本下载并固化为**不可变快照**（按内容 SHA256 索引）；
   安装时执行快照字节，不从 URL 现拉、不做任何替换（`scripts.go:406`）。
 - 清单声明了 `script_sha256` 时校验内容摘要，不匹配拒绝物化。
-- 含义：**改脚本 = push 后等面板刷新源物化**，新安装即用新脚本；已安装实例不受影响
+- `materializeScriptPkg`（`scripts.go:544-548`）在 `force=false` 时，只要
+  `Script`/`ScriptSHA256` 都没变就**复用旧快照字节**——所以改脚本必须同步改
+  `script_sha256`（清单变了才算 `changed`，才会强制重下）。
+- 含义：**改脚本 = 改清单摘要 + push**，新安装即用新脚本；已安装实例不受影响
   （要升级实例 = 卸载后重装）。
 
 ### 4.5 执行约束
@@ -218,10 +241,14 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
    参考 `java-env.sh`：`java_major_ok`（正则 + 数值下限）、`set_default` 仅允许 0/1。
 4. **危险操作必须显式授权参数**：格式化/删除/覆盖数据类操作，必须在清单里声明独立的
    授权参数（如 `disk-mount` 的 `format`），脚本默认拒绝，授权值 + 确认空闲双重把关。
-5. **只依赖已装工具**：工具检查放最前（`command -v`）；**python3 等解释器依赖必须放
+5. **自检落在真实参数上**：脚本内**不得出现 `{{`**（`kind=script` 不做占位符替换，
+   残留 `{{...}}` 的自检分支会恒缺参失败）。必填参数判空也要留神兜底默认值——
+   `PORT=${PANEL_PARAM_PORT:-80}` 后面再判 `[[ -n $PORT ]]` 是恒真自检，等于没查；
+   要判空就写 `PORT=${PANEL_PARAM_PORT:-}`，默认值由清单 `def` 承担。
+6. **只依赖已装工具**：工具检查放最前（`command -v`）；**python3 等解释器依赖必须放
    工具检查之后使用**——否则目标机缺 python3 时先报 python 错误而非友好提示
    （iRedMail 上线教训）。
-6. **关键步骤输出留痕**：`echo "==> 步骤说明"`，方便从日志排障。
+7. **关键步骤输出留痕**：`echo "==> 步骤说明"`，方便从日志排障。
 
 ### 5.2 推荐骨架（现网脚本风格提炼）
 
@@ -336,17 +363,17 @@ fi
 
 1. `git switch jiaoben`（或单独检出该分支工作区）。
 2. 写 `scripts/<key>.sh`，按第 5 章规范。
-3. `catalog.json` 的 `apps` 数组追加登记（`script` 填 raw 直链，建议带 `script_sha256`；
-   `params` 与脚本读取的 `PANEL_PARAM_*` 一一对应）。
-4. 本地自测（见 6.3）。
-5. `git push origin jiaoben` → 面板「应用源刷新」→ 商店验证 → 真机安装。
+3. `catalog.json` 的 `apps` 数组追加登记（`script` 填 raw 直链、`script_sha256` 填脚本字节
+   摘要；`params` 与脚本读取的 `PANEL_PARAM_*` 一一对应）。
+4. 本地自测（见 6.3）+ `python3 .ci/gate.py`。
+5. `git push origin jiaoben` → CI 门禁通过 → 面板「应用源刷新」→ 商店验证 → 真机安装。
 
 ### 6.2 更新已有脚本
 
-1. 改 `scripts/<key>.sh`（URL 不变，清单无需动）；逻辑/参数变化时递增 `version`，
-   有 `script_sha256` 则同步更新为新的摘要。
-2. push。面板刷新源后**新安装**即用新脚本。
-3. 已安装实例不受清单更新影响（快照已固化）；升级实例 = 卸载后重装。
+1. 改 `scripts/<key>.sh`；逻辑/参数变化时递增 `version`。
+2. **同步更新该应用在 `catalog.json` 的 `script_sha256`**（否则清单不变、自动刷新复用旧快照）。
+3. `python3 .ci/gate.py` → push。面板刷新源后**新安装**即用新脚本。
+4. 已安装实例不受清单更新影响（快照已固化）；升级实例 = 卸载后重装。
 
 ### 6.3 本地自测
 
@@ -361,6 +388,12 @@ PANEL_PARAM_PORT=8080 bash scripts/my-app.sh       # 缺必填参数应友好报
 同时核对清单：`params` 的 key 与脚本内 `PANEL_PARAM_` 引用一一对应（多一个少一个都算错）；
 `python3 -m json.tool catalog.json` 校验 JSON。
 
+一次把上面这些（含 `{{` 残留、`script_sha256` 一致性）全查一遍：
+
+```bash
+python3 .ci/gate.py    # 与 CI 门禁同一份检查，push 前跑
+```
+
 ---
 
 ## 7. 发布 checklist
@@ -374,8 +407,8 @@ PANEL_PARAM_PORT=8080 bash scripts/my-app.sh       # 缺必填参数应友好报
 - [ ] 凭据只写 `PANEL_INFO_FILE`，日志无明文凭据
 - [ ] 系统配置写独立文件，防火墙幂等放行 + 云安全组提示
 - [ ] 清单 `params` 与脚本 `PANEL_PARAM_*` 一一对应；`desc` 说明功能/幂等/残留
-- [ ] `script` 为 raw 直链，curl 能拿到 bash 内容；建议带 `script_sha256`
-- [ ] `python -m json.tool catalog.json` 通过
+- [ ] `script` 为 raw 直链，curl 能拿到 bash 内容；`script_sha256` 与脚本字节一致
+- [ ] `python3 .ci/gate.py` 通过（`scripts/*.sh` 无 `{{` 残留、`bash -n`、清单参数对应）
 
 ---
 
@@ -415,6 +448,11 @@ catalog.json 语法错误（尾逗号、中文引号、注释混入）。`python
 单次安装限时 30 分钟。大文件下载多来源轮试时注意 `--connect-timeout` 不要过长，
 失败快速切换下一来源。
 
+**Q11：脚本改完 push 了，安装还是老行为**
+九成是 `catalog.json` 的 `script_sha256` 没同步更新：清单没变 → 自动刷新拿到 304 且
+`scripts.go:544-548` 在 `force=false` 下复用旧快照字节。先改摘要再 push；临时验证也可
+点商店「刷新」（`force=true`）。已安装实例的快照固化，需卸载重装。
+
 ---
 
 ## 附：现网脚本参考索引
@@ -424,5 +462,6 @@ catalog.json 语法错误（尾逗号、中文引号、注释混入）。`python
 | `scripts/java-env.sh` | 多来源轮试 + SHA256 强校验；flock 并发防护；幂等（`java_owned`/`java_validate`）；trap 清理临时目录 |
 | `scripts/disk-mount.sh` | 危险操作显式授权（format）；边界校验（设备存在性/挂载点）；fstab 备份写入 |
 | `scripts/bind-dns-panel.sh` | `PANEL_INFO_FILE` 凭据通道标准写法（python3 所有权/权限断言） |
-| `scripts/java-env-manage.sh` | 枚举动作参数（action 下拉）+ 动作分发；卸载默认时自动回退 || `scripts/pmail.sh` | 加速前缀轮试（`PMAIL_DL_MIRRORS`，含官方直链兜底空前缀）+ 官方 digest 固定 SHA256（分架构摘要）；systemd 托管 + 端口放行 + 服务验证 |
+| `scripts/java-env-manage.sh` | 枚举动作参数（action 下拉）+ 动作分发；卸载默认时自动回退 |
+| `scripts/pmail.sh` | 加速前缀轮试（`PMAIL_DL_MIRRORS`，含官方直链兜底空前缀）+ 官方 digest 固定 SHA256（分架构摘要）；systemd 托管 + 端口放行 + 服务验证 |
 | `scripts/iredmail.sh` | 安装前强制环境检测（发行版/内存/磁盘/FQDN/冲突组件/端口，不带病安装）；官方安装器 `AUTO_*` 非交互部署；不重写防火墙规则防面板端口失联 |
