@@ -114,6 +114,13 @@ func TestSetDefaultRestoresLinksOnDBFailure(t *testing.T) {
 	v20 := seedNodeInst(t, db, base, "v20.18.1", true)
 	v22 := seedNodeInst(t, db, base, "v22.20.0", false)
 
+	// 模拟既有默认版本的命令链接（installRuntime 装包后创建）——切换失败
+	// 恢复的"原目标"即此链接；restoreLinks 对原本不存在的链接正确动作是删除。
+	v20Target := filepath.Join(v20.Dir, fmt.Sprintf("node-v20.18.1-linux-%s/bin/node", vendorArchOf("nodejs", goruntime.GOARCH)))
+	if err := os.Symlink(v20Target, filepath.Join(linkBinDir, "node")); err != nil {
+		t.Fatal(err)
+	}
+
 	// 注入数据库写失败：清默认标记（is_default→0）时 RAISE。
 	if err := db.Exec(`CREATE TRIGGER fail_clear_default BEFORE UPDATE ON runtime_insts
 		WHEN NEW.is_default = 0 BEGIN SELECT RAISE(ABORT, 'injected update failure'); END`).Error; err != nil {
