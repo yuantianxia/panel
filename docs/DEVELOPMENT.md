@@ -40,8 +40,12 @@ python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
 
 检查对象是**`.ci/gate.py` 自己所在的那份检出**（`locate_root()`：`__file__` 上两级优先，`CNB_BUILD_WORKSPACE`
 只在它不成立时兜底）。开发容器 / 本机 shell 里 `CNB_BUILD_WORKSPACE` 常常有值并指向主工作区，
-若让环境变量优先，在副本目录里跑就会查到另一棵树、坏副本也报「通过」；两处都找不到同时含
-`scripts/` 与 `catalog.json` 的目录时直接 exit 1，不出结论。
+若让环境变量优先，在副本目录里跑就会查到另一棵树、坏副本也报「通过」。
+
+两侧的认定条件不同：`__file__` 上两级**只要有 `scripts/` 就认**（那就是自己的检出；`catalog.json`
+被误删 / 拷贝不全时由 `load_catalog()` 报「解析失败」exit 1，绝不转去查 env 指的另一棵树）；
+`CNB_BUILD_WORKSPACE` 是猜测，才要求同时有 `scripts/` 与 `catalog.json`。两侧都不成立时直接
+exit 1 报「找不到门禁根目录」，不出结论。
 
 ---
 
