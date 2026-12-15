@@ -15,12 +15,24 @@ bind_check_pin() {
 bind_fetch() {
   bind_check_pin || return 1
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 120 --max-filesize 4194304 -o "$WORK/installer.sh" "$BIND_INSTALLER_URL" || return 1
-  python3 - "$WORK/installer.sh" "$BIND_INSTALLER_SHA256" <<'PY'
+  local rc=0
+  python3 - "$WORK/installer.sh" "$BIND_INSTALLER_SHA256" <<'PY' || rc=$?
 import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    if hashlib.file_digest(f, 'sha256').hexdigest() != sys.argv[2]:
-        sys.exit('安装器 SHA256 不匹配，拒绝执行')
+try:
+    path, expect = sys.argv[1], sys.argv[2].lower()
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+except Exception:                    # 任何非「摘要不符」的异常都是校验器自身问题
+    sys.exit(2)
+sys.exit(0 if h.hexdigest() == expect else 1)
 PY
+  if [[ $rc == 1 ]]; then
+    bind_fail '安装器 SHA256 不匹配，拒绝执行'; return 1
+  elif [[ $rc != 0 ]]; then
+    bind_fail '本地 SHA256 校验器自身异常（解释器或文件读取失败），拒绝执行'; return 1
+  fi
 }
 bind_credentials() {
   # No sed parsing, stdout markers, command-line passwords or guessed credentials.

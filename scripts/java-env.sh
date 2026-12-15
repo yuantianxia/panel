@@ -213,16 +213,31 @@ PY
     *) return 1 ;;
   esac
   java_download "$url" "$WORK/jdk.tar.gz" || return 1
-  python3 - "$WORK/jdk.tar.gz" "$WORK/checksum" <<'PY'
+  local rc=0
+  python3 - "$WORK/jdk.tar.gz" "$WORK/checksum" <<'PY' || rc=$?
 import hashlib, re, sys
 try:
-    text = open(sys.argv[2]).read().strip()
-    digest = re.fullmatch(r'([a-fA-F0-9]{64})(?:\s+\*?[^\r\n]+)?', text)[1]
+    text = open(sys.argv[2], encoding='utf-8', errors='replace').read().strip()
+    m = re.fullmatch(r'([a-fA-F0-9]{64})(?:\s+\*?[^\r\n]+)?', text)
+except Exception:                    # 任何非「摘要不符」的异常都是校验器自身问题
+    sys.exit(2)
+if not m:
+    sys.exit(1)                      # 上游摘要缺失或格式不符
+try:
+    h = hashlib.sha256()
     with open(sys.argv[1], 'rb') as f:
-        assert hashlib.file_digest(f, 'sha256').hexdigest() == digest.lower()
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
 except Exception:
-    sys.exit('来源摘要缺失或不匹配')
+    sys.exit(2)
+sys.exit(0 if h.hexdigest() == m[1].lower() else 1)
 PY
+  if [[ $rc == 0 ]]; then
+    return 0
+  elif [[ $rc == 1 ]]; then
+    printf '来源摘要缺失或不匹配\n' >&2; return 1
+  fi
+  printf '校验器异常: 本地 SHA256 校验未完成（退出码 %s）\n' "$rc" >&2; return 2
 }
 
 java_extract() {
@@ -273,10 +288,13 @@ PY
 }
 
 java_try_source() {
-  local source=$1 home
+  local source=$1 home rc
   rm -rf -- "$WORK/unpack"
   rm -f -- "$WORK/jdk.tar.gz" "$WORK/checksum"
-  java_source "$source" || return 1
+  rc=0
+  java_source "$source" || rc=$?
+  if [[ $rc == 2 ]]; then return 2; fi
+  if [[ $rc != 0 ]]; then return 1; fi
   home=$(java_extract) || return 1
   java_validate "$home" "$MAJOR" || return 1
   VERIFIED_HOME=$home
@@ -298,8 +316,14 @@ java_install_main() {
     SOURCE_USED=existing
   else
     VERIFIED_HOME=''
+    local try_rc=0
     for source in tuna huawei adoptium; do
-      if java_try_source "$source"; then break; fi
+      try_rc=0
+      java_try_source "$source" || try_rc=$?
+      if [[ $try_rc == 0 ]]; then break; fi
+      if [[ $try_rc == 2 ]]; then
+        java_fail '本地 SHA256 校验器自身异常，已中止全部下载来源（非网络/摘要问题，请检查 python3 环境）'; return 1
+      fi
       printf '来源 %s 的下载/校验/解包/运行验证失败，尝试下一来源\n' "$source" >&2
     done
     [[ -n $VERIFIED_HOME ]] || { java_fail '所有来源失败，旧目录保持不变'; return 1; }

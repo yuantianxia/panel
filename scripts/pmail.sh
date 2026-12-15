@@ -66,6 +66,7 @@ pmail_open_firewall() {
 
 pmail_download() {
   local sha prefix url ok=''
+  local rc
   case $ARCH in
     amd64) sha=$PMAIL_SHA256_AMD64 ;;
     arm64) sha=$PMAIL_SHA256_ARM64 ;;
@@ -76,14 +77,25 @@ pmail_download() {
     echo "==> 尝试下载: $url"
     if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 300 \
         --max-filesize 536870912 -o "$WORK/pmail-linux.zip" "$url" 2>/dev/null; then
-      if python3 - "$WORK/pmail-linux.zip" "$sha" <<'PY'
+      rc=0
+      python3 - "$WORK/pmail-linux.zip" "$sha" <<'PY' || rc=$?
 import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    sys.exit(0 if hashlib.file_digest(f, 'sha256').hexdigest() == sys.argv[2].lower() else 1)
+try:
+    path, expect = sys.argv[1], sys.argv[2].lower()
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+except Exception:                    # 任何非「摘要不符」的异常都是校验器自身问题
+    sys.exit(2)
+sys.exit(0 if h.hexdigest() == expect else 1)
 PY
-      then
+      if [[ $rc == 0 ]]; then
         ok=1
         break
+      elif [[ $rc != 1 ]]; then
+        pmail_fail "本地 SHA256 校验器自身异常（退出码 $rc，解释器或文件读取异常），已中止全部下载来源"
+        return 1
       fi
       echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
     else
