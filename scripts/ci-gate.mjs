@@ -83,8 +83,9 @@ export function verifyCommittedDist(root) {
 }
 
 // 最终嵌入目录校验：干净重建（或替换后）落盘的 dist 在 go build 前再验一次。
+// 路径与 frontendGate 对齐（root → web/dist；frontendGate 的 source=join(root,'web')）。
 export async function verifyDistDir(root) {
-  const dist = join(root, 'dist');
+  const dist = join(root, 'web', 'dist');
   const names = await listDistFiles(dist);
   if (!names.includes('index.html')) throw new Error('embedded frontend is empty/missing index.html');
   return assertAssetsValid(names, name => readFile(join(dist, name)));
