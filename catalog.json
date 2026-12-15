@@ -231,13 +231,13 @@
     {
       "key": "forgejo",
       "name": "Forgejo 代码托管平台",
-      "desc": "Forgejo 17.0.3 自托管 Git 服务（issues/PR/wiki/CI/packages，Go 单二进制 + SQLite，systemd 服务 forgejo，专用系统用户 git 运行——Forgejo 拒绝以 root 启动）。本轮无可用国内镜像，直连官方 code.forgejo.org + 写死官方 SHA256 强校验（不符即拒装）。幂等可重复执行：app.ini 已存在不覆盖，账号已存在不重建，传 admin_pass 即重置管理员口令。凭据见面板「登录信息」（不写日志）。残留：/opt/forgejo、/etc/forgejo/app.ini（含预生成密钥）、/var/lib/forgejo（SQLite 与仓库数据）、systemd 单元 forgejo.service、用户/组 git、标记文件 /var/lib/hanyuxin-forgejo.installed；卸载应用不清理这些，需手工清理。SSH 克隆端口默认 2222，云安全组需自行放行 web/ssh 端口。",
+      "desc": "Forgejo 17.0.3 自托管 Git 服务（issues/PR/wiki/CI/packages，Go 单二进制 + SQLite，systemd 服务 forgejo，专用系统用户 git 运行——Forgejo 拒绝以 root 启动）。本轮无可用国内镜像，直连官方 code.forgejo.org + 写死官方 SHA256 强校验（不符即拒装）。幂等可重复执行：重跑时按本次参数就地改写 app.ini 的端口/域名相关字段（其余内容与四把预生成密钥原样保留并做改写前后自检），配置有变化才重启服务、无变化跳过重启，账号已存在不重建，传 admin_pass 即重置管理员口令。凭据见面板「登录信息」（不写日志）。残留：/opt/forgejo、/etc/forgejo/app.ini（含预生成密钥）、/var/lib/forgejo（SQLite 与仓库数据）、systemd 单元 forgejo.service、用户/组 git、标记文件 /var/lib/hanyuxin-forgejo.installed；卸载应用不清理这些，需手工清理。SSH 克隆端口默认 2222，云安全组需自行放行 web/ssh 端口。",
       "kind": "script",
       "version": "17.0.3",
       "category": "开发工具",
       "icon": "🪶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/forgejo.sh",
-      "script_sha256": "14593fab5f6d643b6b77f5147013da1361f00f5d1a8151aeddf1082588c450a0",
+      "script_sha256": "69939ef5be0d659117f2100530071b2ef3d4dbd3a331e938a4ee40f091d78d3e",
       "params": [
         { "key": "web_port", "label": "Web 端口（1-65535）", "def": "3000", "required": true },
         { "key": "ssh_port", "label": "内建 SSH 克隆端口（不能与 Web 端口相同）", "def": "2222" },

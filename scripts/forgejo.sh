@@ -22,7 +22,7 @@ forgejo_arch() {
 
 forgejo_tools() {
   local tool
-  for tool in python3 curl flock systemctl runuser git useradd groupadd; do
+  for tool in python3 curl flock systemctl runuser git useradd groupadd sha256sum md5sum; do
     command -v "$tool" >/dev/null || { forgejo_fail "缺少工具 $tool（请预先安装）"; return 1; }
   done
 }
@@ -85,8 +85,24 @@ forgejo_user() {
   echo "==> 运行用户 $FORGEJO_USER 就绪（专用系统用户，systemd User=$FORGEJO_USER）"
 }
 
+# 校验文件摘要，返回三态：0 匹配 / 1 不匹配 / 2 校验器自身异常。
+# 调用方必须接 rc 区分后两者——不能写成 if 判真假，否则异常会被当「不匹配」吞掉，
+# 最后报成「下载失败/不可达」，根因全丢。
+forgejo_sha256() {
+  local got='' rc=0
+  command -v sha256sum >/dev/null || { echo "==> 校验器异常: 本机缺少 sha256sum（coreutils），无法校验下载文件" >&2; return 2; }
+  [[ -f $1 && -r $1 ]] || { echo "==> 校验器异常: 待校验文件不可读: $1" >&2; return 2; }
+  got=$(sha256sum -- "$1" 2>/dev/null) || rc=$?
+  [[ $rc == 0 ]] || { echo "==> 校验器异常: sha256sum 执行失败（rc=$rc）: $1" >&2; return 2; }
+  got=${got%%$'\n'*}; got=${got%% *}
+  [[ ${#got} == 64 ]] || { echo "==> 校验器异常: sha256sum 未返回有效摘要（输出: $got）" >&2; return 2; }
+  [[ $got == "$2" ]] && return 0
+  echo "  摘要不符: 期望 $2，实际 $got"
+  return 1
+}
+
 forgejo_download() {
-  local sha out="$WORK/forgejo" url
+  local sha out="$WORK/forgejo" url rc=0
   case $ARCH in
     amd64) sha=$FORGEJO_SHA256_AMD64 ;;
     arm64) sha=$FORGEJO_SHA256_ARM64 ;;
@@ -98,16 +114,15 @@ forgejo_download() {
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 1200 \
     --max-filesize 536870912 -o "$out" "$url" \
     || { forgejo_fail '官方下载失败（code.forgejo.org 不可达），请检查网络后重试'; return 1; }
-  if python3 - "$out" "$sha" <<'PY'
-import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    sys.exit(0 if hashlib.file_digest(f, 'sha256').hexdigest() == sys.argv[2].lower() else 1)
-PY
-  then
+  forgejo_sha256 "$out" "$sha" || rc=$?
+  if [[ $rc == 0 ]]; then
     echo "==> SHA256 校验通过: $sha"
-  else
-    forgejo_fail "下载物 SHA256 与官方摘要 $sha 不符，拒绝安装"; return 1
+    return 0
   fi
+  if [[ $rc == 2 ]]; then
+    forgejo_fail '本地 SHA256 校验器异常（不是下载来源的问题），已中止；先排查本机校验工具再重试'; return 1
+  fi
+  forgejo_fail "下载物 SHA256 与官方摘要 $sha 不符，拒绝安装"; return 1
 }
 
 forgejo_rand() {
@@ -137,7 +152,7 @@ forgejo_write_config() {
   jwt_secret=$(forgejo_rand secret)
   lfs_secret=$(forgejo_rand secret)
   cat > "$FORGEJO_CONF" <<EOF
-; 由面板脚本应用 forgejo 生成（$FORGEJO_VERSION）；已存在则不覆盖
+; 由面板脚本应用 forgejo 生成（$FORGEJO_VERSION）；重复安装会按参数改写 [server] 端口/域名相关字段
 APP_NAME = Forgejo
 RUN_USER = $FORGEJO_USER
 RUN_MODE = prod
@@ -180,6 +195,99 @@ EOF
   chown root:"$FORGEJO_USER" "$FORGEJO_CONF"
   chmod 0640 -- "$FORGEJO_CONF"
   echo "==> 写入独立配置: $FORGEJO_CONF（密钥已预生成，运行用户只读）"
+}
+
+forgejo_secrets_md5() {
+  # 四把预生成密钥（[security] SECRET_KEY/INTERNAL_TOKEN、[oauth2] JWT_SECRET、[server] LFS_JWT_SECRET）的 md5。
+  # 只输出摘要，绝不回显明文：缺任一把时返回非 0，改写配置前用它做保底自检。
+  python3 - "$FORGEJO_CONF" <<'PY'
+import hashlib, re, sys
+text = open(sys.argv[1], encoding='utf-8').read()
+
+def get(section, key):
+    m = re.search(r'^\[' + re.escape(section) + r'\]\s*$', text, re.M)
+    if not m:
+        return '<缺失>'
+    start = m.end() + 1
+    nxt = re.search(r'^\[', text[start:], re.M)
+    end = start + nxt.start() if nxt else len(text)
+    mm = re.search(r'^\s*' + re.escape(key) + r'\s*=(.*)$', text[start:end], re.M)
+    return mm.group(1).strip() if mm else '<缺失>'
+
+lines = [get(s, k) for s, k in (('security', 'SECRET_KEY'), ('security', 'INTERNAL_TOKEN'),
+                                ('oauth2', 'JWT_SECRET'), ('server', 'LFS_JWT_SECRET'))]
+if any(v in ('', '<缺失>') for v in lines):
+    sys.exit(1)
+print(hashlib.md5('\n'.join(lines).encode()).hexdigest())
+PY
+}
+
+forgejo_apply_params() {
+  # 已装重跑：把本次参数（web/ssh 端口、域名）就地写回 app.ini 的 [server] 段，
+  # 其它内容原样保留，尤其四把预生成密钥——它们是既有数据（LFS/oauth2/签名）的加密根，
+  # 丢失即全部令牌失效。故改写前后各取一次密钥 md5 比对，不一致立即中止且不落盘。
+  # 整文件 md5 存进 FORGEJO_CONF_MD5，由调用方判断「要不要重启服务」。
+  FORGEJO_CONF_MD5=''
+  if [[ -f $FORGEJO_CONF ]]; then FORGEJO_CONF_MD5=$(md5sum < "$FORGEJO_CONF" 2>/dev/null || true); fi
+  local before after
+  before=$(forgejo_secrets_md5) || { forgejo_fail "读取 app.ini 四把预生成密钥失败，拒绝改写配置: $FORGEJO_CONF"; return 1; }
+  echo '==> 配置文件已存在，按本次参数更新端口/域名相关字段（其余内容与密钥原样保留）'
+  python3 - "$FORGEJO_CONF" "$WEB_PORT" "$SSH_PORT" "$DOMAIN" "$before" <<'PY' || { forgejo_fail '改写 app.ini 失败（或改写后密钥自检不通过），已中止'; return 1; }
+import hashlib, os, re, sys
+path, web_port, ssh_port, domain, before = sys.argv[1:]
+text = open(path, encoding='utf-8').read()
+
+def secret_digest(body):
+    def get(section, key):
+        m = re.search(r'^\[' + re.escape(section) + r'\]\s*$', body, re.M)
+        if not m:
+            return '<缺失>'
+        start = m.end() + 1
+        nxt = re.search(r'^\[', body[start:], re.M)
+        end = start + nxt.start() if nxt else len(body)
+        mm = re.search(r'^\s*' + re.escape(key) + r'\s*=(.*)$', body[start:end], re.M)
+        return mm.group(1).strip() if mm else '<缺失>'
+    lines = [get(s, k) for s, k in (('security', 'SECRET_KEY'), ('security', 'INTERNAL_TOKEN'),
+                                   ('oauth2', 'JWT_SECRET'), ('server', 'LFS_JWT_SECRET'))]
+    return hashlib.md5('\n'.join(lines).encode()).hexdigest()
+
+def set_key(section, key, value):
+    """只改指定 section 内的 key，缺 section/key 则补，其它配置原样保留。"""
+    global text
+    head = '[' + section + ']'
+    m = re.search(r'^' + re.escape(head) + r'\s*$', text, re.M)
+    if not m:
+        text = text.rstrip('\n') + '\n\n' + head + '\n' + key + ' = ' + value + '\n'
+        return
+    start = m.end() + 1
+    nxt = re.search(r'^\[', text[start:], re.M)
+    end = start + nxt.start() if nxt else len(text)
+    body = text[start:end]
+    line = key + ' = ' + value
+    if re.search(r'^\s*' + re.escape(key) + r'\s*=', body, re.M):
+        body = re.sub(r'^\s*' + re.escape(key) + r'\s*=.*$', line, body, count=1, flags=re.M)
+    else:
+        body = line + '\n' + body
+    text = text[:start] + body + text[end:]
+
+for key, val in (('DOMAIN', domain), ('HTTP_PORT', web_port),
+                 ('ROOT_URL', 'http://' + domain + ':' + web_port + '/'),
+                 ('SSH_DOMAIN', domain), ('SSH_PORT', ssh_port), ('SSH_LISTEN_PORT', ssh_port),
+                 ('START_SSH_SERVER', 'true')):
+    set_key('server', key, val)
+if secret_digest(text) != before:
+    sys.exit('密钥自检不通过：改写会让四把预生成密钥变样')
+tmp = path + '.hanyuxin-new'
+with open(tmp, 'w', encoding='utf-8') as f:
+    f.write(text)
+os.replace(tmp, path)
+PY
+  after=$(forgejo_secrets_md5) || { forgejo_fail "改写后读取 app.ini 密钥失败，无法自检: $FORGEJO_CONF"; return 1; }
+  [[ $before == "$after" ]] \
+    || { forgejo_fail "改写配置后四把预生成密钥发生变化（md5 $before → $after），已中止；请检查 $FORGEJO_CONF"; return 1; }
+  echo "==> 密钥自检通过: SECRET_KEY/INTERNAL_TOKEN/JWT_SECRET/LFS_JWT_SECRET 均未变（md5 $after）"
+  chown root:"$FORGEJO_USER" "$FORGEJO_CONF"
+  chmod 0640 -- "$FORGEJO_CONF"
 }
 
 forgejo_as_user() {
@@ -298,7 +406,7 @@ forgejo_main() {
   [[ $DOMAIN =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ && ${#DOMAIN} -le 253 ]] || { forgejo_fail 'domain 只能为合法主机名/IP（字母数字点横线）'; return 1; }
   [[ $ADMIN_USER =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$ ]] || { forgejo_fail 'admin_user 只能为 1-40 位字母数字及 _.-'; return 1; }
   case "$ADMIN_USER" in
-    admin|actor|api|assets|attachments|avatar|avatars|captcha|explore|favicon.ico|forgejo-actions|     gitea-actions|ghost|invite|issues|login|manifest.json|metrics|milestones|notifications|org|pulls|     repo|repo-avatars|report_abuse|robots.txt|sitemap.xml|ssh_info|swagger.v1.json|user|v2)
+    admin|actor|api|assets|attachments|avatar|avatars|captcha|explore|favicon.ico|forgejo-actions|gitea-actions|ghost|invite|issues|login|manifest.json|metrics|milestones|notifications|org|pulls|repo|repo-avatars|report_abuse|robots.txt|sitemap.xml|ssh_info|swagger.v1.json|user|v2)
       forgejo_fail "admin_user 不能为 Forgejo 保留名: $ADMIN_USER"; return 1 ;;
   esac
   if [ -n "$ADMIN_PASS" ]; then
@@ -311,8 +419,26 @@ forgejo_main() {
   echo "==> 实例: ${PANEL_APP_NAME:-unknown} | 版本 $FORGEJO_VERSION | 架构 $ARCH | Web $WEB_PORT | SSH $SSH_PORT | 域 $DOMAIN"
   if [[ -f $MARK && -x $ROOT/forgejo && -f $FORGEJO_CONF ]]; then
     echo '==> Forgejo 已安装过，跳过安装步骤（幂等）'
-    systemctl is-active --quiet forgejo || systemctl start forgejo >/dev/null 2>&1 || true
-    forgejo_verify_service || { forgejo_fail 'Forgejo 已安装但服务未就绪，请查看: systemctl status forgejo'; return 1; }
+    forgejo_apply_params || return 1
+    if [[ -n $FORGEJO_CONF_MD5 && $FORGEJO_CONF_MD5 != "$(md5sum < "$FORGEJO_CONF" 2>/dev/null || true)" ]]; then
+      echo '==> 配置已变化，重启服务使其按新参数生效'
+      systemctl restart forgejo >/dev/null 2>&1 || true
+    elif systemctl is-active --quiet forgejo; then
+      echo '==> 配置无变化，跳过重启'
+    else
+      echo '==> 配置无变化，服务未在运行，启动服务'
+      systemctl start forgejo >/dev/null 2>&1 || true
+    fi
+    echo '==> 验证服务（等待新端口监听）'
+    local i
+    for i in $(seq 1 20); do
+      forgejo_verify_service && break
+      sleep 2
+    done
+    forgejo_verify_service || {
+      forgejo_fail 'Forgejo 已安装但服务未就绪（若刚改过端口，看 systemctl status forgejo 确认重启后是否起在旧端口）'
+      return 1
+    }
     forgejo_sync_existing_admin
     echo '==> 完成: 服务运行中'
     return 0
