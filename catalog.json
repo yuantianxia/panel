@@ -245,6 +245,22 @@
         { "key": "admin_user", "label": "管理员用户名（1-40 位字母数字 _.-，禁用保留名）", "def": "gitadmin" },
         { "key": "admin_pass", "label": "管理员密码（8-64 位，留空自动生成随机串）", "def": "" }
       ]
+    },
+    {
+      "key": "onedev",
+      "name": "OneDev 代码托管平台",
+      "desc": "OneDev（滚动 latest，本次实测 17.2.11，无版本化 URL）：自托管 Git 服务（issues/PR/CI/packages），包内自带 JVM wrapper，装后以 systemd 单元 onedev.server 托管、专用系统用户 onedev 运行（非 root）。校验口径：与 tar.gz 同源现取 sidecar（onedev-latest.tar.gz.sha256）解析出 64 位摘要，再与本地实算摘要比对；sidecar 取不到 / 格式不合法 / 文件名对不上 / 摘要不符一律报错中止，绝不跳过校验。摘要不写死（滚动值），下载完把包内 release.properties 的实际版本打进标记文件。无国内镜像（ghfast/ghproxy 之类前缀代理只覆盖 github.com，OneDev 不在 GitHub 发资产），直连 code.onedev.io。需 Java 17+（包内 wrapper.java.version.min=17）：本脚本不自动装 JVM，缺 java 或主版本 < 17 会友好报错并提示先装商店「java-env」应用并选 17+。幂等语义：同参二跑短路（标记文件 + systemctl is-active），不重装不重下；改参数只就地改写 conf/server.properties（http_port/ssh_port）与 conf/wrapper.conf（set.default.max_memory_percent、wrapper.java.command），无变化不重启、有变化才 systemctl restart 并放行新端口防火墙。不预置管理员口令（实测 bin/reset-admin-password.sh 在首启前报 Server not set up yet，故由首访 Web 向导创建管理员账号并填写 Server URL）；PANEL_INFO_FILE 只写访问地址与端口（不含 USER/PASS，登录信息里由此提示）。服务单元是包内 bin/server.sh install 生成的 vendor 单元（Type=notify，wrapper 实测发 READY=1），未自写单元。集群端口 5710 不暴露（单机不组集群）但被占用，故 web_port/ssh_port 撞 5710 会提前报错。云服务器安全组需自行放行 web_port/ssh_port。卸载残留：/opt/onedev（含内嵌数据库与仓库数据）、/etc/systemd/system/onedev.server.service、用户/组 onedev、标记文件 /var/lib/hanyuxin-onedev.installed，卸载应用不清理这些，彻底清理: systemctl disable --now onedev.server.service && rm -rf -- /opt/onedev /etc/systemd/system/onedev.server.service /var/lib/hanyuxin-onedev.installed && systemctl daemon-reload && userdel onedev",
+      "kind": "script",
+      "version": "latest (17.2.11)",
+      "category": "开发工具",
+      "icon": "🕐",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/onedev.sh",
+      "script_sha256": "df420f42529ca8b8402152030cafef9a45d2a4b231c3d5cabfa9133a00c0f198",
+      "params": [
+        { "key": "web_port", "label": "Web 端口（1-65535，不能与 ssh_port 相同，也不能是 5710）", "def": "6610", "required": true },
+        { "key": "ssh_port", "label": "内建 SSH 克隆端口（1-65535）", "def": "6611" },
+        { "key": "max_memory_percent", "label": "JVM 堆上限（占物理内存百分比，10-90）", "def": "50" }
+      ]
     }
   ]
 }

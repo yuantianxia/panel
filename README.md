@@ -33,6 +33,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
     ├── iredmail.sh
     ├── java-env.sh
     ├── java-env-manage.sh
+    ├── onedev.sh
     └── pmail.sh
 ```
 
@@ -67,3 +68,4 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | gitlab-ce | GitLab CE 代码托管平台（TUNA apt 源 + 官方 keyring 校验 InRelease 签名，external_url 幂等可改） | external_url |
 | gogs | Gogs 轻量自托管 Git 服务（专用用户 git 运行、/etc/gogs/conf/app.ini 独立路径幂等改写） | domain, http_port |
 | forgejo | Forgejo 自托管 Git 服务（无国内镜像，直连官方 + 写死 SHA256 强校验；专用用户 git 运行，重跑按参数幂等改写 app.ini——四把预生成密钥原样保留并做改写前后自检，改端口先做占用预检，配置有变化才重启并放行新端口防火墙；账号已存在不重建，传 admin_pass 即重置管理员口令） | web_port, ssh_port, domain, admin_user, admin_pass |
+| onedev | OneDev 自托管 Git 服务（滚动 latest 无版本化 URL，直连 code.onedev.io + 同源 sidecar 摘要现取现比强校验；包内 vendor systemd 单元 onedev.server、专用用户 onedev 运行；不自动装 JVM（需 Java 17+）；幂等：同参二跑短路、改参只就地改写 conf 并按需重启；不预置管理员口令，首访向导创建） | web_port, ssh_port, max_memory_percent |
