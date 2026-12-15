@@ -54,7 +54,7 @@ func newTestModule(t *testing.T, handler http.HandlerFunc) (*Module, *gorm.DB) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}, &core.Setting{}); err != nil {
+	if err := db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}, &PaidOrderRequest{}, &core.Setting{}); err != nil {
 		t.Fatal(err)
 	}
 	initCrypt(t.TempDir())

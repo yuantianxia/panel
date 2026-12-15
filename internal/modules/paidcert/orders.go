@@ -96,6 +96,17 @@ func (m *Module) createOrder(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	// 3.4/CLOUD-02：先持久化请求与归属——上游受理但本地订单写入失败时，
+	// 请求留存（含上游订单号）供 autoSync 核对补录，孤儿订单可恢复。
+	domJSON, _ := json.Marshal(req.Domains)
+	request := PaidOrderRequest{
+		UID: uid, ProductID: req.ProductID, ProductName: req.ProductName,
+		Brand: req.Brand, AuditType: req.AuditType, Domains: string(domJSON),
+		Months: req.Months, Validate: req.Validate, InviteCode: m.lastRedeemedCode(uid),
+	}
+	if err := m.db.Create(&request).Error; err != nil {
+		slog.Warn("下单请求持久化失败（不影响本次下单）", "uid", uid, "err", err)
+	}
 	data, err := cl.CreateOrder(req.ProductID, req.Domains, req.Validate, req.Months, extra)
 	if err != nil {
 		core.Err(c, 500, apiErrMsg(err))
@@ -107,11 +118,13 @@ func (m *Module) createOrder(c *gin.Context) {
 		core.Err(c, 500, "上游未返回订单号")
 		return
 	}
+	if request.ID != 0 {
+		m.db.Model(&request).Update("order_id", orderID)
+	}
 	status := asString(dm, "status", "order_status")
 	if status == "" {
 		status = "pending"
 	}
-	domJSON, _ := json.Marshal(req.Domains)
 	amount := asString(dm, "amount", "price", "total")
 	row := PaidOrder{
 		OrderID: orderID, ProductID: req.ProductID, ProductName: req.ProductName,
@@ -123,13 +136,17 @@ func (m *Module) createOrder(c *gin.Context) {
 		// CLOUD-02：本地写入失败不能无条件按已存在处理——补查命中才算已存在；
 		// 查不到说明上游已受理但本地未落库（结果未知），如实报错并给出对账指引，
 		// 不伪装成功（用户凭成功响应重试会重复计费或留下孤儿订单）。
+		// 3.4：请求已持久化（含上游订单号），autoSync 将自动核对补录。
 		var existing PaidOrder
 		if qerr := m.db.Where("order_id = ?", orderID).First(&existing).Error; qerr != nil {
 			core.Err(c, 500, fmt.Sprintf("上游订单 %s 已受理，但本地记录写入失败：%v。请勿重复下单；"+
-				"请稍后在订单页执行「同步」对账补录，或联系管理员核对。", orderID, err))
+				"系统将自动对账补录该订单，稍后在订单页确认即可。", orderID, err))
 			return
 		}
 		row = existing
+	}
+	if request.ID != 0 {
+		m.db.Model(&request).Update("resolved", true)
 	}
 	// 立即拉取一次验证挑战快照
 	if data2, err := cl.GetChallenge(orderID); err == nil {

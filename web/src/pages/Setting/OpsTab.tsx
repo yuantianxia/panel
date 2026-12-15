@@ -151,6 +151,14 @@ export default function OpsTab({ model }: { model: SettingModel }) {
         <p className="text-xs leading-6 text-muted">
           导出包含 panel.db（一致性快照）、config.yaml（含安全入口/TLS）与 certs-managed 目录。导入恢复支持按项勾选（数据库 / 配置 / 证书），恢复前自动把当前数据留存为回滚点，面板自动重启；恢复配置项会改变端口/入口/TLS，请留意提示。
         </p>
+        {model.restoreTask ? (
+          <Alert tone={model.restoreTask.phase === 'failure' ? 'danger' : model.restoreTask.phase === 'manual' ? 'warn' : 'info'}>
+            恢复任务 {model.restoreTask.task} 当前状态：{model.restoreTask.phase}
+            {model.restoreTask.phase === 'manual' ? ' —— 存在未确认的中间状态，请人工核对面板数据完整性后再操作' : ''}
+            {model.restoreTask.phase === 'failure' ? ' —— 请查看任务日志并联系管理员处理' : ''}
+            {['accepted', 'preparing', 'running'].includes(model.restoreTask.phase) ? ' —— 任务在后台执行中，面板可能重启，完成后自动更新' : ''}
+          </Alert>
+        ) : null}
       </Panel>
 
       {/* 面板备份导入恢复 */}

@@ -4,7 +4,7 @@
 package audit
 
 import (
-	"bufio"
+
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
@@ -343,59 +343,159 @@ func (m *Module) readAll() []auditEntry {
 	return out
 }
 
-// forEach 流式遍历保留期内的审计记录（OBS-01：逐文件扫描、文件内行倒序、
-// 过滤后回调；回调返回 false 时提前终止）。与 readAll 相比内存为单文件行集 +
-// 回调自持状态，不随保留期总记录数线性增长；锁内完成，遍历期间阻塞追加
-// （追加方为请求路径，遍历为管理查询，可接受）。
-func (m *Module) forEach(method, q, u string, fn func(e auditEntry) bool) {
+// auditSnapshot 审计文件快照：锁内取列表与大小，锁外按快照读取——
+// 追加方在扫描期间不被阻塞（3.1：导出暂停 2 秒期间其他审计仍可写入）。
+type auditSnapshot struct {
+	day  string
+	size int64
+}
+
+// snapshotAuditFiles 锁内收集 audit-*.log 与各自大小（文件名日期降序）。
+// 当天文件的 size 为锁内时刻的截止位置：锁外追加的新行不进入本次扫描
+//（快照语义，与旧锁内全量遍历的可见性差异可忽略）。
+func (m *Module) snapshotAuditFiles() []auditSnapshot {
 	m.dataMu.Lock()
 	defer m.dataMu.Unlock()
 	entries, err := os.ReadDir(m.auditDir())
 	if err != nil {
-		return
+		return nil
 	}
-	files := []string{}
+	files := []auditSnapshot{}
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, "audit-") && strings.HasSuffix(name, ".log") {
-			files = append(files, name)
+		if !strings.HasPrefix(name, "audit-") || !strings.HasSuffix(name, ".log") {
+			continue
 		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files))) // 文件名日期降序
-	for _, name := range files {
-		f, err := os.Open(filepath.Join(m.auditDir(), name))
+		day := strings.TrimSuffix(strings.TrimPrefix(name, "audit-"), ".log")
+		st, err := e.Info()
 		if err != nil {
 			continue
 		}
-		var lines []auditEntry
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), maxBodyCapture+4096)
-		for sc.Scan() {
-			var e auditEntry
-			if json.Unmarshal(sc.Bytes(), &e) == nil {
-				if e.Body != "" {
-					e.Body = sanitizeRequestBody(e.Path, []byte(e.Body))
-				}
-				lines = append(lines, e)
+		files = append(files, auditSnapshot{day: day, size: st.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].day > files[j].day }) // 日期降序
+	return files
+}
+
+// auditCursor 游标位置：day=audit-<day>.log 的日期；offset=该文件已完整消费
+// 的向前边界（字节）。Offset=0 表示该文件已扫完，下次直接从更早的文件继续。
+type auditCursor struct {
+	Day    string
+	Offset int64
+}
+
+// reverseScanLines 从 endOffset 向文件头分块倒序产出完整行（不含换行符），
+// 处理跨块拼接；超长行（写入方半行/损坏数据）丢弃后继续。fn 返回 false 终止。
+// 返回停止位置的下一行起点（游标继续读取的向前边界）与是否自然扫完。
+func reverseScanLines(f *os.File, endOffset int64, fn func(line []byte) bool) (int64, bool) {
+	const chunkSize = 64 << 10
+	maxLine := maxBodyCapture + 4096
+	var carry []byte // 未闭合行的前段（文件头方向残余）
+	cursor := endOffset
+	for cursor > 0 {
+		n := int64(chunkSize)
+		if cursor < n {
+			n = cursor
+		}
+		cursor -= n
+		block := make([]byte, n)
+		if _, err := f.ReadAt(block, cursor); err != nil && err != io.EOF {
+			return cursor, true // 读取错误：放弃该文件剩余部分
+		}
+		data := append(block, carry...)
+		segs := bytes.Split(data, []byte{'\n'})
+		// 段 i 的文件内起始位置：data 与物理区间 [cursor, cursor+len(data)) 一一对应。
+		starts := make([]int64, len(segs))
+		linePos := cursor
+		for i := range segs {
+			starts[i] = linePos
+			linePos += int64(len(segs[i])) + 1
+		}
+		for i := len(segs) - 1; i >= 1; i-- {
+			line := segs[i]
+			if len(line) > 0 && len(line) <= maxLine && !fn(line) {
+				// 返回该行末尾：fn 拒收的停止行视为「已产出、未消费」，resume
+				// 从 [0, pos) 倒序读取时该行重新出现（分页方多取一条判下一页，
+				// 重复的判断条目不入页），更晚的行不再出现——无重复无遗漏。
+				return starts[i] + int64(len(line)), false
 			}
 		}
-		f.Close()
-		for i := len(lines) - 1; i >= 0; i-- {
-			e := lines[i]
-			if method != "" && e.Method != method {
-				continue
-			}
-			if q != "" && !strings.Contains(e.Path, q) {
-				continue
-			}
-			if u != "" && e.Username != u {
-				continue
-			}
-			if !fn(e) {
-				return
-			}
+		carry = segs[0]
+		if len(carry) > maxLine {
+			carry = nil // 超长残余丢弃（损坏防护，防止内存被无边界行撑大）
 		}
 	}
+	if len(carry) > 0 && len(carry) <= maxLine && !fn(carry) { // 文件第一行
+		// 与行停止语义一致：返回该行末尾，resume 时该行重新出现。
+		return int64(len(carry)), false
+	}
+	return 0, true
+}
+
+// scanAudit 倒序扫描审计记录：锁内快照、锁外读取。cursor=nil 从头开始；
+// 否则从指定位置继续（文件已被轮转清理时从头开始，调用方按 ID 去重兜底）。
+// 返回停止时的游标与是否自然扫完。脱敏规则与写入侧共用同一净化入口。
+func (m *Module) scanAudit(method, q, u string, cur *auditCursor, fn func(e auditEntry) bool) (auditCursor, bool) {
+	files := m.snapshotAuditFiles()
+	startIdx, startOffset := 0, int64(-1)
+	if cur != nil && cur.Day != "" {
+		for i, fs := range files {
+			if fs.day == cur.Day {
+				startIdx, startOffset = i, cur.Offset
+				break
+			}
+		}
+		if startOffset < 0 {
+			startIdx, startOffset = 0, -1 // 游标文件已不存在：从头开始
+		}
+	}
+	for i := startIdx; i < len(files); i++ {
+		fs := files[i]
+		end := fs.size
+		if i == startIdx && startOffset >= 0 {
+			end = startOffset
+		}
+		if end <= 0 {
+			continue
+		}
+		f, err := os.Open(filepath.Join(m.auditDir(), "audit-"+fs.day+".log"))
+		if err != nil {
+			continue // 文件被并发清理：跳过
+		}
+		pos, finished := reverseScanLines(f, end, func(line []byte) bool {
+			var e auditEntry
+			if json.Unmarshal(line, &e) != nil {
+				return true // 损坏行（含写入半行）跳过
+			}
+			if e.Body != "" {
+				e.Body = sanitizeRequestBody(e.Path, []byte(e.Body))
+			}
+			if method != "" && e.Method != method {
+				return true
+			}
+			if q != "" && !strings.Contains(e.Path, q) {
+				return true
+			}
+			if u != "" && e.Username != u {
+				return true
+			}
+			return fn(e)
+		})
+		f.Close()
+		if !finished {
+			// pos==0 表示停在文件头：Offset=0 的游标在 resume 时自动跳过
+			// 该文件从前一天继续。
+			return auditCursor{Day: fs.day, Offset: pos}, true
+		}
+	}
+	return auditCursor{}, false
+}
+
+// forEach 流式遍历保留期内的审计记录（OBS-01：逐文件扫描、文件内行倒序、
+// 过滤后回调；回调返回 false 时提前终止）。3.1 重构：锁内仅取文件快照，
+// 分块倒序读取在锁外完成——遍历不再阻塞追加（追加方为请求路径）。
+func (m *Module) forEach(method, q, u string, fn func(e auditEntry) bool) {
+	_, _ = m.scanAudit(method, q, u, nil, fn)
 }
 
 // Register 审计查询 API（挂载于鉴权组；Web 前台已移除展示，接口保留供 APP 审计页与导出使用）。
@@ -404,6 +504,53 @@ func (m *Module) Register(api gin.IRouter, admin gin.IRouter) {
 	admin.GET("/audit/list", m.list)
 	admin.GET("/audit/export", m.exportCSV)
 	admin.GET("/terminal-logs", m.terminalLogs)
+}
+
+// formatAuditCursor 游标序列化为 "day:offset"。
+func formatAuditCursor(cur auditCursor) string {
+	return cur.Day + ":" + strconv.FormatInt(cur.Offset, 10)
+}
+
+func parseAuditCursor(s string) (auditCursor, error) {
+	day, off, ok := strings.Cut(s, ":")
+	if !ok || day == "" {
+		return auditCursor{}, fmt.Errorf("游标格式非法")
+	}
+	offset, err := strconv.ParseInt(off, 10, 64)
+	if err != nil || offset < 0 {
+		return auditCursor{}, fmt.Errorf("游标偏移非法")
+	}
+	return auditCursor{Day: day, Offset: offset}, nil
+}
+
+// withIPLocations 页内归属地填充：缓存优先即时返回；未命中 IP 交给并发≤4
+// 的后台预热（结果只写缓存，下次刷新生效）——冷 IP 不阻塞列表返回。
+// 兼容原有字段（ip_location 仍为 Info 对象）。
+func withIPLocations(items []auditEntry) []gin.H {
+	misses := map[string]bool{}
+	out := make([]gin.H, 0, len(items))
+	for _, e := range items {
+		raw, _ := json.Marshal(e)
+		var h gin.H
+		_ = json.Unmarshal(raw, &h)
+		if info, ok := ipinfo.LookupCached(e.IP); ok {
+			h["ip_location"] = info
+		} else {
+			h["ip_location"] = ipinfo.Info{}
+			if e.IP != "" {
+				misses[e.IP] = true
+			}
+		}
+		out = append(out, h)
+	}
+	if len(misses) > 0 {
+		ips := make([]string, 0, len(misses))
+		for ip := range misses {
+			ips = append(ips, ip)
+		}
+		go ipinfo.Warmup(ips, 4)
+	}
+	return out
 }
 
 func (m *Module) list(c *gin.Context) {
@@ -418,6 +565,29 @@ func (m *Module) list(c *gin.Context) {
 	method := c.Query("method")
 	q := c.Query("q")
 	u := c.Query("username")
+	// 游标模式（3.1）：以日期+字节偏移继续读取，多取一条判断下一页——
+	// 首屏只扫描到所需区间，无需全量计数。
+	if cursorStr := c.Query("cursor"); cursorStr != "" {
+		cur, err := parseAuditCursor(cursorStr)
+		if err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+		items := make([]auditEntry, 0, size+1)
+		cur2, _ := m.scanAudit(method, q, u, &cur, func(e auditEntry) bool {
+			if len(items) >= size+1 {
+				return false
+			}
+			items = append(items, e)
+			return true
+		})
+		hasMore := len(items) > size
+		if hasMore {
+			items = items[:size]
+		}
+		core.OK(c, gin.H{"items": withIPLocations(items), "has_more": hasMore, "next_cursor": formatAuditCursor(cur2)})
+		return
+	}
 	// OBS-01：流式分页——过滤在扫描层完成（forEach），内存仅持有当前页条目，
 	// 不随保留期总记录数线性增长；total 为过滤后全量计数（需扫全量，时间不变）。
 	var total int64
@@ -425,24 +595,13 @@ func (m *Module) list(c *gin.Context) {
 	end := start + size
 	pageItems := make([]auditEntry, 0, size)
 	m.forEach(method, q, u, func(e auditEntry) bool {
-		idx := int64(len(pageItems)) + int64(start) // 已收条目偏移起点
-		_ = idx
 		total++
 		if int(total) > start && int(total) <= end {
 			pageItems = append(pageItems, e)
 		}
 		return true
 	})
-	// 归属地查询时附加（ipinfo 包内缓存 12 小时），不写入审计文件本身
-	out := make([]gin.H, 0, len(pageItems))
-	for _, e := range pageItems {
-		raw, _ := json.Marshal(e)
-		var h gin.H
-		_ = json.Unmarshal(raw, &h)
-		h["ip_location"] = ipinfo.Lookup(e.IP)
-		out = append(out, h)
-	}
-	core.OK(c, gin.H{"total": total, "items": out})
+	core.OK(c, gin.H{"total": total, "items": withIPLocations(pageItems)})
 }
 
 func (m *Module) terminalLogs(c *gin.Context) {
@@ -510,11 +669,13 @@ func Middleware(m *Module) gin.HandlerFunc {
 }
 
 // exportCSV 审计日志全量导出（OBS-01：forEach 流式边读边写，内存不随保留期
-// 总记录数增长；过滤在扫描层完成）。
+// 总记录数增长；过滤在扫描层完成）。3.1：请求取消或响应写失败立即结束扫描，
+// 不再为已断开的连接继续读完全量。
 func (m *Module) exportCSV(c *gin.Context) {
 	method := c.Query("method")
 	q := c.Query("q")
 	u := c.Query("username")
+	ctx := c.Request.Context()
 
 	c.Header("Content-Type", "text/csv; charset=utf-8")
 	c.Header("Content-Disposition", "attachment; filename=clupanel-audit.csv")
@@ -522,12 +683,15 @@ func (m *Module) exportCSV(c *gin.Context) {
 	_, _ = c.Writer.WriteString("\ufeff")
 	_, _ = c.Writer.WriteString("id,time,username,method,path,status,action\n")
 	m.forEach(method, q, u, func(it auditEntry) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		action := strings.ReplaceAll(strings.ReplaceAll(it.Action, "\n", " "), "\r", "")
 		action = strings.ReplaceAll(action, ",", "，")
-		fmt.Fprintf(c.Writer, "%d,%s,%s,%s,%s,%d,%s\n",
+		_, err := fmt.Fprintf(c.Writer, "%d,%s,%s,%s,%s,%d,%s\n",
 			it.ID, it.CreatedAt, csvField(it.Username),
 			it.Method, it.Path, it.Status, action)
-		return true
+		return err == nil // 写失败（客户端断开）即结束
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -829,6 +831,8 @@ func validDigest(s string) bool {
 // uploadFinish 合并分片到目标文件（按 index 数字序），并清理临时目录。
 // 先校验全部分片齐全，再合并到同目录临时文件，成功后 rename 覆盖目标——
 // 分片缺失时不触碰目标文件（旧实现先 os.Create 会把目标截断为 0）。
+// 3.5：参数全部校验通过后才借用会话锁（校验失败不再污染锁表）；会话锁按
+// 引用计数借还，归零才从表中移除——合并结束删除锁不得影响仍有等待者的会话。
 func (m *Module) uploadFinish(c *gin.Context) {
 	var req struct {
 		Path     string `json:"path" binding:"required"`
@@ -841,12 +845,6 @@ func (m *Module) uploadFinish(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	// DATA-07：会话级互斥——同 uploadID 的合并/清理互斥，不同会话互不阻塞；
-	// 合并是慢操作（大文件逐片校验拷贝），不再占用全局锁阻塞其他上传。
-	sessLock, _ := uploadSessions.LoadOrStore(req.UploadID, &sync.Mutex{})
-	sess := sessLock.(*sync.Mutex)
-	sess.Lock()
-	defer sess.Unlock()
 	if req.Total < 1 || req.Total > 4096 {
 		core.Err(c, 400, "分片数量非法")
 		return
@@ -870,6 +868,14 @@ func (m *Module) uploadFinish(c *gin.Context) {
 		core.Err(c, 403, err.Error())
 		return
 	}
+	// DATA-07：会话级互斥——同 uploadID 的合并/清理互斥，不同会话互不阻塞；
+	// 合并是慢操作（大文件逐片校验拷贝），不再占用全局锁阻塞其他上传。
+	sess := borrowUploadSession(req.UploadID)
+	defer func() {
+		sess.mu.Unlock()
+		releaseUploadSession(req.UploadID, sess)
+	}()
+	sess.mu.Lock()
 	var size int64
 	whole := sha256.New()
 	err = m.atomicWrite(target, 0o600, func(tmp *os.File) error {
@@ -914,6 +920,7 @@ func (m *Module) uploadFinish(c *gin.Context) {
 // CleanExpiredChunks 清理超过 24 小时未完成的分片目录（启动与每日定时调用）。
 // DATA-07：目录枚举加锁取快照，删除在锁外按 ModTime 逐目录执行（24h 窗口 +
 // ModTime 保护活跃会话），不再全程占用全局锁阻塞上传。
+// 3.5：删除前 TryLock 该会话锁——合并进行中的会话跳过本轮清理，不与合并竞争。
 func (m *Module) CleanExpiredChunks() {
 	m.uploadMu.Lock()
 	dir := filepath.Join(m.dataDir, "chunks")
@@ -929,13 +936,80 @@ func (m *Module) CleanExpiredChunks() {
 		}
 		p := filepath.Join(dir, e.Name())
 		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cut) {
-			_ = os.RemoveAll(p)
+			// (nil, true)=无活跃会话直接清理；(sess, true)=空闲会话可清理；
+			// (_, false)=合并进行中，跳过本轮（3.5：清理对合并让步）。
+			if sess, ok := tryLockUploadSession(e.Name()); ok {
+				_ = os.RemoveAll(p)
+				if sess != nil {
+					sess.mu.Unlock()
+					releaseUploadSession(e.Name(), sess)
+				}
+			} else {
+				slog.Debug("分片清理跳过进行中的会话", "id", e.Name())
+			}
 		}
 	}
 }
 
 // uploadIDRe 分片上传会话 ID 白名单。
 var uploadIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
-// uploadSessions 会话级互斥（DATA-07）：finish/清理按 uploadID 协调，
-// 全局锁只保护目录枚举快照，慢上传与合并不再互相阻塞。
+
+// uploadSession 会话级互斥（DATA-07）：finish/清理按 uploadID 协调，全局锁
+// 只保护目录枚举快照，慢上传与合并不再互相阻塞。3.5：引用计数借还——归零
+// 才从表中移除，避免校验失败/合并结束后锁条目泄漏（旧实现 100 个失败请求
+// 即泄漏 100 条，永不回收）。
+type uploadSession struct {
+	mu   sync.Mutex
+	refs atomic.Int64
+}
+
+// uploadSessions 会话级互斥表：uploadID → *uploadSession。
 var uploadSessions sync.Map
+
+// borrowUploadSession 借用会话（引用 +1）。归零移除与新借用的竞态由归还
+// 后复核兜底：复核发现表中已替换为本会话之外的对象时重试（旧引用随即归还）。
+func borrowUploadSession(id string) *uploadSession {
+	for {
+		v, loaded := uploadSessions.LoadOrStore(id, &uploadSession{})
+		s := v.(*uploadSession)
+		s.refs.Add(1)
+		if !loaded {
+			return s // 新建：表中的就是本会话
+		}
+		if cur, ok := uploadSessions.Load(id); ok && cur == s {
+			return s
+		}
+		// 表中的引用已被归还移除并替换：归还旧引用后重试。
+		releaseUploadSession(id, s)
+	}
+}
+
+// tryLockUploadSession 非阻塞借用（清理协调用）。返回 (nil, true) 表示无活跃
+// 会话（直接清理）；返回 (sess, true) 表示已持锁的空闲会话（清理后需 Unlock
+// 并归还）；(_, false) 表示合并进行中或会话已替换（跳过）。
+func tryLockUploadSession(id string) (*uploadSession, bool) {
+	v, ok := uploadSessions.Load(id)
+	if !ok {
+		return nil, true
+	}
+	s := v.(*uploadSession)
+	s.refs.Add(1)
+	if s.mu.TryLock() {
+		if cur, ok2 := uploadSessions.Load(id); ok2 && cur == s {
+			return s, true
+		}
+		s.mu.Unlock()
+		releaseUploadSession(id, s)
+		return nil, false
+	}
+	releaseUploadSession(id, s)
+	return nil, false
+}
+
+// releaseUploadSession 归还引用：归零时从表中移除（仅当仍指向本会话，
+// 防止误删已替换的新会话）。
+func releaseUploadSession(id string, s *uploadSession) {
+	if s.refs.Add(-1) == 0 {
+		uploadSessions.CompareAndDelete(id, s)
+	}
+}

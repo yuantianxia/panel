@@ -45,6 +45,13 @@ func gzipCall(path, acceptEnc string, upgrade string) *httptest.ResponseRecorder
 
 // NET-OPT P1-6（E3）：小响应原样输出；大 JSON 压缩且可解压还原；
 // 已压缩格式（zip）与 WS/Upgrade 请求直通。
+func TestGzipDisabled(t *testing.T) {
+	for _, s := range []string{"gzip;q=0", "*;q=1, gzip;q=0", "gzip;q=bogus"} {
+		if w := gzipCall("/api/large", s, ""); w.Header().Get("Content-Encoding") != "" {
+			t.Error(s)
+		}
+	}
+}
 func TestGzipMiddleware(t *testing.T) {
 	// 小响应：不压缩
 	w := gzipCall("/api/small", "gzip, deflate, br", "")

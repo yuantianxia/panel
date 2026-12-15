@@ -200,6 +200,8 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/upload", m.upload)
 	g.POST("/issue", m.issue)
 	g.POST("/issue-account", m.issueAccount)
+	// 3.4：签发后台任务状态查询（页面超时后按任务号续查，不重复签发）。
+	g.GET("/issue/status/:task", m.issueStatus)
 	g.POST("/preflight", m.preflight)
 	g.POST("/:domain/download", m.download)
 	g.POST("/:domain/renew", m.renew)
@@ -1447,9 +1449,61 @@ func (m *Module) dnsCfgFromAccount(accountID uint) (*dnsCfg, error) {
 	return &dnsCfg{Provider: legoID, Fields: vals, AccountID: accountID}, nil
 }
 
+// issueTask 建站自动签发的后台任务登记（3.4）：页面等待超时后签发继续在
+// 后台执行，任务号可查询状态与产物目录——前端超时后按任务号续查，
+// 签发完成后绑定（不重复发起同域签发）。
+type issueTask struct {
+	ID        string    `json:"task"`
+	Status    string    `json:"status"` // running | success | failed
+	Domains   []string  `json:"domains"`
+	Dir       string    `json:"dir,omitempty"`
+	Err       string    `json:"err,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+	Done      chan struct{}
+}
+
+var issueTasks sync.Map // taskID → *issueTask
+
+// dispatchIssueTask 启动后台签发任务并登记。runner 参数化（生产=真实
+// issueDomains 调用，测试=可控函数模拟超时/失败）；完成（无论成败）更新状态。
+func (m *Module) dispatchIssueTask(runner func() (string, error), domains []string) *issueTask {
+	t := &issueTask{
+		ID: fmt.Sprintf("iss-%d", time.Now().UnixNano()), Status: "running",
+		Domains: domains, StartedAt: time.Now(), Done: make(chan struct{}),
+	}
+	issueTasks.Store(t.ID, t)
+	go func() {
+		defer close(t.Done)
+		dir, err := runner()
+		if err != nil {
+			t.Err = err.Error()
+			t.Status = "failed"
+			return
+		}
+		t.Dir = dir
+		t.Status = "success"
+	}()
+	return t
+}
+
+// issueStatus 建站自动签发任务状态查询（3.4）：running/success/failed，
+// 成功时返回证书目录供前端绑定；任务不存在（重启后）返回 404——
+// 前端据此提示到证书列表人工确认。
+func (m *Module) issueStatus(c *gin.Context) {
+	v, ok := issueTasks.Load(c.Param("task"))
+	if !ok {
+		core.Err(c, 404, "任务不存在（面板可能已重启），请在证书列表查看签发结果")
+		return
+	}
+	t := v.(*issueTask)
+	core.OK(c, gin.H{"task": t.ID, "status": t.Status, "domains": t.Domains, "dir": t.Dir, "err": t.Err})
+}
+
 // issueAccount 建站流程自动签发：用「域名解析」模块的 DNS 账户凭据走 DNS-01 验证申请
 // Let's Encrypt 证书——不占 80/443（nginx 不停机）、支持泛域名、与接入方式无关
 // （CDN 加速下域名解析指向 CDN 也同样可用）。签发后凭据存 certMeta 供自动续期沿用。
+// 3.4：页面等待超时（5 分钟）转后台任务并返回任务号——签发继续执行、结果可查询，
+// 不再"继续签发但无人跟踪"；及时完成仍返回目录（旧契约不变）。
 func (m *Module) issueAccount(c *gin.Context) {
 	var req struct {
 		Domains      []string `binding:"required"`
@@ -1482,26 +1536,25 @@ func (m *Module) issueAccount(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	// 3.4：签发转入可查询的后台任务——及时完成返回目录（旧契约），页面等待
+	// 超时返回任务号（签发继续，前端按任务号续查状态，不重复发起签发）。
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
-	done := make(chan struct{})
-	var dir string
-	var issueErr error
-	go func() {
-		defer close(done)
-		dir, issueErr = m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false)
-	}()
+	task := m.dispatchIssueTask(func() (string, error) {
+		return m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false)
+	}, domains)
 	select {
-	case <-done:
+	case <-task.Done:
+		if task.Status == "failed" {
+			core.Err(c, 500, task.Err)
+			return
+		}
+		core.OK(c, gin.H{"domain": domains[0], "dir": absPath(task.Dir), "domains": domains})
 	case <-ctx.Done():
-			core.Err(c, 500, "签发已受理并转入后台继续执行；完成后可在证书列表查看结果（DNS 记录生效较慢时可能延迟数分钟，请勿重复发起同域签发）")
+		core.OK(c, gin.H{"status": "accepted", "task": task.ID, "domains": domains,
+			"message": "签发已受理并转入后台继续执行（DNS 记录生效较慢时可能延迟数分钟），请稍后按任务号查询状态；请勿重复发起同域签发"})
 		return
 	}
-	if issueErr != nil {
-		core.Err(c, 500, issueErr.Error())
-		return
-	}
-	core.OK(c, gin.H{"domain": domains[0], "dir": absPath(dir), "domains": domains})
 }
 
 // ---- 到期监控与自动续期 ----

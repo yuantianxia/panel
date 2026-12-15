@@ -164,7 +164,11 @@ func (m *Module) clearNamedRecords(p Provider, provider, site, domain string, ty
 
 // restoreRecords 补偿回滚（CLOUD-11）：把接入切换中被删除的记录原样重建
 //（TTL 保留；解析线路为服务商接口未暴露能力，重建后为默认线路——失败时日志可查）。
-func (m *Module) restoreRecords(p Provider, provider, site string, zone string, removed []Record) {
+// 3.4：返回恢复数与失败明细——调用方必须如实反馈，恢复失败不得拼接"已回滚"；
+// 恢复成功后重查服务商记录确认落位（查询失败仅日志，不改已恢复结论）。
+func (m *Module) restoreRecords(p Provider, provider, site string, zone string, removed []Record) (int, []string) {
+	restored := 0
+	var failed []string
 	for _, rec := range removed {
 		sub := strings.TrimSuffix(cleanName(rec.Name), "."+cleanName(zone))
 		if sub == cleanName(rec.Name) { // TrimSuffix 未命中：zone 根记录或已带 zone 后缀异常
@@ -176,16 +180,48 @@ func (m *Module) restoreRecords(p Provider, provider, site string, zone string, 
 		if _, err := p.CreateRecord(zone, sub, rec.Type, rec.Value, rec.TTL); err != nil {
 			slog.Warn("接入切换补偿：旧解析记录回滚失败", "site", site, "record", rec.Name, "err", err)
 			m.log(provider, site, cleanName(rec.Name), rec.Type, rec.Value, "create", "failed", "接入切换失败补偿回滚未成功（需手动恢复）: "+err.Error())
+			failed = append(failed, cleanName(rec.Name)+"（"+rec.Type+"）: "+err.Error())
 			continue
 		}
+		// 变更后重查服务商记录：确认恢复落位（复核失败不改已恢复结论，日志可查）。
+		if recs, err := p.ListRecords(zone); err == nil {
+			found := false
+			for _, r := range recs {
+				if strings.EqualFold(r.Type, rec.Type) && cleanName(r.Name) == cleanName(rec.Name) && r.Value == rec.Value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				slog.Warn("接入切换补偿：旧解析记录已重建但复核未命中，请人工核对", "site", site, "record", rec.Name)
+			}
+		}
 		m.log(provider, site, cleanName(rec.Name), rec.Type, rec.Value, "create", "success", "接入切换失败，已回滚恢复旧解析记录")
+		restored++
+	}
+	return restored, failed
+}
+
+// rollbackMessage 按恢复结果如实拼接补偿说明（3.4：全部恢复/部分恢复/全部
+// 未恢复三态，未恢复项明确列出待人工核对）。
+func rollbackMessage(kind string, restored int, failed []string) string {
+	switch {
+	case len(failed) == 0:
+		return fmt.Sprintf("（已回滚恢复旧 %s 解析 %d 条，避免断解析窗口）", kind, restored)
+	case restored == 0:
+		return fmt.Sprintf("（旧 %s 解析未能恢复，需人工核对：%s）", kind, strings.Join(failed, "；"))
+	default:
+		return fmt.Sprintf("（部分旧 %s 解析未恢复，需人工核对：%s）", kind, strings.Join(failed, "；"))
 	}
 }
 
-// ResolveForSiteSync 同步执行直连接入解析：逐域名清理同名 CNAME（从 CDN 切回直连的冲突清理），
-// upsert A 记录指向服务器公网 IP。结果同步返回并写解析日志。
+// ResolveForSiteSync 同步执行直连接入解析（包级入口；核心逻辑在
+// (*Module).resolveForSiteSync，测试经 Module 注入内存服务商与 IP）。
 func ResolveForSiteSync(db *gorm.DB, accountID uint, site string, domains []string) []ResolveItem {
-	m := New(db, "")
+	return New(db, "").resolveForSiteSync(accountID, site, domains)
+}
+
+func (m *Module) resolveForSiteSync(accountID uint, site string, domains []string) []ResolveItem {
 	var items []ResolveItem
 	a, err := m.loadAccount(int(accountID))
 	if err != nil {
@@ -195,7 +231,10 @@ func ResolveForSiteSync(db *gorm.DB, accountID uint, site string, domains []stri
 		}
 		return items
 	}
-	ip := pickPublicIPv4()
+	ip := m.testIP
+	if ip == "" {
+		ip = pickPublicIPv4()
+	}
 	if ip == "" {
 		slog.Warn("未探测到公网 IP，网站接入解析跳过", "site", site)
 		m.log(a.Provider, site, "", "A", "", "create", "failed", "未探测到服务器公网 IP")
@@ -231,8 +270,8 @@ func ResolveForSiteSync(db *gorm.DB, accountID uint, site string, domains []stri
 			// CLOUD-11：A 记录创建失败补偿——回滚已删除的 CNAME，不留断解析窗口
 			msg := err.Error()
 			if len(removed) > 0 {
-				m.restoreRecords(p, a.Provider, site, zone, removed)
-				msg += "（已回滚恢复旧 CNAME 解析，避免断解析窗口）"
+				restored, failed := m.restoreRecords(p, a.Provider, site, zone, removed)
+				msg += rollbackMessage("CNAME", restored, failed)
 			}
 			items = append(items, ResolveItem{Domain: d, Type: "A", Value: ip, Action: "failed", Status: "failed", Message: msg})
 			continue
@@ -264,10 +303,13 @@ type CnamePair struct {
 	Cname  string
 }
 
-// CnameForSiteSync 同步执行 CDN 接入解析：逐域名清理同名 A/AAAA，upsert CNAME 指向 CDN 分配值。
-// 结果同步返回并写解析日志。
+// CnameForSiteSync 同步执行 CDN 接入解析（包级入口；核心逻辑在
+// (*Module).cnameForSiteSync，测试经 Module 注入内存服务商）。
 func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePair) []ResolveItem {
-	m := New(db, "")
+	return New(db, "").cnameForSiteSync(accountID, site, pairs)
+}
+
+func (m *Module) cnameForSiteSync(accountID uint, site string, pairs []CnamePair) []ResolveItem {
 	var items []ResolveItem
 	a, err := m.loadAccount(int(accountID))
 	if err != nil {
@@ -305,10 +347,12 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 			slog.Warn("CDN 接入解析失败", "site", site, "domain", d, "err", err)
 			m.log(a.Provider, site, d, "CNAME", cname, "create", "failed", err.Error())
 			// CLOUD-11：状态未知补偿——A/AAAA 已删、CNAME 未确认，回滚旧解析避免断解析窗口
+			msg := "查询解析记录失败: " + err.Error()
 			if len(removed) > 0 {
-				m.restoreRecords(p, a.Provider, site, zone, removed)
+				restored, failed := m.restoreRecords(p, a.Provider, site, zone, removed)
+				msg += rollbackMessage("A/AAAA", restored, failed)
 			}
-			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: "查询解析记录失败: " + err.Error() + "（已回滚恢复旧解析）"})
+			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: msg})
 			continue
 		}
 		var hit *Record
@@ -341,8 +385,8 @@ func CnameForSiteSync(db *gorm.DB, accountID uint, site string, pairs []CnamePai
 			// CLOUD-11：CNAME 创建失败补偿——回滚已删除的 A/AAAA，不留断解析窗口
 			msg := err.Error()
 			if len(removed) > 0 {
-				m.restoreRecords(p, a.Provider, site, zone, removed)
-				msg += "（已回滚恢复旧 A/AAAA 解析，避免断解析窗口）"
+				restored, failed := m.restoreRecords(p, a.Provider, site, zone, removed)
+				msg += rollbackMessage("A/AAAA", restored, failed)
 			}
 			items = append(items, ResolveItem{Domain: d, Type: "CNAME", Value: cname, Action: "failed", Status: "failed", Message: msg})
 			continue

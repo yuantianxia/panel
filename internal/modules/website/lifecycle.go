@@ -141,14 +141,30 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 	//（备份保留、引擎不再加载），避免与面板 conf 的重复 server 块，此后停用/
 	// 删除/编辑行为与面板站点一致。rename 失败时中止本次操作，原站保持不变。
 	// 接管后 SourceFile 指向备份（含 .imported-backup- 标记，不再重复接管）。
+	// P0-4：接管不提前写库——saveSite 场景 source_file 随 persist 事务原子
+	// 提交，persist=nil（备份恢复）场景在全部成功后补记；任一步失败由 rollback
+	// 把原文件移回原位，补偿失败必须返回留存位置与待核对状态。
+	var takeover struct {
+		original, backup string
+		snap             configSnapshot // 接管前原文件内容：rename 回补失败时兜底重写
+		taken            bool
+	}
 	if s.SourceFile != "" && !strings.Contains(filepath.Base(s.SourceFile), ".imported-backup-") {
 		if _, err := os.Stat(s.SourceFile); err == nil {
+			snap, err := snapshotConfig(s.SourceFile)
+			if err != nil {
+				return fmt.Errorf("接管原配置前读取失败（%s）: %v——已中止本次操作，原站保持不变", s.SourceFile, err)
+			}
 			backup := s.SourceFile + ".imported-backup-" + time.Now().Format("20060102150405")
 			if err := os.Rename(s.SourceFile, backup); err != nil {
 				return fmt.Errorf("接管原配置失败（%s → %s）: %v——已中止本次操作，原站保持不变", s.SourceFile, backup, err)
 			}
+			takeover = struct {
+				original, backup string
+				snap             configSnapshot
+				taken            bool
+			}{s.SourceFile, backup, snap, true}
 			s.SourceFile = backup
-			m.db.Model(s).Update("source_file", s.SourceFile)
 			slog.Info("导入站点已接管原配置（原文件备份保留）", "site", s.Name, "backup", backup)
 		}
 	}
@@ -184,7 +200,9 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 	reloadAttempted := false
 	rollback := func(cause error) error {
 		var restoreErr error
-		for _, snapshot := range snapshots {
+		// 逆序恢复：与写入顺序对称（logformat 最先写、active 最后写）。
+		for i := len(snapshots) - 1; i >= 0; i-- {
+			snapshot := snapshots[i]
 			if !changed[snapshot.path] {
 				continue
 			}
@@ -195,6 +213,17 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 				err = removeConfig(snapshot.path)
 			}
 			restoreErr = errors.Join(restoreErr, err)
+		}
+		if takeover.taken {
+			// 接管补偿：原文件移回原位（接管发生在快照前，补偿在快照恢复后）。
+			if err := os.Rename(takeover.backup, takeover.original); err != nil {
+				// rename 失败（占用等）：用接管前快照重写原路径，成功则清理备份。
+				if werr := r.write(takeover.original, takeover.snap.data, takeover.snap.mode); werr == nil {
+					_ = os.Remove(takeover.backup)
+				} else {
+					restoreErr = errors.Join(restoreErr, fmt.Errorf("原配置未移回原位（%s），留存于 %s: %v", takeover.original, takeover.backup, err))
+				}
+			}
 		}
 		if restoreErr == nil && reloadAttempted {
 			// reload 即使报告失败也可能已经发送信号；恢复旧文件后再次加载旧态。
@@ -275,6 +304,15 @@ func (m *Module) applySiteConfig(s *Site, content *string, persist func(*gorm.DB
 	if persist != nil {
 		if err := siteTransaction(m.db, persist); err != nil {
 			return rollback(fmt.Errorf("保存站点失败: %w", err))
+		}
+	}
+	if takeover.taken {
+		// source_file 落库放在全部成功之后：saveSite 场景 persist 的
+		// Select("*") 已随事务写入同值（此处幂等补记）；备份恢复场景
+		// persist=nil 由此落库。失败仅报待核对——配置已生效，回滚磁盘
+		// 反而制造更大不一致。
+		if err := m.db.Model(s).Update("source_file", s.SourceFile).Error; err != nil {
+			return fmt.Errorf("站点操作已生效，但 source_file 落库失败（原配置留存于 %s）: %v——待核对", takeover.backup, err)
 		}
 	}
 	return nil

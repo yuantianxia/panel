@@ -115,6 +115,95 @@ const (
 // 取消成功必须表示副作用停止，不靠面板侧放弃等待来伪造。
 var execCancels sync.Map
 
+// sessionTasks 连接级待执行任务登记（3.4：入队即记录取消——排队等待执行槽
+// 的任务也能被 exec_cancel 终止，执行次数为 0；连接断开时清理全部排队任务）。
+type sessionTasks struct {
+	cancels sync.Map // execID → context.CancelFunc
+}
+
+func (s *sessionTasks) register(id string, cancel context.CancelFunc) {
+	if id == "" {
+		return
+	}
+	s.cancels.Store(id, cancel)
+	// exec_cancel 分发按全局注册表查找：入队即登记（含排队任务）。
+	execCancels.Store(id, cancel)
+}
+
+func (s *sessionTasks) unregister(id string) {
+	if id == "" {
+		return
+	}
+	s.cancels.Delete(id)
+	execCancels.Delete(id)
+}
+
+// cancelAll 断线时终止全部排队/运行中的任务（已取得执行槽的任务由 execx 的
+// ctx 取消传播终止；排队的任务直接退出不执行）。
+func (s *sessionTasks) cancelAll() {
+	s.cancels.Range(func(_, v any) bool {
+		v.(context.CancelFunc)()
+		return true
+	})
+}
+
+// execQueueCanceled 排队期间被取消的统一回传文案（面板侧按结果对账，不伪造停止）。
+const execQueueCanceled = "任务已取消（尚未取得执行槽，未执行）"
+
+// dispatchExec exec 消息统一入口：入队即构造截止时间并登记取消函数，
+// 等待执行槽期间可被取消（3.4 验收：占满 8 槽后取消第 9 个，释放槽后执行次数为 0）。
+func dispatchExec(c *conn, in msgIn, session *sessionTasks) {
+	timeout := time.Duration(in.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	session.register(in.ID, cancel)
+	go func() {
+		select {
+		case taskSlots <- struct{}{}:
+			// 拿到槽后复核：取消发生在等待期间时不得执行（select 双 case 就绪
+			// 是随机选择，取消优先级靠复核保证）。
+			select {
+			case <-ctx.Done():
+				<-taskSlots
+				session.unregister(in.ID)
+				execCancels.Delete(in.ID)
+				cancel()
+				_ = c.send(msgOut{Type: "exec_result", ID: in.ID, Err: execQueueCanceled})
+				return
+			default:
+			}
+		case <-ctx.Done():
+			// 排队期间被取消/超时：未执行，回传对账结果。
+			session.unregister(in.ID)
+			execCancels.Delete(in.ID)
+			cancel()
+			_ = c.send(msgOut{Type: "exec_result", ID: in.ID, Err: execQueueCanceled})
+			return
+		}
+		defer func() {
+			<-taskSlots
+			cancel()
+			session.unregister(in.ID)
+			execCancels.Delete(in.ID)
+		}()
+		handleExec(c, in, ctx)
+	}()
+}
+
+func handleExec(c *conn, in msgIn, ctx context.Context) {
+	// RUN-11：取消函数已由 dispatchExec 在入队时注册（排队/执行统一生命周期）。
+	output, exit, err := execx.RunShellContext(ctx, "agent:"+in.ID, in.Script)
+	res := msgOut{Type: "exec_result", ID: in.ID, Output: output, Exit: exit}
+	if err != nil {
+		res.Err = err.Error()
+	}
+	if err := c.send(res); err != nil {
+		slog.Warn("回传执行结果失败", "id", in.ID, "err", err)
+	}
+}
+
 func (c *conn) send(v any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -257,6 +346,9 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 
 	// 连接断开时结束全部终端子进程，避免残留交互 shell
 	defer cleanupTerms()
+	// 3.4：连接断开时终止全部排队/运行中的执行任务（入队即登记，取消可达）。
+	session := &sessionTasks{}
+	defer session.cancelAll()
 
 	// 指标采样上报（15s）
 	ctx, cancel := context.WithCancel(context.Background())
@@ -278,11 +370,9 @@ func run(server, token, nodeName, hostname, caPin string, quit <-chan os.Signal)
 		}
 		switch in.Type {
 		case "exec":
-			go func() {
-				taskSlots <- struct{}{}
-				defer func() { <-taskSlots }()
-				handleExec(c, in)
-			}()
+			// 3.4：入队即记录取消与截止时间——排队任务可被取消（执行次数 0），
+			// 已开始的任务按结果对账；槽释放/取消/超时统一清理登记。
+			dispatchExec(c, in, session)
 		case "exec_cancel":
 			// RUN-11 取消协议：终止对应执行任务的脚本进程（不存在时忽略——
 			// 可能已完成，面板侧对账会收到正常结束的结果）。
@@ -359,27 +449,7 @@ func verifyCAPin(rawCerts [][]byte, pin string) error {
 	return fmt.Errorf("面板证书指纹不匹配: got sha256/%s，请核对 --ca-pin", got)
 }
 
-func handleExec(c *conn, in msgIn) {
-	timeout := time.Duration(in.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	// RUN-11：注册取消函数，面板可经 exec_cancel 终止本脚本进程。
-	if in.ID != "" {
-		execCancels.Store(in.ID, cancel)
-		defer execCancels.Delete(in.ID)
-	}
-	output, exit, err := execx.RunShellContext(ctx, "agent:"+in.ID, in.Script)
-	res := msgOut{Type: "exec_result", ID: in.ID, Output: output, Exit: exit}
-	if err != nil {
-		res.Err = err.Error()
-	}
-	if err := c.send(res); err != nil {
-		slog.Warn("回传执行结果失败", "id", in.ID, "err", err)
-	}
-}
+
 
 // handleFile 文件操作：ls | read | write | delete。
 // 设计说明：Agent 管理通道等效 root（面板下发任意命令的既有能力），文件接口

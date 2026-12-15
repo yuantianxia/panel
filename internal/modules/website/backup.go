@@ -185,8 +185,11 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 		core.Err(c, 400, "备份包内未找到站点目录 "+relRoot)
 		return
 	}
-	// CLOUD-13：保留旧目录直到新数据就位——先同卷 rename 移出旧目录（原子），
-	// 新数据落位失败时回滚旧目录；绝不先删后建（此前 RemoveAll 后失败即丢数据）。
+	// CLOUD-13：保留旧目录直到新数据与 conf 都就位——先同卷 rename 移出旧
+	// 目录（原子），新数据落位失败时回滚旧目录；绝不先删后建（此前
+	// RemoveAll 后失败即丢数据）。P0-4：暂存旧目录保留到 conf 恢复成功后
+	// 才释放——conf 恢复失败时回滚站点数据，避免「新内容配旧配置」。
+	restoredOld := ""
 	if hadRoot {
 		oldTmp := s.Root + ".restore-old-" + time.Now().Format("20060102150405")
 		if err := os.Rename(s.Root, oldTmp); err != nil {
@@ -206,8 +209,7 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 				return
 			}
 		}
-		// 新数据就位后释放暂存旧目录（preBak 中仍有完整备份）
-		_ = os.RemoveAll(oldTmp)
+		restoredOld = oldTmp // 新数据已就位；释放推迟到 conf 恢复成功后
 	} else {
 		// 原目录不存在：直接放入恢复数据
 		if err := os.MkdirAll(filepath.Dir(s.Root), 0o755); err != nil {
@@ -221,18 +223,38 @@ func (m *Module) siteBackupRestore(c *gin.Context) {
 			}
 		}
 	}
+	confRollback := func(cause string) {
+		if restoredOld == "" {
+			core.Err(c, 400, "conf 恢复失败（站点数据已恢复，原数据留存于 "+filepath.Base(preBak)+"）: "+cause)
+			return
+		}
+		// 回滚站点数据：新数据移走、暂存旧数据回归原位（同卷 rename 必达）。
+		if rerr := os.RemoveAll(s.Root); rerr == nil {
+			berr := os.Rename(restoredOld, s.Root)
+			if berr == nil {
+				core.Err(c, 400, "conf 恢复失败，站点数据已回滚（恢复前安全备份 "+filepath.Base(preBak)+"）: "+cause)
+				return
+			}
+			core.Err(c, 500, "conf 恢复失败且回滚失败：新数据在站点目录，旧数据留存于 "+filepath.Base(restoredOld)+"，安全备份 "+filepath.Base(preBak)+"——需人工核验: "+berr.Error())
+			return
+		}
+		core.Err(c, 500, "conf 恢复失败且回滚失败：新数据在站点目录（清理失败），旧数据留存于 "+filepath.Base(restoredOld)+"，安全备份 "+filepath.Base(preBak)+"——需人工核验: "+cause)
+	}
 	confFile := filepath.Join(tmpDir, strings.TrimPrefix(confPath(&s, true), "/"))
 	if _, err := os.Stat(confFile); err == nil {
 		data, err := os.ReadFile(confFile)
 		if err != nil {
-			core.Err(c, 500, err.Error())
+			confRollback(err.Error())
 			return
 		}
 		content := string(data)
 		if err := m.applySiteConfig(&s, &content, nil); err != nil {
-			core.Err(c, 400, "conf 恢复失败: "+err.Error()+"（站点数据已恢复，原数据留存于 "+filepath.Base(preBak)+"）")
+			confRollback(err.Error())
 			return
 		}
+	}
+	if restoredOld != "" {
+		_ = os.RemoveAll(restoredOld) // 数据与 conf 均就位，释放暂存旧目录（preBak 仍有完整备份）
 	}
 	slog.Info("站点数据已恢复", "site", s.Name, "root", s.Root)
 	// CLOUD-13：文案只陈述真正存在且验证过的备份

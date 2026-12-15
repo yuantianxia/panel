@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"cnb.cool/hanyuxin/panel/internal/xinssl"
 )
 
 // loopOrderSync 订单自动同步：延迟 2 分钟后每 10 分钟刷新未终态订单，
@@ -42,6 +43,15 @@ var (
 )
 
 func (m *Module) autoSync() {
+	cl, err := m.client()
+	if err != nil {
+		return // 未配置时静默
+	}
+	// 3.4/CLOUD-02：孤儿订单核对先行——上游已受理但本地订单写入失败的下单
+	// 请求，按持久化的上游订单号逐个核对（独立于下方 50 条主窗口）：
+	// 核实存在即按唯一订单号补录（幂等，禁止重新下单）；查询失败视为结果
+	// 未知保留待下轮；51 个待处理项按 Limit(50) 分批两轮内全部核对。
+	m.reconcileOrphanRequests(cl)
 	// CLOUD-03：资格条件在 SQL 层拆分且公平——① 非终态订单需要状态同步；
 	// ② 已签发且未导入的需要导入（导入失败每轮可重试，不能被终态判断跳过）。
 	// 终态且无需导入的订单不占窗口（原实现「最新 50 条」会被终态占满饿死旧
@@ -53,10 +63,6 @@ func (m *Module) autoSync() {
 	}
 	if len(rows) == 0 {
 		return
-	}
-	cl, err := m.client()
-	if err != nil {
-		return // 未配置时静默
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -98,6 +104,45 @@ func (m *Module) autoSync() {
 			} else {
 				slog.Warn("付费证书自动导入失败", "order", row.OrderID, "err", err)
 			}
+		}
+	}
+}
+// reconcileOrphanRequests 孤儿订单核对补录（3.4/CLOUD-02）：上游已受理但
+// 本地订单写入失败的下单请求按持久化的上游订单号逐个核对——核实存在即按
+// 唯一订单号幂等补录（已存在直接标记 resolved）；上游查询失败视为结果未知
+// 保留待下轮，不伪装失败也不重新下单。每轮至多 50 条（与主窗口对齐，
+// 51 个待处理项两轮内全部核对），防孤儿积压时拖慢整轮同步。
+func (m *Module) reconcileOrphanRequests(cl *xinssl.Client) {
+	var pending []PaidOrderRequest
+	if err := m.db.Where("resolved = ? AND order_id <> ''", false).Order("id ASC").Limit(50).Find(&pending).Error; err != nil {
+		return
+	}
+	for i := range pending {
+		req := &pending[i]
+		od, err := cl.GetOrder(req.OrderID)
+		if err != nil {
+			continue // 上游查询失败：结果未知，下轮重试
+		}
+		dm, _ := od.(map[string]any)
+		status := asString(dm, "status", "order_status")
+		if status == "" {
+			status = "pending"
+		}
+		var exist PaidOrder
+		if err := m.db.Where("order_id = ?", req.OrderID).First(&exist).Error; err == nil {
+			m.db.Model(req).Update("resolved", true) // 已存在（补录过或写入最终成功）
+			continue
+		}
+		amount := asString(dm, "amount", "price", "total")
+		row := PaidOrder{
+			OrderID: req.OrderID, ProductID: req.ProductID, ProductName: req.ProductName,
+			Brand: req.Brand, AuditType: req.AuditType, Domains: req.Domains,
+			Months: req.Months, Validate: req.Validate, Status: status,
+			Amount: amount, SaleAmount: amount, InviteCode: req.InviteCode,
+		}
+		if err := m.db.Create(&row).Error; err == nil {
+			m.db.Model(req).Update("resolved", true)
+			slog.Info("孤儿订单已对账补录", "order", req.OrderID, "uid", req.UID)
 		}
 	}
 }

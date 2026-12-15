@@ -126,6 +126,10 @@ func (m *Module) accountFields(a *DnsAccount) map[string]string {
 type Module struct {
 	db      *gorm.DB
 	dataDir string
+	// testProvider/testIP 测试注入替身（ResolveForSiteSync 全链路内存服务商
+	// 测试；生产恒为零值，providerFor/取 IP 路径短路）。
+	testProvider Provider
+	testIP       string
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
@@ -173,6 +177,9 @@ func providersMeta(c *gin.Context) {
 
 // providerFor 按账户构造服务商客户端。
 func (m *Module) providerFor(a *DnsAccount) (Provider, error) {
+	if m.testProvider != nil {
+		return m.testProvider, nil // 测试替身短路（内存服务商）
+	}
 	spec := FindProvider(a.Provider)
 	if spec == nil {
 		return nil, fmt.Errorf("不支持的 DNS 服务商: %s", a.Provider)

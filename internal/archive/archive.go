@@ -125,15 +125,28 @@ func Zip(ctx context.Context, src, out string) error {
 
 // ZipAt 以 base 为公共父目录，将多个绝对路径打包为 out。
 func ZipAt(ctx context.Context, base string, paths []string, out string) error {
-	f, err := os.Create(out)
+	return writeZip(ctx, base, paths, out, nil)
+}
+
+// ZipForRestore 限制面板备份的条目数和未压缩总量，通用文件管理仍使用 ZipAt。
+func ZipForRestore(ctx context.Context, base string, paths []string, out string) error {
+	return writeZip(ctx, base, paths, out, &tarStats{})
+}
+
+func writeZip(ctx context.Context, base string, paths []string, out string, stats *tarStats) (err error) {
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	// DATA-16：写侧 Close 错误必须传播（zip 中央目录在 Close 时写出）。
 	zw := zip.NewWriter(f)
 	for _, p := range paths {
-		if err := addZipEntry(ctx, zw, base, p); err != nil {
+		if err := addZipEntry(ctx, zw, base, p, stats); err != nil {
 			_ = zw.Close()
 			return err
 		}
@@ -144,7 +157,7 @@ func ZipAt(ctx context.Context, base string, paths []string, out string) error {
 	return f.Sync()
 }
 
-func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string) error {
+func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string, stats *tarStats) error {
 	return filepath.Walk(path, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -154,6 +167,19 @@ func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string) error {
 		}
 		if info.IsDir() {
 			return nil
+		}
+		if stats != nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("备份包含非普通文件 %s", p)
+			}
+			stats.files++
+			if info.Size() > maxExtractSize-stats.bytes {
+				return fmt.Errorf("备份总大小超过恢复上限（4 GiB）")
+			}
+			stats.bytes += info.Size()
+			if err := stats.overLimit(); err != nil {
+				return err
+			}
 		}
 		rel, err := filepath.Rel(base, p)
 		if err != nil {
@@ -174,7 +200,14 @@ func addZipEntry(ctx context.Context, zw *zip.Writer, base, path string) error {
 			return err
 		}
 		defer in.Close()
-		_, err = io.Copy(w, in)
+		if stats == nil {
+			_, err = io.Copy(w, in)
+			return err
+		}
+		n, err := io.Copy(w, io.LimitReader(cancelReader{ctx, in}, info.Size()+1))
+		if err == nil && n != info.Size() {
+			return fmt.Errorf("打包期间文件大小变化 %s", p)
+		}
 		return err
 	})
 }
@@ -389,6 +422,22 @@ func restoreLinkEntry(dest, target string, hdr *tar.Header, total *int64) error 
 
 // UnZip 解压 zip 到 dest 目录（总量与条目数受限；写前复核路径边界）。
 func UnZip(src, dest string) error {
+	return UnZipContext(context.Background(), src, dest)
+}
+
+type cancelReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r cancelReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func UnZipContext(ctx context.Context, src, dest string) error {
 	r, err := zip.OpenReader(src)
 	if err != nil {
 		return err
@@ -399,8 +448,20 @@ func UnZip(src, dest string) error {
 	}
 	var total int64
 	for _, f := range r.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.UncompressedSize64 > uint64(maxExtractSize-total) {
+			return fmt.Errorf("解压总大小超过恢复上限（4 GiB）")
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("拒绝解压链接条目 %q", f.Name)
+		}
 		target, err := safeTarget(dest, f.Name)
 		if err != nil {
+			return err
+		}
+		if err := noFollowParent(dest, target); err != nil {
 			return err
 		}
 		if strings.HasSuffix(f.Name, "/") {
@@ -416,17 +477,22 @@ func UnZip(src, dest string) error {
 		if err != nil {
 			return err
 		}
-		lr := io.LimitReader(in, maxExtractSize-total+1)
+		lr := io.LimitReader(cancelReader{ctx, in}, maxExtractSize-total+1)
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			in.Close()
 			return err
 		}
 		n, copyErr := io.Copy(out, lr)
-		in.Close()
-		out.Close()
+		inErr, outErr := in.Close(), out.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if inErr != nil {
+			return inErr
+		}
+		if outErr != nil {
+			return outErr
 		}
 		total += n
 		if total > maxExtractSize {

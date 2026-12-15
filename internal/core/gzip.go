@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"cnb.cool/hanyuxin/panel/internal/httpenc"
 	"github.com/gin-gonic/gin"
 )
 
@@ -104,22 +105,18 @@ func gzipAccepts(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/api/ws/") || strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return false
 	}
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		if strings.TrimSpace(strings.SplitN(part, ";", 2)[0]) == "gzip" {
-			return true
-		}
-	}
-	return false
+	choices := httpenc.Preferred(r.Header, "gzip", "identity")
+	return len(choices) > 0 && choices[0] == "gzip"
 }
 
 // Gzip API 响应 gzip 中间件（注册为组内最外层，覆盖整条 /api 链）。
 func Gzip() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		httpenc.Vary(c.Writer.Header())
 		if !gzipAccepts(c.Request) {
 			c.Next()
 			return
 		}
-		c.Header("Vary", "Accept-Encoding")
 		w := &apiGzipWriter{ResponseWriter: c.Writer, code: http.StatusOK}
 		c.Writer = w
 		defer func() {

@@ -9,6 +9,14 @@ export interface DashboardHost { hostname?: string; platform?: string; platform_
 export interface DiskRow { mount: string; used_pct: number; used: number; total: number }
 export interface ProcessRow { pid: number; name: string; cpu: number; mem_pct: number }
 
+// dedupeByTime 按采样时间戳去重（增量轮次竞态/整点边界重复拉取时，
+// 同一采样点不重复入图）；相同 time 保留后到的（增量数据较新）。
+function dedupeByTime<T>(rows: Array<[number, T]>): Array<[number, T]> {
+  const seen = new Map<number, T>()
+  for (const [time, row] of rows) seen.set(time, row)
+  return [...seen.entries()].sort((a, b) => a[0] - b[0])
+}
+
 export function useDashboardModel() {
   const [current, setCurrent] = useState<DashboardCurrent>({})
   const [host, setHost] = useState<DashboardHost>({})
@@ -46,11 +54,13 @@ export function useDashboardModel() {
         setProcs(summary.procs || [])
         setRemote(false)
         const rows = (summary.history || []).map((row) => [row.time * 1000, row] as [number, Record<string, any>])
+        // 3.2：增量可能为空（无新样本）——不推进 lastTs，避免整点边界重复拉取
         if (rows.length) lastTs.current = rows[rows.length - 1][0] / 1000
-        // 增量点拼接到已有历史尾部；全量时直接替换，统一裁剪到 120 点
+        // 增量点拼接到已有历史尾部；全量时直接替换，统一裁剪到 120 点。
+        // 按 time 键去重：空增量轮次/请求竞态下同一采样不重复入图。
         setHistory((prev) => {
           const merged = full || prev.length === 0 ? rows : [...prev, ...rows]
-          return merged.slice(-120)
+          return dedupeByTime(merged).slice(-120)
         })
       } else {
         const qs = !full && lastTs.current ? `&since=${lastTs.current}` : ''
@@ -60,12 +70,13 @@ export function useDashboardModel() {
         if (points.length) lastTs.current = points[points.length - 1][0] / 1000
         setHistory((prev) => {
           const merged = full || prev.length === 0 ? points : [...prev, ...points]
-          return merged.slice(-120)
+          return dedupeByTime(merged).slice(-120)
         })
         const node = nodes.find((item) => String(item.node.id) === nodeSel)
         setHost({ hostname: node?.node.name || '远程节点', platform: node?.node.os || '', platform_version: node?.node.arch || '', kernel_version: '' })
+        // 3.2：增量为空时保留上一次读数，不再清空造成数值闪空
         const last = rows[rows.length - 1]
-        setCurrent(last ? { cpu: last.cpu, mem_pct: last.mem_pct, mem_used: last.mem_used, mem_total: last.mem_total, recv: last.recv, sent: last.sent, load1: last.load1, time: last.time } : {})
+        if (last) setCurrent({ cpu: last.cpu, mem_pct: last.mem_pct, mem_used: last.mem_used, mem_total: last.mem_total, recv: last.recv, sent: last.sent, load1: last.load1, time: last.time })
         setDisks([])
         setProcs([])
         setRemote(true)
@@ -83,21 +94,20 @@ export function useDashboardModel() {
   }, [])
 
   useEffect(() => {
-    // NET-OPT P1-2（D4）：页面不可见时暂停轮询，恢复可见立即刷新一次
-    const pending = request
-    let timer = window.setInterval(() => void refresh(), 3000)
+    // NET-OPT P1-2（D4）：页面隐藏时停止轮询（不再重建定时器），恢复可见只刷新一次
+    let timer = 0
     const onVisibility = () => {
       window.clearInterval(timer)
-      if (!document.hidden) void refresh()
-      timer = window.setInterval(() => void refresh(), 3000)
+      if (!document.hidden) {
+        void refresh()
+        timer = window.setInterval(() => void refresh(), 3000)
+      }
     }
     document.addEventListener('visibilitychange', onVisibility)
-    void refresh()
+    onVisibility()
     return () => {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
-      pending.current++
-      inFlight.current = false
     }
   }, [refresh])
 

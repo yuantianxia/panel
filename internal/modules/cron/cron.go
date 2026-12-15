@@ -25,6 +25,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/dbbackup"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 	"cnb.cool/hanyuxin/panel/internal/notify"
 	"cnb.cool/hanyuxin/panel/internal/objectstore"
@@ -36,8 +37,6 @@ var allowedTypes = map[string]bool{
 	"shell": true, "backup_dir": true, "visit_url": true,
 	"backup_db": true, "log_rotate": true, "sys_update": true, "docker_prune": true,
 }
-
-var dbIdentRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 var nameSanitizer = regexp.MustCompile(`[^A-Za-z0-9\x{4e00}-\x{9fa5}_-]+`)
 
@@ -416,74 +415,12 @@ func (m *Module) runBackupDB(ctx context.Context, t *Task) (string, error) {
 	if err := json.Unmarshal([]byte(orDefault(t.Params)), &p); err != nil {
 		return "", fmt.Errorf("参数解析失败: %w", err)
 	}
-	if p.Engine != "mysql" && p.Engine != "pg" {
-		return "", errors.New("engine 需为 mysql 或 pg")
-	}
-	if !dbIdentRe.MatchString(p.Database) {
-		return "", fmt.Errorf("数据库名非法: %s", p.Database)
-	}
-	outDir := filepath.Join(m.dataDir, "backups")
-	_ = os.MkdirAll(outDir, 0o755)
-	out := filepath.Join(outDir, fmt.Sprintf("db-%s-%s-%s.sql.gz", p.Engine, p.Database, time.Now().Format("20060102-150405")))
-
-	var script string
-	if p.Engine == "mysql" {
-		var cfg struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			User     string `json:"user"`
-			Password string `json:"password"`
-		}
-		_ = json.Unmarshal([]byte(core.GetSetting(m.db, core.KMysqlCfg)), &cfg)
-		if cfg.Host == "" {
-			cfg.Host = "127.0.0.1"
-		}
-		if cfg.Port == 0 {
-			cfg.Port = 3306
-		}
-		if cfg.User == "" {
-			cfg.User = "root"
-		}
-		script = fmt.Sprintf("set -o pipefail\nexport MYSQL_PWD=%s\nmysqldump -h %s -P %d -u %s --single-transaction --routines --databases %s | gzip > %s\n",
-			shQuote(cfg.Password), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(p.Database), shQuote(out))
-	} else {
-		var cfg struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			User     string `json:"user"`
-			Password string `json:"password"`
-			SSLMode  string `json:"ssl_mode"`
-		}
-		_ = json.Unmarshal([]byte(core.GetSetting(m.db, core.KPgCfg)), &cfg)
-		if cfg.Host == "" {
-			cfg.Host = "127.0.0.1"
-		}
-		if cfg.Port == 0 {
-			cfg.Port = 5432
-		}
-		if cfg.SSLMode == "" {
-			cfg.SSLMode = "disable"
-		}
-		script = fmt.Sprintf("set -o pipefail\nexport PGPASSWORD=%s\nexport PGSSLMODE=%s\npg_dump -h %s -p %d -U %s -d %s | gzip > %s\n",
-			shQuote(cfg.Password), shQuote(cfg.SSLMode), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(p.Database), shQuote(out))
-	}
-	output, _, err := execx.RunShellContext(ctx, fmt.Sprintf("task:%d", t.ID), script)
+	dir := filepath.Join(m.dataDir, "backups")
+	file, err := dbbackup.Create(ctx, m.db, dir, dbbackup.Request{Engine: p.Engine, Database: p.Database, TaskID: t.ID, Keep: p.Keep})
 	if err != nil {
-		return output, err
+		return err.Error(), err
 	}
-	msg := "备份完成: " + out
-	if p.Keep > 0 {
-		pattern := filepath.Join(outDir, fmt.Sprintf("db-%s-%s-*.sql.gz", p.Engine, p.Database))
-		files, _ := filepath.Glob(pattern)
-		if len(files) > p.Keep {
-			for _, f := range files[:len(files)-p.Keep] {
-				if os.Remove(f) == nil {
-					msg += "\n清理旧备份: " + f
-				}
-			}
-		}
-	}
-	return msg, nil
+	return "备份完成: " + filepath.Join(dir, file.Name), nil
 }
 
 type logRotateParams struct {

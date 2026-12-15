@@ -152,9 +152,11 @@ type incusResp struct {
 	Operation string          `json:"operation"`
 }
 
+// incusDoFn Incus 请求入口（测试注入替身验证清单解析防护；生产恒为 incusDo）。
+var incusDoFn = incusDo
+
 // incusDo 调用 Incus REST API（unix socket）。
-func incusDo(ctx context.Context, method, path string, body any) (*incusResp, error) {
-	tr := &http.Transport{
+func incusDo(ctx context.Context, method, path string, body any) (*incusResp, error) {	tr := &http.Transport{
 		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return net.Dial("unix", incusSocket)
 		},
@@ -292,14 +294,18 @@ func incusWait(ctx context.Context, t *Task, operation string, step string, base
 }
 
 // List 实例列表（recursion=2 拿状态与设备）。
+// 3.4：清单解析失败必须报错而非静默返回空清单——空清单会让 SyncInstances
+// 误删面板中全部实例记录；异常响应保留上次有效同步结果。
 func (e *incusEngine) List(ctx context.Context) ([]Instance, error) {
-	resp, err := incusDo(ctx, http.MethodGet, "/1.0/instances?recursion=2", nil)
+	resp, err := incusDoFn(ctx, http.MethodGet, "/1.0/instances?recursion=2", nil)
 	if err != nil {
 		return nil, fmt.Errorf("Incus 实例列表失败（incus 服务未运行？）: %w", err)
 	}
 	list := []any{}
 	if resp != nil && len(resp.Metadata) > 0 {
-		_ = json.Unmarshal(resp.Metadata, &list)
+		if uerr := json.Unmarshal(resp.Metadata, &list); uerr != nil {
+			return nil, fmt.Errorf("Incus 实例清单解析失败（保留上次同步结果，待人工核对）: %w", uerr)
+		}
 	}
 	out := make([]Instance, 0, len(list))
 	for _, it := range list {

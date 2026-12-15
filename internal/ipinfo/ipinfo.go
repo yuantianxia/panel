@@ -75,6 +75,47 @@ var (
 	client   = &http.Client{Timeout: queryTimeout}
 )
 
+// LookupCached 只读缓存/本地标记，不触发上游查询；未命中返回 ok=false。
+// 供列表接口即时填充（缓存命中的展示真实归属地，未命中的交给 Warmup）。
+// 空 IP 与 Lookup 语义对齐：视为命中、值为零值（列表占位空展示）。
+func LookupCached(ipStr string) (Info, bool) {
+	if ipStr == "" {
+		return Info{}, true
+	}
+	if info, ok := localInfo(ipStr); ok {
+		return info, true
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if e, ok := cache[ipStr]; ok && time.Now().Before(e.exp) {
+		return e.info, true
+	}
+	return Info{}, false
+}
+
+// Warmup 有限并发预热缓存：逐个 Lookup（结果只写缓存），调用方用 goroutine
+// 异步发起，不阻塞响应。concurrency 限制同时进行的上游请求数。
+func Warmup(ips []string, concurrency int) {
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for _, ip := range ips {
+		if ip == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ip string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			Lookup(ip)
+		}(ip)
+	}
+	wg.Wait()
+}
+
 // Lookup 查询 IP 归属地（成功结果缓存 12 小时）。
 // 内网/回环/无效地址直接返回标记不查 API；失败返回零值并短缓存。
 func Lookup(ipStr string) Info {
@@ -101,7 +142,7 @@ func Lookup(ipStr string) Info {
 	inflight[ipStr] = cl
 	mu.Unlock()
 
-	info := fetchRemote(ipStr)
+	info := fetchRemoteFn(ipStr)
 
 	mu.Lock()
 	delete(inflight, ipStr)
@@ -159,8 +200,11 @@ type apiResp struct {
 	} `json:"data"`
 }
 
+// fetchRemoteFn 远程查询入口（包级变量：测试注入替身验证并发上限与缓存写入）。
+var fetchRemoteFn = defaultFetchRemote
+
 // fetchRemote 调用在线接口查询归属地；IPv4 走 ipv4.ink，IPv6 走同构 ipv6.ink 端点。
-func fetchRemote(ipStr string) Info {
+func defaultFetchRemote(ipStr string) Info {
 	parsed := net.ParseIP(ipStr)
 	if parsed == nil {
 		return Info{}

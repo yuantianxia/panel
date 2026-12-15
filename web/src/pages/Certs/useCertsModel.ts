@@ -142,7 +142,7 @@ export function useCertsModel() {
     try { setDNSAccounts((await api.get('/dns/accounts') as DnsAccountRef[]) || []) } catch { setDNSAccounts([]) }
     try { setDNSAccountProviders((await api.get('/dns/providers') as Array<{ id: string; name: string }>) || []) } catch { setDNSAccountProviders([]) }
   }
-  const dnsProviderName = (id: string) => dnsAccountProviders.find((provider) => provider.id === id)?.name || id
+  // dnsProviderName 已内联进下方 options useMemo（依赖警告修复），此处不再单独定义。
   const load = async () => {
     setLoading(true)
     try { setCerts((await api.get('/certs') as CertRow[]) || []) } finally { setLoading(false) }
@@ -327,12 +327,15 @@ export function useCertsModel() {
     void load()
   }
 
-  const options = useMemo(() => ({
+  const options = useMemo(() => {
+    const providerNames = new Map(dnsAccountProviders.map((provider) => [provider.id, provider.name]))
+    return {
     ca: cas.map((ca) => ({ value: ca.id, label: ca.name })),
     dns: dnsProviders.map((provider) => ({ value: provider.id, label: provider.name })),
-    dnsAccounts: dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${dnsProviderName(account.provider)}）` })),
+    dnsAccounts: dnsAccounts.map((account) => ({ value: String(account.id), label: `${account.name}（${providerNames.get(account.provider) || account.provider}）` })),
     sites: sites.map((site) => ({ value: String(site.id), label: site.domains ? `${site.name}（${site.domains}）` : `${site.name}` }))
-  }), [cas, dnsProviders, sites, dnsAccounts, dnsAccountProviders])
+    }
+  }, [cas, dnsProviders, sites, dnsAccounts, dnsAccountProviders])
 
 
   // ---- 证书多格式下载 ----

@@ -33,7 +33,7 @@ type VirtInstance struct {
 	Type      string    `gorm:"size:16" json:"type"` // container | vm
 	Name      string    `gorm:"size:64;uniqueIndex:idx_virt_engine_name" json:"name"`
 	UUID      string    `gorm:"size:64" json:"uuid"`
-	VCPU      int       `json:"vcpu"`
+	VCPU      int       `gorm:"column:v_cpu" json:"vcpu"` // 3.4：显式列名——gorm 默认策略把 VCPU 转 v_cpu，此前 Updates(map["vcpu"]) 静默失配
 	MemoryMB  int       `json:"memory_mb"`
 	DiskGB    int       `json:"disk_gb"`
 	Status    string    `gorm:"size:16" json:"status"`
@@ -192,32 +192,85 @@ func (m *Module) engineInstalled(kind string) bool {
 	return row.State == EngineInstalled
 }
 
+// engineSyncMu 按引擎串行化同步（3.4：并发同步互相破坏 upsert/清理——
+// 两个 goroutine 同时清理时把对方刚 upsert 的实例误删）。
+var engineSyncMu sync.Map // kind → *sync.Mutex
+
 // SyncInstances 从引擎同步实例到 DB（upsert + 清理已消失的实例）。
+// 3.4：仅接受结构完整的清单——List 报错（请求失败/清单解析失败）时保留
+// 上次有效同步结果不动 DB；upsert 与清理在同一事务（部分失败整体回滚）；
+// 同一引擎并发同步互斥合并。
 func (m *Module) SyncInstances(kind string) (int, error) {
 	e := m.engineOf(kind)
 	if e == nil {
 		return 0, errUnknownEngine
 	}
+	mu, _ := engineSyncMu.LoadOrStore(kind, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	list, err := e.List(ctx)
 	if err != nil {
-		return 0, err
+		return 0, err // 异常响应：保留上次有效清单，不改 DB
 	}
 	seen := map[string]bool{}
 	for _, inst := range list {
 		seen[inst.Name] = true
-		m.upsertInstance(inst)
 	}
-	// 引擎里已不存在的实例从 DB 清除
-	var rows []VirtInstance
-	m.db.Where("engine = ?", kind).Find(&rows)
-	for _, r := range rows {
-		if !seen[r.Name] {
-			m.db.Delete(&r)
+	// 事务内完成更新与清理：部分实例 upsert 失败时清理也不发生（不留混合状态）。
+	err = m.db.Transaction(func(tx *gorm.DB) error {
+		for _, inst := range list {
+			if err := upsertInstanceTx(tx, inst); err != nil {
+				return err
+			}
 		}
+		var rows []VirtInstance
+		if err := tx.Where("engine = ?", kind).Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if !seen[r.Name] {
+				if err := tx.Delete(&r).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return len(list), nil
+}
+
+// upsertInstanceTx 事务版 upsert（按 engine+name 更新或插入；引擎探测不到的
+// 字段不覆盖 DB 已有值——与 upsertInstance 语义一致）。
+func upsertInstanceTx(tx *gorm.DB, inst Instance) error {
+	var row VirtInstance
+	err := tx.Where("engine = ? AND name = ?", inst.Engine, inst.Name).First(&row).Error
+	ips := strings.Join(inst.IPs, ",")
+	if err != nil {
+		return tx.Create(&VirtInstance{
+			Engine: inst.Engine, Type: inst.Type, Name: inst.Name, UUID: inst.UUID,
+			VCPU: inst.VCPU, MemoryMB: inst.MemoryMB, DiskGB: inst.DiskGB,
+			Status: inst.Status, IPs: ips, OS: inst.OS,
+		}).Error
+	}
+	updates := map[string]any{
+		"uuid": inst.UUID, "v_cpu": inst.VCPU, "memory_mb": inst.MemoryMB,
+		"status": inst.Status, "type": inst.Type,
+	}
+	if inst.DiskGB > 0 {
+		updates["disk_gb"] = inst.DiskGB
+	}
+	if ips != "" {
+		updates["ips"] = ips
+	}
+	if inst.OS != "" {
+		updates["os"] = inst.OS
+	}
+	return tx.Model(&row).Updates(updates).Error
 }
 
 // upsertInstance 按 engine+name 更新或插入实例行。
@@ -235,7 +288,7 @@ func (m *Module) upsertInstance(inst Instance) {
 		return
 	}
 	updates := map[string]any{
-		"uuid": inst.UUID, "vcpu": inst.VCPU, "memory_mb": inst.MemoryMB,
+		"uuid": inst.UUID, "v_cpu": inst.VCPU, "memory_mb": inst.MemoryMB,
 		"status": inst.Status, "type": inst.Type,
 	}
 	if inst.DiskGB > 0 {

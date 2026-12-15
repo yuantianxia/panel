@@ -30,8 +30,8 @@ const Audit = lazy(() => import('../pages/Audit'))
 const Notify = lazy(() => import('../pages/Notify'))
 const Users = lazy(() => import('../pages/Users'))
 const Setting = lazy(() => import('../pages/Setting'))
-const Hello = lazy(() => import('../pages/Hello'))
-const DevKit = lazy(() => import('../pages/DevKit'))
+const Hello = import.meta.env.DEV ? lazy(() => import('../pages/Hello')) : null
+const DevKit = import.meta.env.DEV ? lazy(() => import('../pages/DevKit')) : null
 
 // 页面切换性能：导航悬停预取目标页 chunk——React.lazy 首次渲染才触发 import，
 // 悬停预取把「点击→白屏等待下载」压到几乎不可感知；preload 已完成的重复调用
@@ -148,7 +148,7 @@ export function AppRoutes() {
       <Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/login" element={<RoutedPage page={Login} />} />
-          {import.meta.env.DEV ? (
+          {Hello && DevKit ? (
             <>
               <Route path="/dev/hello" element={<RoutedPage page={Hello} />} />
               <Route path="/dev/kit" element={<RoutedPage page={DevKit} />} />

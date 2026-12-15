@@ -700,14 +700,83 @@ export function useSettingModel() {
     else setRestoreItems((current) => current.filter((item) => item !== value))
   }
 
+  // 3.3：TLS 状态共享读取——TLS 标签、网络/API 标签与回滚点检查共用同一
+  // in-flight 请求（管理员首次进入同一标签至多一次；5 秒窗口内复用）。
+  // 只做请求去重不触碰 state（setTls 由调用方负责），避免前向引用。
+  const tlsStatusPromise = useRef<Promise<any> | null>(null)
+  const fetchTlsStatus = () => {
+    if (!tlsStatusPromise.current) {
+      tlsStatusPromise.current = api.get('/setting/tls/status').finally(() => {
+        setTimeout(() => { tlsStatusPromise.current = null }, 5000)
+      })
+    }
+    return tlsStatusPromise.current
+  }
+
   const checkRollback = async () => {
     try {
-      const info: any = await api.get('/setting/tls/status')
-      setHasRollback(!!info.data_dir)
+      // 3.3：回滚入口按回滚点可用性判断（后端 rollback_available），不再依赖
+      // 内部目录路径 data_dir；同一请求复用 TLS 状态缓存。
+      const info: any = await fetchTlsStatus()
+      setHasRollback(!!info?.rollback_available)
     } catch {
       /* 忽略 */
     }
   }
+
+  // 3.3：恢复任务状态续查——任务号存 sessionStorage（断线/面板重启/重新登录
+  // 后只续查状态，不自动重发）；终态后清除并刷新回滚点，manual/failure 保留
+  // 待核对提示。
+  const RESTORE_TASK_KEY = 'clupanel-restore-task'
+  const RESTORE_FINAL = ['success', 'compensated', 'failure', 'manual']
+  const [restoreTask, setRestoreTask] = useState<{ task: string; phase: string } | null>(null)
+
+  const pollRestoreStatus = async (task: string) => {
+    try {
+      const st: any = await api.get(`/setting/panel-restore/status/${task}`)
+      const phase = String(st?.phase || st?.status || '')
+      setRestoreTask({ task, phase })
+      if (RESTORE_FINAL.includes(phase)) {
+        sessionStorage.removeItem(RESTORE_TASK_KEY)
+        if (phase === 'failure') toast.error('恢复任务失败，请人工核对面板状态')
+        else if (phase === 'manual') toast.warning('恢复任务处于待核对状态，请人工确认数据完整性')
+        else toast.success('恢复任务已完成')
+        void checkRollback()
+        setRestoreTask(null)
+      }
+    } catch {
+      // 任务记录不存在（已清理/无效编号）：停止续查
+      sessionStorage.removeItem(RESTORE_TASK_KEY)
+      setRestoreTask(null)
+    }
+  }
+
+  useEffect(() => {
+    const task = restoreTask?.task
+    if (!task) return
+    let stop = false
+    const tick = async () => {
+      if (stop) return
+      await pollRestoreStatus(task)
+    }
+    const timer = window.setInterval(() => void tick(), 5000)
+    void tick()
+    return () => {
+      stop = true
+      window.clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoreTask?.task])
+
+  // 挂载时续查残留任务（页面刷新/重新登录后恢复状态跟踪；不做同步 setState）。
+  useEffect(() => {
+    const saved = sessionStorage.getItem(RESTORE_TASK_KEY)
+    if (!saved) return
+    // pollRestoreStatus 的 setState 位于 await 之后（异步），lint 静态保守判定豁免
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void pollRestoreStatus(saved)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const doRestore = async () => {
     if (!restoreFile) {
@@ -724,7 +793,14 @@ export function useSettingModel() {
       fd.append('file', restoreFile)
       restoreItemsRef.current.forEach((i) => fd.append('items', i))
       const r: any = await api.post('/setting/panel-restore', fd, { timeout: 600000, headers: { 'Content-Type': 'multipart/form-data' } })
-      toast.success(r?.message || '恢复任务已执行')
+      // 3.3：记录任务号续查状态——断线/面板重启/重新登录后仍可恢复状态跟踪。
+      if (r?.task) {
+        sessionStorage.setItem(RESTORE_TASK_KEY, String(r.task))
+        setRestoreTask({ task: String(r.task), phase: 'accepted' })
+        toast.success('恢复任务已受理，将在后台完成（面板可能重启）；状态见下方任务行')
+      } else {
+        toast.success(r?.message || '恢复任务已执行')
+      }
       setRestoreDlg(false)
     } finally {
       setRestoring(false)
@@ -905,6 +981,7 @@ export function useSettingModel() {
   const [caForm, setCaForm] = useState<any>({ cert: '', key: '' })
   const [uploadDlg, setUploadDlg] = useState(false)
   const [uploadForm, setUploadForm] = useState<any>({ cert: '', key: '' })
+
   /* 当前签发目标是 IP（Let's Encrypt shortlived 短期证书，约 6 天，自动续期）还是域名 */
   const acmeIsIP = isIPStr(String(acmeForm.domain || ''))
 
@@ -927,7 +1004,7 @@ export function useSettingModel() {
 
   const loadTls = async () => {
     try {
-      setTls(await api.get('/setting/tls/status'))
+      setTls(await fetchTlsStatus())
     } catch {
       /* ignore */
     }
@@ -1015,7 +1092,9 @@ export function useSettingModel() {
       /* 忽略 */
     }
     try {
-      setTlsEnabled(!!((await api.get('/setting/tls/status')) as any)?.tls?.enabled)
+      // 3.3：tls/status 的 tls 为布尔值（旧字段保持），此处按布尔读取——
+      // 此前误读对象字段 tls.enabled 恒为 undefined，API 页误报 TLS 未启用。
+      setTlsEnabled(!!((await fetchTlsStatus()) as any)?.tls)
     } catch {
       /* 忽略 */
     }
@@ -1455,7 +1534,7 @@ export function useSettingModel() {
     /* 系统运维 */
     sysSrc, sysTarget, setSysTarget, sysSrcBusy, sysSrcOut, sysTargetOptions, loadSysSrc, applySysSrc, restoreSysSrc,
     restoreDlg, setRestoreDlg, restoring, restoreFile, onRestoreSelect, restoreItems, toggleRestoreItem,
-    rollbackBusy, hasRollback, openRestoreDlg, doRestore, doRollback, downloadBackup
+    rollbackBusy, hasRollback, openRestoreDlg, doRestore, doRollback, downloadBackup, restoreTask
   }
 }
 

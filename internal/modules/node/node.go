@@ -23,6 +23,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/modules/term"
@@ -289,6 +290,8 @@ func (m *Module) Start() error {
 	if err := m.db.AutoMigrate(&Node{}, &NodeMetric{}, &NodeMetricHourly{}); err != nil {
 		return err
 	}
+	// 3.2：小时表唯一索引（先核对清理重复行）——UPSERT 重算的前置条件。
+	m.ensureHourlyUniqueIndex()
 	// 首次生成节点接入 token
 	if core.GetSetting(m.db, core.KNodeToken) == "" {
 		b := make([]byte, 16)
@@ -310,8 +313,13 @@ func (m *Module) Start() error {
 }
 
 func (m *Module) prune() {
+	// 3.2：汇总先行——只有聚合成功才清理原始样本，防止清理后聚合失败导致
+	// 原始数据永久丢失。
+	if err := m.aggregateHourly(); err != nil {
+		slog.Warn("节点指标聚合未完成，本轮跳过原始样本清理", "err", err)
+		return
+	}
 	res := m.db.Where("time < ?", time.Now().Add(-metricsRetention)).Delete(&NodeMetric{})
-	m.aggregateHourly()
 	if res.Error == nil && res.RowsAffected > 0 {
 		slog.Info("已清理过期节点指标", "rows", res.RowsAffected)
 	}
@@ -562,11 +570,15 @@ func (m *Module) metrics(c *gin.Context) {
 	if limit < 1 || limit > 2000 {
 		limit = 240
 	}
-	// NET-OPT D3：支持增量（?since=<unix 秒> 只返回之后的点），仪表盘轮询不再每次拉全量
+	// NET-OPT D3：支持增量（?since=<unix 秒> 只返回之后的点），仪表盘轮询不再每次拉全量。
+	// 3.2：前端 lastTs 为毫秒/1000 的小数秒——ParseInt 失败会静默退化为全量；
+	// 改 ParseFloat 兼容小数秒（time.Unix(sec, nsec)），整数旧用法不变。
 	q := m.db.Where("node_id = ?", id)
 	if s := c.Query("since"); s != "" {
-		if ts, perr := strconv.ParseInt(s, 10, 64); perr == nil && ts > 0 {
-			q = q.Where("time > ?", time.Unix(ts, 0))
+		if ts, perr := strconv.ParseFloat(s, 64); perr == nil && ts > 0 {
+			sec := int64(ts)
+			nsec := int64((ts - float64(sec)) * 1e9)
+			q = q.Where("time > ?", time.Unix(sec, nsec))
 		}
 	}
 	var rows []NodeMetric
@@ -718,13 +730,19 @@ func (m *Module) ExecOnNode(ctx context.Context, nodeID uint, script string, tim
 // 首次聚合永远不会执行。
 // node_metrics.time 由驱动按 UTC 存储，桶边界按本地时区取整（'localtime'），
 // 与前端月视图的本地时间口径一致。
-func (m *Module) aggregateHourly() {
+// 3.2 重算窗口：同小时迟到样本此前只聚合一次（cnt==0 才 Create）永远丢失；
+// 现在对最近 2 小时内的桶一律按 node+hour 唯一键 UPSERT 重算（迟到/分批写入
+// 收敛），更早的已封存桶保留原值。单样本桶同样聚合（不再 HAVING >=2 漏桶）。
+func (m *Module) aggregateHourly() error {
+	// UPSERT 依赖 (node_id, hour) 唯一索引——聚合前确保已建（幂等；
+	// 测试/直调场景 Start 未跑时同样成立）。
+	m.ensureHourlyUniqueIndex()
 	// 水位直接在 SQL 内取整点文本（本地时区），不依赖驱动的时间存储格式
 	var wmStr sql.NullString
 	if err := m.db.Model(&NodeMetricHourly{}).
 		Select("strftime('%Y-%m-%d %H:00:00', MAX(hour), 'localtime')").Row().Scan(&wmStr); err != nil {
 		slog.Warn("节点小时聚合水位查询失败", "err", err)
-		return
+		return err
 	}
 	var lastHour time.Time
 	if wmStr.Valid && wmStr.String != "" {
@@ -732,28 +750,35 @@ func (m *Module) aggregateHourly() {
 		lastHour, perr = time.ParseInLocation("2006-01-02 15:04:05", wmStr.String, time.Local)
 		if perr != nil {
 			slog.Warn("节点小时聚合水位解析失败", "wm", wmStr.String, "err", perr)
-			return
+			return perr
 		}
 	} else {
 		lastHour = time.Now().AddDate(0, 0, -1)
+	}
+	// 重算起点 = min(水位, 2 小时前)：水位新鲜时只重算最近 2 小时的桶（迟到收敛），
+	// 水位落后时全量补聚合（首次/长期未跑），两种情况都不丢桶。
+	recompute := time.Now().Add(-2 * time.Hour)
+	fromHour := lastHour
+	if recompute.Before(fromHour) {
+		fromHour = recompute
 	}
 	rows2, rerr := m.db.Raw(`SELECT node_id,`+
 		" strftime('%Y-%m-%d %H:00:00', time, 'localtime') AS hr,"+
 		" AVG(cpu) AS avg_cpu, MAX(cpu) AS max_cpu, AVG(mem_pct) AS avg_mem, MAX(mem_pct) AS max_mem,"+
 		" MAX(load1) AS max_load1, COUNT(*) AS samples "+
-		"FROM node_metrics WHERE time > ? GROUP BY node_id, hr HAVING COUNT(*) >= 2", lastHour).Rows()
+		"FROM node_metrics WHERE time > ? GROUP BY node_id, hr", fromHour).Rows()
 	if rerr != nil {
 		slog.Warn("节点小时聚合查询失败", "err", rerr)
-		return
+		return rerr
 	}
 	// 先收集全部聚合行并关闭游标再写库：连接池只有 1 条写连接，
 	// 在 Rows 迭代期间嵌套 Count/Create 会互相等待造成死锁
 	type hourAgg struct {
-		nodeID                          uint
-		hr                              time.Time
-		avgCPU, maxCPU, avgMem, maxMem  float64
-		maxLoad                         float64
-		samples                         int
+		nodeID                         uint
+		hr                             time.Time
+		avgCPU, maxCPU, avgMem, maxMem float64
+		maxLoad                        float64
+		samples                        int
 	}
 	var aggs []hourAgg
 	for rows2.Next() {
@@ -773,13 +798,57 @@ func (m *Module) aggregateHourly() {
 	}
 	rows2.Close()
 	for _, a := range aggs {
-		var cnt int64
-		m.db.Model(&NodeMetricHourly{}).Where("node_id = ? AND hour = ?", a.nodeID, a.hr).Count(&cnt)
-		if cnt == 0 {
-			m.db.Create(&NodeMetricHourly{NodeID: a.nodeID, Hour: a.hr, AvgCPU: a.avgCPU, MaxCPU: a.maxCPU, AvgMem: a.avgMem, MaxMem: a.maxMem, MaxLoad1: a.maxLoad, Samples: a.samples})
+		// UPSERT：同 node+hour 唯一键重算覆盖（迟到样本收敛），唯一索引由
+		// ensureHourlyUniqueIndex 保证（建索引前先核对并清理重复行）。
+		row := NodeMetricHourly{NodeID: a.nodeID, Hour: a.hr, AvgCPU: a.avgCPU, MaxCPU: a.maxCPU, AvgMem: a.avgMem, MaxMem: a.maxMem, MaxLoad1: a.maxLoad, Samples: a.samples}
+		if err := m.db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "node_id"}, {Name: "hour"}},
+			DoUpdates: clause.AssignmentColumns([]string{"avg_cpu", "max_cpu", "avg_mem", "max_mem", "max_load1", "samples"}),
+		}).Create(&row).Error; err != nil {
+			slog.Warn("节点小时聚合写入失败", "node", a.nodeID, "hour", a.hr, "err", err)
+			return err
 		}
 	}
+	return nil
 }
+
+// dedupeHourly 核对并清理 (node_id, hour) 重复行（保留最新一条，样本数与统计
+// 以保留行为准）——唯一索引建立前的迁移步骤（3.2）。
+func (m *Module) dedupeHourly() {
+	dups := []struct {
+		NodeID uint
+		Hour   time.Time
+		MaxID  uint
+		Cnt    int64
+	}{}
+	if err := m.db.Model(&NodeMetricHourly{}).
+		Select("node_id, hour, MAX(id) as max_id, COUNT(*) as cnt").
+		Group("node_id, hour").Having("COUNT(*) > 1").Scan(&dups).Error; err != nil {
+		slog.Warn("节点小时表重复核对失败", "err", err)
+		return
+	}
+	for _, d := range dups {
+		if err := m.db.Where("node_id = ? AND hour = ? AND id < ?", d.NodeID, d.Hour, d.MaxID).
+			Delete(&NodeMetricHourly{}).Error; err != nil {
+			slog.Warn("节点小时表重复清理失败", "node", d.NodeID, "hour", d.Hour, "err", err)
+			continue
+		}
+		slog.Info("已清理重复小时聚合行", "node", d.NodeID, "hour", d.Hour, "count", d.Cnt)
+	}
+}
+
+// ensureHourlyUniqueIndex 保证 (node_id, hour) 唯一索引（UPSERT 依赖）。
+// 历史库无索引：先去重再建，重复未清时建失败仅告警不阻断启动。
+func (m *Module) ensureHourlyUniqueIndex() {
+	m.dedupeHourly()
+	if m.db.Migrator().HasIndex(&NodeMetricHourly{}, "idx_node_metric_hourly_unique") {
+		return
+	}
+	if err := m.db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_node_metric_hourly_unique ON node_metric_hourlies(node_id, hour)").Error; err != nil {
+		slog.Warn("节点小时表唯一索引创建失败（UPSERT 降级为按行核对）", "err", err)
+	}
+}
+
 
 // metricsHourly 节点小时聚合查询（月级视图）：GET /nodes/:id/metrics/hourly?days=30
 func (m *Module) metricsHourly(c *gin.Context) {

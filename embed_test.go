@@ -1,6 +1,8 @@
 package webui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"io/fs"
 	"net/http"
@@ -8,6 +10,55 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestEncodingContract(t *testing.T) {
+	f := FS()
+	for _, p := range []string{findCompressedAsset(t, f), "index.html"} {
+		raw, err := fs.ReadFile(f, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ accept, want string }{
+			{"gzip", "gzip"}, {"br;q=0, gzip", "gzip"}, {"br;q=0.1, gzip;q=0.9", "gzip"},
+			{"GZIP; q=0", ""}, {"", ""}, {"*;q=0, br;q=1", "br"}, {"br,gzip", "br"},
+		} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest("GET", "/"+p, nil)
+			req.Header.Set("Accept-Encoding", tc.accept)
+			w.Header().Set("Vary", "Origin")
+			if p == "index.html" {
+				ServeIndex(w, req, f)
+			} else {
+				ServeStatic(w, req, f)
+			}
+			if got := w.Header().Get("Content-Encoding"); got != tc.want {
+				t.Errorf("%s accept=%q want %q got %q", p, tc.accept, tc.want, got)
+				continue
+			}
+			if v := strings.Join(w.Header().Values("Vary"), ","); !strings.Contains(v, "Origin") || !strings.Contains(v, "Accept-Encoding") {
+				t.Error("Vary", v)
+			}
+			if tc.want == "br" {
+				continue
+			} // CI 另行解码并校验全部 Brotli 文件
+			data := w.Body.Bytes()
+			if tc.want == "gzip" {
+				z, err := gzip.NewReader(w.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err = io.ReadAll(z)
+				if err != nil {
+					t.Fatal(err)
+				}
+				z.Close()
+			}
+			if !bytes.Equal(data, raw) {
+				t.Error("content mismatch", p, tc.accept)
+			}
+		}
+	}
+}
 
 // findCompressedAsset 找一个构建产物中带 .gz 兄弟文件的 JS/CSS 资源（构建哈希随版本变化）。
 func findCompressedAsset(t *testing.T, fsys fs.FS) string {

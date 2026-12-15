@@ -3,6 +3,7 @@ package setting
 import (
 	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,132 +23,6 @@ import (
 var panelRestoreFiles = map[string]string{"db": "panel.db", "config": "config.yaml", "certs": "certs-managed"}
 
 var taskDirName = regexp.MustCompile(`^task-[0-9]+$`)
-
-// The filesystem reservation survives panel restarts. An interrupted worker leaves the
-// lock and journal intact rather than allowing another restore to overwrite recovery data.
-func (m *Module) reserveRestore() (string, func(), error) {
-	data, err := filepath.Abs(m.cfg.DataDir)
-	if err != nil {
-		return "", nil, err
-	}
-	lock := filepath.Join(data, "restore.lock")
-	m.reconcileRestoreLock(data, lock)
-	if err := os.Mkdir(lock, 0700); err != nil {
-		return "", nil, fmt.Errorf("恢复被锁定（%s）: %w", m.restoreLockHint(data), err)
-	}
-	release := func() { _ = os.Remove(lock) }
-	root := filepath.Join(data, "restore-tasks")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		release()
-		return "", nil, err
-	}
-	dir, err := os.MkdirTemp(root, "task-")
-	if err != nil {
-		release()
-		return "", nil, err
-	}
-	// DATA-01：占锁后立即持久化任务状态——消除「占锁到写 status」的预检窗口，
-	// 期间并发 reconcile 不再把无 status 的任务当空残留而删锁（双恢复）。
-	_ = os.WriteFile(filepath.Join(dir, "status"), []byte("accepted\n"), 0600)
-	return dir, release, nil
-}
-
-// restoreUnitActive 查询恢复 worker systemd 单元是否仍在运行。
-func (m *Module) restoreUnitActive(run func(string, time.Duration, string, ...string) (string, int, error), unit string) bool {
-	_, code, err := run("setting:restore", 10*time.Second, "systemctl", "is-active", "--quiet", unit)
-	return err == nil && code == 0
-}
-
-// reconcileRestoreLock 回收中断恢复留下的陈旧锁：worker 是独立 systemd 单元，
-// 断电或重启会让任务停在 accepted/running 而 mkdir 锁永远占着，后续恢复全部 409。
-// 单元已不存在且未出现 applied-N 标记（在线文件未被替换）时，标记任务 interrupted
-// 并释放锁；出现 applied-N 说明磁盘上有 .old/.new 残留待人工裁决，锁保留。
-func (m *Module) reconcileRestoreLock(data, lock string) {
-	if _, err := os.Lstat(lock); err != nil {
-		return
-	}
-	entries, err := os.ReadDir(filepath.Join(data, "restore-tasks"))
-	if err != nil {
-		return
-	}
-	run := m.restoreCommand
-	if run == nil {
-		run = execx.Run
-	}
-	mutated := ""
-	for _, e := range entries {
-		if !e.IsDir() || !taskDirName.MatchString(e.Name()) {
-			continue
-		}
-		dir := filepath.Join(data, "restore-tasks", e.Name())
-		b, err := os.ReadFile(filepath.Join(dir, "status"))
-		if err != nil {
-			continue
-		}
-		switch strings.TrimSpace(string(b)) {
-		case "accepted", "running":
-		case "interrupted", "failure":
-			// DATA-01：中断/失败任务与进行中任务走同样的单元与 applied 残留检查——
-			// 此前第二次 reconcile 跳过该状态直接把锁删掉，已替换的恢复材料
-			//（.old/.new）可被新恢复覆盖。
-		default:
-			continue
-		}
-		if m.restoreUnitActive(run, "clupanel-restore-"+e.Name()) {
-			return
-		}
-		_ = os.WriteFile(filepath.Join(dir, "status"), []byte("interrupted\n"), 0600)
-		files, _ := os.ReadDir(dir)
-		for _, f := range files {
-			// DATA-01：pending-N（替换意图，rename 前写入）与 applied-N（替换完成）
-			// 都视为已修改——崩溃在 mv 与 applied 写入之间时凭 pending-N 保守保留锁。
-			if strings.HasPrefix(f.Name(), "applied-") || strings.HasPrefix(f.Name(), "pending-") {
-				if mutated == "" {
-					mutated = e.Name()
-				}
-				break
-			}
-		}
-	}
-	if mutated == "" {
-		_ = os.Remove(lock)
-	}
-}
-
-// restoreLockHint 面向操作员解释锁被占用的原因与人工恢复路径。
-func (m *Module) restoreLockHint(data string) string {
-	entries, err := os.ReadDir(filepath.Join(data, "restore-tasks"))
-	if err == nil {
-		run := m.restoreCommand
-		if run == nil {
-			run = execx.Run
-		}
-		for i := len(entries) - 1; i >= 0; i-- {
-			e := entries[i]
-			if !e.IsDir() || !taskDirName.MatchString(e.Name()) {
-				continue
-			}
-			b, err := os.ReadFile(filepath.Join(data, "restore-tasks", e.Name(), "status"))
-			if err != nil {
-				continue
-			}
-			switch strings.TrimSpace(string(b)) {
-			case "accepted", "running":
-				if m.restoreUnitActive(run, "clupanel-restore-"+e.Name()) {
-					return "恢复任务 " + e.Name() + " 正在执行，请稍候或查询任务状态"
-				}
-				return "任务 " + e.Name() + " 停留在 " + strings.TrimSpace(string(b)) + "，恢复 worker 未按预期收尾，请检查任务目录 worker.log 后删除 data/restore.lock 重试"
-			case "interrupted":
-				return "任务 " + e.Name() + " 在替换文件阶段中断，任务目录留有 .old/.new 残留，请人工核验数据后删除 data/restore.lock 重试"
-			case "failure":
-				return "上次恢复失败且回滚未完全（任务 " + e.Name() + "），请人工核验数据后删除 data/restore.lock 重试"
-			case "success":
-				return "上次恢复已完成但锁未释放，可删除 data/restore.lock 重试"
-			}
-		}
-	}
-	return "已有恢复任务占用"
-}
 
 func validatePanelRestore(dir string, items []string, current *config.Config) error {
 	if len(items) == 0 {
@@ -229,6 +104,8 @@ func validatePanelRestore(dir string, items []string, current *config.Config) er
 	return nil
 }
 
+var errDispatchUnknown = errors.New("恢复任务交接状态待核对")
+
 func (m *Module) launchRestore(dir string, items []string) error {
 	run := m.restoreCommand
 	if run == nil {
@@ -258,14 +135,28 @@ func (m *Module) launchRestore(dir string, items []string) error {
 	if err := os.WriteFile(filepath.Join(dir, "restore.sh"), []byte(script), 0700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "status"), []byte("accepted\n"), 0600); err != nil {
+	restoreMu.Lock()
+	if !preparing[dir] {
+		restoreMu.Unlock()
+		return fmt.Errorf("任务 %s 已失去恢复锁", filepath.Base(dir))
+	}
+	owner := restoreOwnerFile(dir)
+	if _, err = os.Stat(owner); err == nil {
+		err = writeRestoreState(owner, fmt.Sprintf("handoff %d", os.Getpid()))
+	}
+	restoreMu.Unlock()
+	if err != nil {
 		return err
 	}
 	// A separate systemd unit, not merely setsid: stopping the panel must not kill
 	// the worker along with the panel's cgroup.
 	out, code, err := run("setting:restore", 15*time.Second, "systemd-run", "--quiet", "--collect", "--unit=clupanel-restore-"+filepath.Base(dir), "/bin/sh", filepath.Join(dir, "restore.sh"))
+	// systemd-run 超时也可能已经启动了独立单元，HTTP 清理回调从此不得删除任务。
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+	delete(preparing, dir)
 	if err != nil || code != 0 {
-		return fmt.Errorf("无法启动恢复任务(exit %d): %s: %v", code, out, err)
+		return fmt.Errorf("%w (exit %d): %s: %v", errDispatchUnknown, code, out, err)
 	}
 	return nil
 }
@@ -276,12 +167,40 @@ func (m *Module) panelRestoreStatus(c *gin.Context) {
 		core.Err(c, 400, "任务编号无效")
 		return
 	}
-	b, err := os.ReadFile(filepath.Join(m.cfg.DataDir, "restore-tasks", id, "status"))
+	data, err := filepath.Abs(m.cfg.DataDir)
+	if err != nil {
+		core.Err(c, 500, "无法定位任务记录")
+		return
+	}
+	dir := filepath.Join(data, "restore-tasks", id)
+	phase := ""
+	restoreMu.Lock()
+	if owner, e := os.ReadFile(restoreOwnerFile(dir)); e == nil {
+		if fields := strings.Fields(string(owner)); len(fields) != 0 {
+			phase = fields[0]
+		}
+		if !preparing[dir] {
+			// 重启后主动核对已失联的单元，无需再次提交恢复来触发。
+			if err := m.reconcileRestoreLock(data, filepath.Join(data, "restore.lock")); err != nil && !errors.Is(err, errWorkerActive) {
+				phase = "manual"
+			}
+		}
+	}
+	restoreMu.Unlock()
+	b, err := os.ReadFile(filepath.Join(dir, "status"))
 	if err != nil {
 		core.Err(c, 404, "任务不存在")
 		return
 	}
-	core.OK(c, gin.H{"task": id, "status": strings.TrimSpace(string(b))})
+	state := strings.TrimSpace(string(b))
+	if phase == "" || phase == "cleanup" {
+		if outcome, err := os.ReadFile(filepath.Join(dir, "outcome")); err == nil {
+			phase = strings.TrimSpace(string(outcome))
+		} else if phase == "" {
+			phase = state
+		}
+	}
+	core.OK(c, gin.H{"task": id, "status": state, "phase": phase, "manual": phase == "manual"})
 }
 
 // Adjacent staging and rename keep each replacement on its target filesystem.
@@ -293,7 +212,10 @@ func buildRestoreScript(dir, cfg, data string, items []string, stop, start strin
 	fmt.Fprintf(&b, "#!/bin/sh\numask 077\nexec >>%s 2>&1\n", q(filepath.Join(dir, "worker.log")))
 	fmt.Fprintf(&b, "state() { printf '%%s\\n' \"$1\" > %s && mv -f -- %s %s; }\n", q(filepath.Join(dir, "status.tmp")), q(filepath.Join(dir, "status.tmp")), q(filepath.Join(dir, "status")))
 	fmt.Fprintf(&b, "stop_panel() { %s; }\nstart_panel() { %s; }\n", stop, start)
-	b.WriteString("stopped=0\ncommitted=0\nrollback_ok=1\n")
+	owner := restoreOwnerFile(dir)
+	fmt.Fprintf(&b, "own() { test -f %s; }\n", q(owner))
+	fmt.Fprintf(&b, "phase() { own && printf '%%s\\n' \"$1\" > %s && mv -f -- %s %s; }\n", q(filepath.Join(dir, "phase.tmp")), q(filepath.Join(dir, "phase.tmp")), q(owner))
+	b.WriteString("own || exit 1\nstopped=0\ncommitted=0\nrollback_ok=1\noutcome=failure\n")
 	targets := []string{}
 	for _, it := range items {
 		target := filepath.Join(data, panelRestoreFiles[it])
@@ -306,19 +228,22 @@ func buildRestoreScript(dir, cfg, data string, items []string, stop, start strin
 		}
 	}
 	suffix := ".restore-" + filepath.Base(dir)
-	b.WriteString("finish() {\n trap - 0 1 2 15\n if [ \"$committed\" != 1 ] && [ \"$stopped\" = 1 ]; then\n  stop_panel || rollback_ok=0\n  if [ \"$rollback_ok\" = 1 ]; then\n")
+	b.WriteString("finish() {\n trap - 0 1 2 15\n own || exit 1\n cleanup_ok=1\n phase cleanup || cleanup_ok=0\n if [ \"$committed\" != 1 ] && [ \"$stopped\" = 1 ]; then\n  stop_panel || rollback_ok=0\n  if [ \"$rollback_ok\" = 1 ]; then\n")
 	for i := len(targets) - 1; i >= 0; i-- {
 		t := targets[i]
 		old := t + suffix + ".old"
 		fmt.Fprintf(&b, "   if [ -e %s ]; then rm -rf -- %s || rollback_ok=0; fi\n", q(filepath.Join(dir, fmt.Sprintf("applied-%d", i))), q(t))
-		fmt.Fprintf(&b, "   if [ -e %s ]; then mv -- %s %s || rollback_ok=0; fi\n", q(old), q(old), q(t))
+		fmt.Fprintf(&b, "   if [ -e %s ]; then { [ ! -e %s ] && mv -- %s %s; } || rollback_ok=0; fi\n", q(old), q(t), q(old), q(t))
 	}
-	b.WriteString("   start_panel || rollback_ok=0\n  fi\n fi\n if [ \"$committed\" = 1 ]; then state success || exit 1; else state failure || exit 1; fi\n")
-	b.WriteString(" if [ \"$rollback_ok\" = 1 ]; then\n")
+	b.WriteString("   if [ \"$rollback_ok\" = 1 ] && start_panel; then outcome=compensated; else rollback_ok=0; fi\n  fi\n fi\n")
+	fmt.Fprintf(&b, " if [ \"$rollback_ok\" != 1 ] || [ \"$cleanup_ok\" != 1 ]; then touch %s; state failure; exit 1; fi\n", q(filepath.Join(dir, "manual")))
+	b.WriteString(" if [ \"$committed\" = 1 ]; then outcome=success; fi\n")
 	for _, t := range targets {
 		fmt.Fprintf(&b, "  rm -rf -- %s %s || exit 1\n", q(t+suffix+".new"), q(t+suffix+".old"))
 	}
-	fmt.Fprintf(&b, "  rm -rf -- %s %s || exit 1\n  rmdir -- %s || exit 1\n fi\n}\ntrap finish 0\ntrap 'exit 1' 1 2 15\nsleep 2\nstate running || exit 1\n", q(filepath.Join(dir, "check")), q(filepath.Join(dir, "restore.zip")), q(filepath.Join(data, "restore.lock")))
+	fmt.Fprintf(&b, " rm -rf -- %s %s || exit 1\n printf '%%s\\n' \"$outcome\" > %s || exit 1\n", q(filepath.Join(dir, "check")), q(filepath.Join(dir, "restore.zip")), q(filepath.Join(dir, "outcome")))
+	b.WriteString(" if [ \"$committed\" = 1 ]; then state success || exit 1; else state failure || exit 1; fi\n")
+	fmt.Fprintf(&b, " rm -- %s && rmdir -- %s || exit 1\n}\ntrap finish 0\ntrap 'exit 1' 1 2 15\nsleep 2\nphase running && state running || exit 1\n", q(owner), q(filepath.Dir(owner)))
 	for _, it := range items {
 		t := filepath.Join(data, panelRestoreFiles[it])
 		if it == "config" {
@@ -329,12 +254,12 @@ func buildRestoreScript(dir, cfg, data string, items []string, stop, start strin
 		fmt.Fprintf(&b, "cp -a -- %s %s || exit 1\ndiff -r -- %s %s || exit 1\n", q(src), q(staged), q(src), q(staged))
 	}
 	// Mark stopped before calling stop: a failed stop may still have stopped the service.
-	b.WriteString("stopped=1\nstop_panel || exit 1\n")
+	fmt.Fprintf(&b, "own && touch %s || exit 1\nstopped=1\nstop_panel || exit 1\n", q(filepath.Join(dir, "stopping")))
 	for i, t := range targets {
 		// DATA-04：变更意图先于实际替换——rename 前写 pending-N，崩溃在 mv 与
 		// applied-N 写入之间时 reconcile 凭 pending-N 识别「已开始替换」，保守
 		// 保留锁与恢复材料；回滚成功时 pending-N 随任务目录一并删除。
-		fmt.Fprintf(&b, "printf '1' > %s || exit 1\n", q(filepath.Join(dir, fmt.Sprintf("pending-%d", i))))
+		fmt.Fprintf(&b, "own && printf '1' > %s || exit 1\n", q(filepath.Join(dir, fmt.Sprintf("pending-%d", i))))
 		fmt.Fprintf(&b, "if [ -e %s ]; then mv -- %s %s || exit 1; fi\nprintf '1' > %s || exit 1\n", q(t), q(t), q(t+suffix+".old"), q(filepath.Join(dir, fmt.Sprintf("applied-%d", i))))
 		if !strings.HasSuffix(t, "-wal") && !strings.HasSuffix(t, "-shm") {
 			fmt.Fprintf(&b, "mv -- %s %s || exit 1\n", q(t+suffix+".new"), q(t))

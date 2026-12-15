@@ -180,6 +180,11 @@ func (m *Module) tlsStatus(c *gin.Context) {
 		"ca_source": "builtin",
 		"acme_ip":   gin.H{"supported": true, "reason": "填 IP 即签发 Let's Encrypt 短期证书（约 6 天有效），签发后面板自动续期无需人工干预；签发走 HTTP-01 验证需 80 端口外网可达"},
 	}
+	// 3.3：回滚点查询信息——只返回可用性、时间与标识，不暴露内部目录路径。
+	// 前端回滚入口据此显示（此前误用 data_dir 判断，非部署目录安装时恒隐藏）。
+	points := m.rollbackPoints()
+	out["rollback_available"] = len(points) > 0
+	out["rollback_points"] = points
 	// 面板 HTTPS 正在使用的公共 CA 托管证书（自动续期状态；测试用零值 Module 无 cert 模块，需判空）
 	if m.cert != nil {
 		if pc := m.cert.PanelManagedCert(); pc != nil {
@@ -228,7 +233,32 @@ func (m *Module) tlsStatus(c *gin.Context) {
 	core.OK(c, out)
 }
 
-// tlsApply 签发/配置面板 HTTPS 证书。四种模式：
+// rollbackPoints 列出 restore-rollback 目录下的回滚点（时间降序）。
+// 只返回可用性、时间与标识（文件名），沿用恢复操作所在会话组的权限。
+func (m *Module) rollbackPoints() []gin.H {
+	bakDir := filepath.Join(m.cfg.DataDir, "restore-rollback")
+	entries, err := os.ReadDir(bakDir)
+	if err != nil {
+		return []gin.H{}
+	}
+	points := []gin.H{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "restore-bak-") || !strings.HasSuffix(name, ".zip") {
+			continue
+		}
+		t, perr := time.Parse("20060102-150405", strings.TrimSuffix(strings.TrimPrefix(name, "restore-bak-"), ".zip"))
+		if perr != nil {
+			continue
+		}
+		points = append(points, gin.H{"id": name, "time": t.Format("2006-01-02 15:04:05")})
+	}
+	// 时间降序（文件名时间戳即序）。
+	for i, j := 0, len(points)-1; i < j; i, j = i+1, j-1 {
+		points[i], points[j] = points[j], points[i]
+	}
+	return points
+}
 //   - builtin：使用内置面板中间 CA，有效期跟随 CA。
 //   - ca：使用自定义中间 CA，有效期跟随 CA。
 //   - acme：公共免费 CA（Let's Encrypt）签发域名或 IP 证书（HTTP-01，需 80 端口与域名解析）。

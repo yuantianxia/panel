@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { usePage } from '../../app/page'
 import { confirmBox, promptBox, toast } from '../../feedback'
@@ -66,11 +66,14 @@ export function useFilesModel() {
   const previewUrlRef = useRef('')
   const treeRefresh = useRef<(() => Promise<void>) | null>(null)
 
-  const visibleItems = sortFiles(items, sortKey, sortAsc, keyword)
-  const selectedPaths = new Set(selection.map((row) => row.path))
+  // 3.5：排序与派生集合缓存——编辑器输入/勾选等高频 render 不再重复排序
+  // 全目录；派生 Set 复用避免行内线性查找。
+  const visibleItems = useMemo(() => sortFiles(items, sortKey, sortAsc, keyword), [items, sortKey, sortAsc, keyword])
+  const selectedPaths = useMemo(() => new Set(selection.map((row) => row.path)), [selection])
   const allSelected = visibleItems.length > 0 && visibleItems.every((row) => selectedPaths.has(row.path))
-  const selectedSize = selection.reduce((total, row) => total + (row.is_dir ? 0 : row.size || 0), 0)
-  const dirEntries: DirEntry[] = items.map((row) => ({ name: row.name, path: row.path, is_dir: row.is_dir }))
+  const someSelected = selection.length > 0 && !allSelected
+  const selectedSize = useMemo(() => selection.reduce((total, row) => total + (row.is_dir ? 0 : row.size || 0), 0), [selection])
+  const dirEntries: DirEntry[] = useMemo(() => items.map((row) => ({ name: row.name, path: row.path, is_dir: row.is_dir })), [items])
 
   const commitTabs = (next: EditorTab[]) => { tabsRef.current = next; setTabs(next) }
   const revokePreview = () => {
@@ -193,7 +196,7 @@ export function useFilesModel() {
     } catch (error) { await closeTab(target, true); toast.error((error as Error).message || '读取失败') }
   }
   const changeEditor = (target: string, content: string) => commitTabs(tabsRef.current.map((tab) => tab.path === target ? { ...tab, content } : tab))
-  const saveTab = async (target: string) => {
+  const saveTab = async (target: string, opts?: { reload?: boolean }) => {
     const tab = tabsRef.current.find((item) => item.path === target)
     if (!tab || tab.loading || savingRef.current) return
     const snapshot = tab.content
@@ -204,10 +207,16 @@ export function useFilesModel() {
       await api.post('/files/save', { path: target, content: eol === 'CRLF' ? snapshot.replace(/\n/g, '\r\n') : snapshot })
       commitTabs(tabsRef.current.map((item) => item.path === target ? { ...item, savedContent: snapshot } : item))
       toast.success('已保存')
-      await load()
+      // 3.5：默认刷新目录；批量保存由 saveAll 在全部写盘后统一刷新一次。
+      if (opts?.reload !== false) await load()
     } catch (error) { toast.error((error as Error).message || '保存失败') } finally { savingRef.current = false; setEditSaving(false) }
   }
-  const saveAll = async () => { for (const tab of tabsRef.current.slice()) if (tab.content !== tab.savedContent) await saveTab(tab.path) }
+  // 3.5：批量保存只在全部写盘后刷新一次目录（此前逐文件 reload，N 个文件 N 次
+  // 全目录加载）；失败文件的未保存内容保留在标签内不被清除。
+  const saveAll = async () => {
+    for (const tab of tabsRef.current.slice()) if (tab.content !== tab.savedContent) await saveTab(tab.path, { reload: false })
+    if (tabsRef.current.some((tab) => tab.content === tab.savedContent)) await load()
+  }
   const closeTab = async (target: string, force = false) => {
     const tab = tabsRef.current.find((item) => item.path === target)
     if (!tab) return
@@ -332,7 +341,7 @@ export function useFilesModel() {
 
   return {
     path, pathInput, pathEditing, items, loading, selection, keyword, view, sortKey, sortAsc, navHistory, navIndex, clipboard, uploads,
-    visibleItems, allSelected, someSelected: selection.length > 0 && !allSelected, selectedSize, dirEntries, isRoot: isRootPath(path), crumbs: pathCrumbs(path),
+    visibleItems, allSelected, someSelected, selectedPaths, selectedSize, dirEntries, isRoot: isRootPath(path), crumbs: pathCrumbs(path),
     setPathInput, setPathEditing, endPathEdit, setKeyword, setView, goPath, back, forward, applyPath, startPathEdit, reload, bindTreeRefresh, sortBy, toggleRow, toggleAll, clickRow, openRow,
     mkdir, newFile, rename, delOne, delSelected, compress, decompress, copySel, cutSel, paste, download,
     searchDlg, setSearchDlg, searchQ, setSearchQ, searchDirs, setSearchDirs, searchLoading, searchItems, searchInfo, runSearch, locateResult,

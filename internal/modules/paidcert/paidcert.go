@@ -43,6 +43,27 @@ type PaidOrder struct {
 
 func (PaidOrder) TableName() string { return "paid_cert_orders" }
 
+// PaidOrderRequest 下单请求持久化（3.4/CLOUD-02）：调用上游前先落库请求与归属；
+// 上游已受理但本地订单写入失败时请求留存（含上游订单号），autoSync 按订单号
+// 核对补录——孤儿订单可恢复，禁止盲目重新下单。补录完成后标记 resolved。
+type PaidOrderRequest struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	UID         uint      `json:"uid"`
+	ProductID   int       `json:"product_id"`
+	ProductName string    `gorm:"size:128" json:"product_name"`
+	Brand       string    `gorm:"size:64" json:"brand"`
+	AuditType   string    `gorm:"size:16" json:"audit_type"`
+	Domains     string    `gorm:"size:1024" json:"domains"`
+	Months      int       `json:"months"`
+	Validate    string    `gorm:"size:16" json:"validate"`
+	InviteCode  string    `gorm:"size:64" json:"invite_code"`
+	OrderID     string    `gorm:"size:64;index" json:"order_id"` // 上游受理后回填
+	Resolved    bool      `gorm:"index" json:"resolved"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (PaidOrderRequest) TableName() string { return "paid_cert_order_requests" }
+
 type certImporter interface {
 	ImportCert(certPEM, keyPEM []byte, source string) (*certm.ImportResult, error)
 }
@@ -91,7 +112,7 @@ func (m *Module) RegisterAdmin(api gin.IRouter) {
 }
 
 func (m *Module) Start() error {
-	if err := m.db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}); err != nil {
+	if err := m.db.AutoMigrate(&PaidOrder{}, &PaidProductPrice{}, &InviteRedemption{}, &PaidOrderRequest{}); err != nil {
 		return err
 	}
 	go m.loopOrderSync()

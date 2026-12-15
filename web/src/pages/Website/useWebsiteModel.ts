@@ -55,6 +55,20 @@ export function versionNote(engine: string, v: string): string {
   return ''
 }
 
+// pollIssueTask 按任务号轮询签发后台状态直到终态（3.4）：success 返回
+// {dir, domains}；failed 抛错（不重复发起签发，按结果对账）；页面切换提前中止。
+async function pollIssueTask(task: string, alive?: () => boolean): Promise<{ dir: string; domains?: string[] }> {
+  const deadline = Date.now() + 600000
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    if (alive && !alive()) throw new Error('页面已切换，签发仍在后台继续执行')
+    const st: any = await api.get(`/certs/issue/status/${task}`)
+    if (st?.status === 'success') return { dir: st.dir, domains: st.domains || [] }
+    if (st?.status === 'failed') throw new Error(st.err || '签发失败')
+  }
+  throw new Error('签发任务超时仍在后台执行，稍后可在「SSL 证书」页确认结果后到站点编辑绑定')
+}
+
 // 引擎展示名与派生状态（/sites/webservers 行 → 状态条 / 徽标 / 校验提示文案）
 export function engineLabelOf(name?: string): string {
   return ({ nginx: 'Nginx', openresty: 'OpenResty', tengine: 'Tengine', caddy: 'Caddy', apache: 'Apache' } as Record<string, string>)[name || 'nginx'] || name || 'Nginx'
@@ -359,6 +373,15 @@ export function useWebsiteModel() {
             issued = await api.post('/certs/issue-account', { domains: snapshot.domains, email: snapshot.email, dns_account_id: snapshot.dnsAccountId }, { timeout: 360000 })
             if (current() && snapshot.email) localStorage.setItem('wm_acme_email', snapshot.email)
           } catch (error) { certResult = { ok: false, text: `证书自动签发失败：${(error as Error).message}。站点仍可 HTTP 访问；可在「SSL 证书」页重试签发后到站点编辑绑定` } }
+          // 3.4：页面等待超时后签发转后台任务（响应带 task）——按任务号续查
+          // 状态直到终态（不重复发起签发）；任务不存在（面板重启）则提示人工确认。
+          if (issued?.task && !issued?.dir) {
+            try {
+              issued = await pollIssueTask(String(issued.task), current)
+            } catch (error) {
+              certResult = { ok: false, text: `证书签发仍在后台执行：${(error as Error).message}。站点仍可 HTTP 访问；可在「SSL 证书」页确认签发结果后到站点编辑绑定` }
+            }
+          }
           if (issued?.dir) {
             try {
               // WEB-15：绑定证书前重取站点当前配置——签发进行期间用户可能再次保存并
@@ -367,6 +390,12 @@ export function useWebsiteModel() {
               const entry = (list || []).find((item) => ((item?.site?.id ?? item?.id)) === siteId)
               const base = entry?.site || entry
               if (!base) throw new Error('站点已被删除')
+              // 3.4：签发完成时核对域名覆盖范围——签发期间用户修改域名导致证书
+              // 与站点不再匹配时中止自动绑定（不覆盖并发编辑），提示手动绑定。
+              const siteDomains = String(base.domains || '').split(',').map((s: string) => s.trim().toLowerCase()).filter(Boolean)
+              const issueDomains: string[] = issued.domains || snapshot.domains
+              const covered = issueDomains.every((d: string) => siteDomains.some((s: string) => s === d.toLowerCase() || (s.startsWith('*.') && d.toLowerCase().endsWith(s.slice(1)))))
+              if (!covered) throw new Error('站点域名在签发期间已被修改，证书与站点不再匹配——请到站点编辑手动绑定对应证书')
               await api.put(`/sites/${siteId}`, {
                 name: base.name, type: base.type, sub_type: base.sub_type || '', domains: base.domains, root: base.root,
                 php_socket: base.php_socket || '', upstream: base.upstream || '', locations: base.locations || '[]',

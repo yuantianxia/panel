@@ -61,6 +61,7 @@ func TestRestoreWorkerOfflineFailures(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
+			restoreTestWrite(t, restoreOwnerFile(task), "handoff")
 			originals := map[string]string{cfg: "old-config", filepath.Join(data, "panel.db"): "old-db", filepath.Join(data, "panel.db-wal"): "old-wal", filepath.Join(data, "panel.db-shm"): "old-shm", filepath.Join(data, "certs-managed", "cert.pem"): "old-cert"}
 			for p, s := range originals {
 				restoreTestWrite(t, p, s)
@@ -142,7 +143,7 @@ func TestStaleRestoreLockReconcile(t *testing.T) {
 	}
 
 	t.Run("dead worker without mutations releases lock", func(t *testing.T) {
-		m, data := setup(t, false, 1)
+		m, data := setup(t, false, 3)
 		dir, release, err := m.reserveRestore()
 		if err != nil {
 			t.Fatalf("stale lock not recovered: %v", err)
@@ -158,7 +159,7 @@ func TestStaleRestoreLockReconcile(t *testing.T) {
 	})
 
 	t.Run("mutated worker keeps lock for manual recovery", func(t *testing.T) {
-		m, data := setup(t, true, 1)
+		m, data := setup(t, true, 3)
 		_, release, err := m.reserveRestore()
 		if release != nil {
 			release()
@@ -258,7 +259,9 @@ func TestPanelRestoreHTTPTransfersOwnershipAndExcludesConcurrentTask(t *testing.
 		t.Fatalf("HTTP return deleted source: %v", e)
 	}
 	res = request()
-	var rejected struct { Code int `json:"code"` }
+	var rejected struct {
+		Code int `json:"code"`
+	}
 	if err := json.Unmarshal(res.Body.Bytes(), &rejected); err != nil || rejected.Code != 409 {
 		t.Fatalf("concurrent restore admitted: %d %s", res.Code, res.Body.String())
 	}

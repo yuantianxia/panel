@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -54,6 +55,12 @@ type binLink struct {
 	Link string `json:"link"`
 	Rel  string `json:"rel"`
 }
+
+// linkBinDir 命令软链目录（测试可覆盖到临时目录；生产 /usr/local/bin）。
+var linkBinDir = "/usr/local/bin"
+
+// defaultSwitchMu 默认版本切换串行化（3.4：同一语言的并发切换互相破坏链接）。
+var defaultSwitchMu sync.Mutex
 
 type runtimeVersion struct {
 	Version string `json:"version"`
@@ -667,6 +674,8 @@ func (m *Module) install(c *gin.Context) {
 	core.OK(c, gin.H{"links": links})
 }
 
+// setDefault 设默认版本（3.4 重写：验证 → 临时链接原子替换 → 事务更新 →
+// 失败逆序恢复原目标；同一语言串行，链接与 DB 状态一致）。
 func (m *Module) setDefault(c *gin.Context) {
 	var body struct {
 		InstanceID uint `json:"instance_id" binding:"required"`
@@ -690,19 +699,73 @@ func (m *Module) setDefault(c *gin.Context) {
 		core.Err(c, 400, "该运行时各版本独立 systemd 服务，无需设默认")
 		return
 	}
+	defaultSwitchMu.Lock()
+	defer defaultSwitchMu.Unlock()
 	vendor := vendorArchOf(inst.Lang, goruntime.GOARCH)
 	dirAbs, _ := filepath.Abs(inst.Dir)
+	type linkPlan struct {
+		link, target string
+	}
+	// 先验证所有目标存在（计划完整才动手——半路失败不留悬空命令）。
+	var plans []linkPlan
 	for _, b := range binsFor(inst.Lang, inst.Version, vendor) {
 		target := filepath.Join(dirAbs, filepath.FromSlash(b.Rel))
-		link := filepath.Join("/usr/local/bin", b.Link)
-		_ = os.Remove(link)
-		if err := os.Symlink(target, link); err != nil {
+		if _, err := os.Stat(target); err != nil {
+			core.Err(c, 500, "默认版本目标缺失: "+b.Rel)
+			return
+		}
+		plans = append(plans, linkPlan{link: filepath.Join(linkBinDir, b.Link), target: target})
+	}
+	// 记录现有链接目标（失败恢复用；不存在的链接恢复时移除）。
+	orig := map[string]string{}
+	for _, p := range plans {
+		if dest, err := os.Readlink(p.link); err == nil {
+			orig[p.link] = dest
+		}
+	}
+	restoreLinks := func(applied []linkPlan) {
+		for _, p := range applied {
+			tmp := p.link + ".clu-new"
+			_ = os.Remove(tmp)
+			if old, ok := orig[p.link]; ok {
+				if err := os.Symlink(old, tmp); err == nil {
+					_ = os.Rename(tmp, p.link)
+				}
+			} else {
+				_ = os.Remove(p.link)
+			}
+		}
+	}
+	// 临时链接替换（原子 rename）：单条命令无「已删未建」窗口。
+	var applied []linkPlan
+	for _, p := range plans {
+		tmp := p.link + ".clu-new"
+		_ = os.Remove(tmp)
+		if err := os.Symlink(p.target, tmp); err != nil {
+			restoreLinks(applied)
 			core.Err(c, 500, "切换软链失败: "+err.Error())
 			return
 		}
+		if err := os.Rename(tmp, p.link); err != nil {
+			_ = os.Remove(tmp)
+			restoreLinks(applied)
+			core.Err(c, 500, "切换软链失败: "+err.Error())
+			return
+		}
+		applied = append(applied, p)
 	}
-	m.db.Model(&RuntimeInst{}).Where("lang = ?", inst.Lang).Update("is_default", false)
-	m.db.Model(&inst).Update("is_default", true)
+	// 事务更新默认记录：清旧默认与设新默认原子提交。
+	if err := m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&RuntimeInst{}).Where("lang = ?", inst.Lang).Update("is_default", false).Error; err != nil {
+			return err
+		}
+		return tx.Model(&RuntimeInst{}).Where("id = ?", inst.ID).Update("is_default", true).Error
+	}); err != nil {
+		// 数据库写失败：软链恢复原目标，各命令仍与唯一默认版本（旧版）一致。
+		restoreLinks(applied)
+		core.Err(c, 500, "默认版本记录更新失败，软链已恢复原目标: "+err.Error())
+		return
+	}
 	core.OK(c, nil)
 }
 
@@ -729,7 +792,7 @@ func (m *Module) remove(c *gin.Context) {
 		// 不能把默认软链一并删掉。
 		if inst.IsDefault {
 			for _, b := range binsFor(inst.Lang, inst.Version, vendor) {
-				_ = os.Remove(filepath.Join("/usr/local/bin", b.Link))
+				_ = os.Remove(filepath.Join(linkBinDir, b.Link))
 			}
 		}
 	}
@@ -896,7 +959,7 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 			target = found
 		}
 		_ = os.Chmod(target, 0o755)
-		link := filepath.Join("/usr/local/bin", b.Link)
+		link := filepath.Join(linkBinDir, b.Link)
 		if prev, rerr := os.Readlink(link); rerr == nil {
 			oldTargets[link] = prev
 		}
@@ -915,10 +978,27 @@ func (m *Module) installRuntime(lang, version, source string) ([]string, error) 
 		}
 		links = append(links, link)
 	}
-	m.db.Model(&RuntimeInst{}).Where("lang = ?", lang).Update("is_default", false)
-	inst := RuntimeInst{Lang: lang, Version: version, Dir: dir, IsDefault: true}
-	if err := m.db.Create(&inst).Error; err != nil {
-		return nil, fail(err)
+	// 3.4：清默认标记与新建默认记录在同一事务——数据库失败时不会出现
+	// 「旧默认已清、新默认未落」的中间态；软链同步恢复旧目标。
+	if err := m.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&RuntimeInst{}).Where("lang = ?", lang).Update("is_default", false).Error; err != nil {
+			return err
+		}
+		return tx.Create(&RuntimeInst{Lang: lang, Version: version, Dir: dir, IsDefault: true}).Error
+	}); err != nil {
+		for _, l := range processed {
+			if prev, ok := oldTargets[l]; ok {
+				tmp := l + ".clu-new"
+				_ = os.Remove(tmp)
+				if e := os.Symlink(prev, tmp); e == nil {
+					_ = os.Rename(tmp, l)
+				}
+			} else {
+				_ = os.Remove(l)
+			}
+		}
+		links = nil
+		return nil, fail(fmt.Errorf("安装记录写入失败（软链已恢复原目标）: %w", err))
 	}
 	_ = os.Remove(dir + ".claim") // 安装成功释放预占
 	return links, nil

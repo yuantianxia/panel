@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/dbbackup"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
 
@@ -899,12 +900,6 @@ func (m *Module) pgDropUser(c *gin.Context) {
 	core.OK(c, nil)
 }
 
-// dbIdentRe 备份目标库名校验（与计划任务 backup_db 一致）。
-var dbIdentRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-
-// backupFileRe 备份文件名白名单（防路径穿越）。
-var backupFileRe = regexp.MustCompile(`^db-(mysql|pg)-[A-Za-z0-9_]+-\d{8}-\d{6}\.sql\.gz$`)
-
 // shQuote shell 单引号安全包裹。
 func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -938,87 +933,19 @@ func (m *Module) backupCreate(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	if req.Engine != "mysql" && req.Engine != "pg" {
-		core.Err(c, 400, "engine 需为 mysql 或 pg")
+	job := dbbackup.Request{Engine: req.Engine, Database: req.Database}
+	if err := job.Validate(); err != nil {
+		core.Err(c, 400, err.Error())
 		return
 	}
-	if !dbIdentRe.MatchString(req.Database) {
-		core.Err(c, 400, "数据库名非法")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Minute)
+	defer cancel()
+	f, err := dbbackup.Create(ctx, m.db, m.backupsDir(), job)
+	if err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
-	// DATA-09：任务唯一暂存文件 + 完整性校验 + 成功后原子发布——同秒并发不互相覆盖，
-	// 失败残留（.tmp-*）不会出现在可恢复备份列表中。
-	final := filepath.Join(m.backupsDir(), fmt.Sprintf("db-%s-%s-%s.sql.gz", req.Engine, req.Database, time.Now().Format("20060102-150405")))
-	for n := 1; n < 100; n++ {
-		if _, e := os.Stat(final); e != nil {
-			break
-		}
-		final = filepath.Join(m.backupsDir(), fmt.Sprintf("db-%s-%s-%s-%d.sql.gz", req.Engine, req.Database, time.Now().Format("20060102-150405"), n))
-	}
-	out := fmt.Sprintf("%s.tmp-%d", final, time.Now().UnixNano())
-	var script string
-	if req.Engine == "mysql" {
-		var cfg struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			User     string `json:"user"`
-			Password string `json:"password"`
-		}
-		_ = json.Unmarshal([]byte(core.GetSetting(m.db, core.KMysqlCfg)), &cfg)
-		if cfg.Host == "" {
-			cfg.Host = "127.0.0.1"
-		}
-		if cfg.Port == 0 {
-			cfg.Port = 3306
-		}
-		if cfg.User == "" {
-			cfg.User = "root"
-		}
-		script = fmt.Sprintf("set -o pipefail\nexport MYSQL_PWD=%s\nmysqldump -h %s -P %d -u %s --single-transaction --routines --databases %s | gzip > %s",
-			shQuote(cfg.Password), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(req.Database), shQuote(out))
-	} else {
-		var cfg struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			User     string `json:"user"`
-			Password string `json:"password"`
-			SSLMode  string `json:"ssl_mode"`
-		}
-		_ = json.Unmarshal([]byte(core.GetSetting(m.db, core.KPgCfg)), &cfg)
-		if cfg.Host == "" {
-			cfg.Host = "127.0.0.1"
-		}
-		if cfg.Port == 0 {
-			cfg.Port = 5432
-		}
-		if cfg.SSLMode == "" {
-			cfg.SSLMode = "disable"
-		}
-		script = fmt.Sprintf("set -o pipefail\nexport PGPASSWORD=%s\nexport PGSSLMODE=%s\npg_dump -h %s -p %d -U %s -d %s | gzip > %s",
-			shQuote(cfg.Password), shQuote(cfg.SSLMode), shQuote(cfg.Host), cfg.Port, shQuote(cfg.User), shQuote(req.Database), shQuote(out))
-	}
-	if out2, code, err := execx.RunShell("dbmgr:backup", 20*time.Minute, script); err != nil || code != 0 {
-		_ = os.Remove(out)
-		core.Err(c, 500, fmt.Sprintf("备份失败(exit %d): %s", code, tailOf(out2)))
-		return
-	}
-	// DATA-09：压缩流完整性校验通过才发布；失败材料仅用于诊断，不进入备份列表
-	if _, code, err := execx.RunShell("dbmgr:backup-verify", 5*time.Minute, "gzip -t "+shQuote(out)); err != nil || code != 0 {
-		_ = os.Remove(out)
-		core.Err(c, 500, "备份完整性校验失败（压缩流损坏），该备份未发布")
-		return
-	}
-	if err := os.Rename(out, final); err != nil {
-		_ = os.Remove(out)
-		core.Err(c, 500, "备份发布失败: "+err.Error())
-		return
-	}
-	fi, _ := os.Stat(final)
-	var size int64
-	if fi != nil {
-		size = fi.Size()
-	}
-	core.OK(c, gin.H{"file": filepath.Base(final), "size": size})
+	core.OK(c, gin.H{"file": f.Name, "size": f.Size})
 }
 
 func (m *Module) backupList(c *gin.Context) {
@@ -1030,7 +957,7 @@ func (m *Module) backupList(c *gin.Context) {
 	}
 	out := make([]gin.H, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql.gz") {
+		if _, ok := dbbackup.Parse(e.Name()); !ok || !e.Type().IsRegular() {
 			continue
 		}
 		fi, _ := e.Info()
@@ -1053,7 +980,7 @@ func (m *Module) backupList(c *gin.Context) {
 
 func (m *Module) backupDownload(c *gin.Context) {
 	name := c.Query("file")
-	if !backupFileRe.MatchString(name) {
+	if _, ok := dbbackup.Parse(name); !ok {
 		core.Err(c, 400, "文件名非法")
 		return
 	}
@@ -1067,7 +994,7 @@ func (m *Module) backupDownload(c *gin.Context) {
 
 func (m *Module) backupDelete(c *gin.Context) {
 	name := c.Query("file")
-	if !backupFileRe.MatchString(name) {
+	if _, ok := dbbackup.Parse(name); !ok {
 		core.Err(c, 400, "文件名非法")
 		return
 	}
@@ -1093,21 +1020,12 @@ func (m *Module) backupRestore(c *gin.Context) {
 		core.Err(c, 400, "恢复会执行备份 SQL；PostgreSQL 为单事务导入（不清空现有库，冲突回滚），MySQL 按 dump 覆盖，需传 force=true 确认")
 		return
 	}
-	if !backupFileRe.MatchString(req.File) {
+	f, ok := dbbackup.Parse(req.File)
+	if !ok {
 		core.Err(c, 400, "文件名非法")
 		return
 	}
-	// 文件名格式 db-<engine>-<db>-<ts>.sql.gz
-	parts := strings.SplitN(strings.TrimSuffix(strings.TrimPrefix(req.File, "db-"), ".sql.gz"), "-", 3)
-	if len(parts) != 3 {
-		core.Err(c, 400, "文件名无法解析引擎与库名")
-		return
-	}
-	engine, database := parts[0], parts[1]
-	if !dbIdentRe.MatchString(database) {
-		core.Err(c, 400, "数据库名非法")
-		return
-	}
+	engine, database := f.Engine, f.Database
 	backupPath := filepath.Join(m.backupsDir(), req.File)
 	var script string
 	if engine == "mysql" {
