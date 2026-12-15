@@ -196,6 +196,37 @@
         { "key": "port", "label": "服务端口（1-65535，安装前做占用检测）", "def": "8080", "required": true },
         { "key": "java_xmx", "label": "JVM 堆上限（如 512m / 1g / 2g）", "def": "768m", "required": false }
       ]
+    },
+    {
+      "key": "gitea",
+      "name": "Gitea 代码托管平台",
+      "desc": "Gitea 28.4.0 自托管 Git 服务（Go 单二进制 + SQLite，systemd 托管）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；Gitea 拒绝 root 运行，自动建专用用户 git 并以该用户启服务；内置 SSH 服务不抢系统 22；app.ini 幂等改写只动 [server] 段；重复执行不重装。卸载应用不会移除 Gitea，清理: systemctl disable --now gitea && rm -rf /opt/gitea /var/lib/gitea /etc/gitea",
+      "kind": "script",
+      "version": "28.4.0",
+      "category": "开发工具",
+      "icon": "🍵",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
+      "script_sha256": "bb2c4a9e96dc6f0e5227f1a96ed59bba7c99af228a4c4ee12d4f03efe92b9dd2",
+      "params": [
+        { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
+        { "key": "http_port", "label": "HTTP 端口", "def": "3000", "required": true },
+        { "key": "ssh_port", "label": "SSH 端口（不能与 HTTP 端口相同）", "def": "222", "required": true }
+      ]
+    },
+    {
+      "key": "gogs",
+      "name": "Gogs 代码托管平台",
+      "desc": "Gogs 0.14.4 轻量自托管 Git 服务（单二进制 + SQLite，systemd 托管，配置在 /etc/gogs/conf/app.ini）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；用专用用户 git 运行；重复执行不重装。卸载应用不会移除 Gogs，清理: systemctl disable --now gogs && rm -rf /opt/gogs /var/lib/gogs /etc/gogs",
+      "kind": "script",
+      "version": "0.14.4",
+      "category": "开发工具",
+      "icon": "🐶",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
+      "script_sha256": "05a5f3411ff73316b63d44e785d677766d72318339826a1e8070d65680476882",
+      "params": [
+        { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
+        { "key": "http_port", "label": "HTTP 端口", "def": "3001", "required": true }
+      ]
     }
   ]
 }
