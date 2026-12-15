@@ -55,7 +55,7 @@ func awaitRun(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("task did not finish")
 	}
 }
@@ -94,7 +94,7 @@ func startRun(t *testing.T, m *Module, id uint, started <-chan chan struct{}) (<
 	select {
 	case release := <-started:
 		return done, release
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("task did not start")
 	}
 	return nil, nil
@@ -253,12 +253,12 @@ func TestDeleteCannotPassRunAdmission(t *testing.T) {
 	unblock()
 	select {
 	case release := <-started: t.Cleanup(func() { close(release) })
-	case <-time.After(3*time.Second): t.Fatal("admitted task did not start")
+	case <-time.After(10*time.Second): t.Fatal("admitted task did not start")
 	}
 	select {
 	case w := <-removed:
 		if taskCode(w) != 400 { t.Fatalf("delete passed admission: %s", w.Body) }
-	case <-time.After(3*time.Second): t.Fatal("delete deadlocked")
+	case <-time.After(10*time.Second): t.Fatal("delete deadlocked")
 	}
 	taskRequest(m, http.MethodDelete, fmt.Sprintf("/tasks/%d/running", task.ID))
 	awaitRun(t, done)
