@@ -21,6 +21,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 ├── catalog.json              # 应用清单
 ├── .cnb.yml                  # push / PR 门禁流水线
 ├── .ci/gate.py               # 门禁脚本：scripts/*.sh 无 {{ 残留、bash -n、script_sha256 一致
+├── .ci/stub_smoke.py         # 门禁烟测：造假检出跑 gate.py 的三态/边缘场景（手工跑，不挂 CI）
 └── scripts/                  # 安装脚本（文件名 = 清单 key）
     ├── bind-dns-panel.sh
     ├── disk-mount.sh

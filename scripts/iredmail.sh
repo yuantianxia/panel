@@ -90,7 +90,7 @@ ired_check_resources() {
 
 ired_check_tools() {
   local t
-  for t in curl tar bzip2 python3 flock systemctl sha256sum; do
+  for t in curl tar bzip2 python3 flock systemctl; do
     command -v "$t" >/dev/null || { ired_fail "缺少工具 $t。请先安装对应环境（Debian/Ubuntu: apt-get update && apt-get install -y $t；RHEL 系: dnf install -y $t）后再安装本应用"; return 1; }
   done
 }

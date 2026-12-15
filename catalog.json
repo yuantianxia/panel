@@ -74,7 +74,7 @@
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",
-      "script_sha256": "38542951fde7fb117d3d67e89d256ac097d1d34bbfb12592116917b08bbd4149",
+      "script_sha256": "d60a1672e94e905d99b227565fa75120377db3e7ae09c8f97efc0a13f05bb05a",
       "versions_url": "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/",
       "versions_param": "java_major",
       "params": [
@@ -153,7 +153,7 @@
       "category": "网络",
       "icon": "📮",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/iredmail.sh",
-      "script_sha256": "76c0584bc7d84324dc477c2a2edc382906d1f107be7010b93418d59d3e0d11dd",
+      "script_sha256": "2953aa1389aadd9bf347fa98f9a21af52c489161881a3c460146f397047ab8d7",
       "params": [
         { "key": "mail_domain", "label": "首个邮件域名（如 example.com，不能与主机名相同）", "def": "", "required": true },
         { "key": "admin_pass", "label": "管理员密码（postmaster@邮件域名，留空自动生成；仅字母/数字/_.@+*-）", "def": "" },
