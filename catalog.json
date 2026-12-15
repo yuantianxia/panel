@@ -237,7 +237,7 @@
       "category": "开发工具",
       "icon": "🪶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/forgejo.sh",
-      "script_sha256": "69939ef5be0d659117f2100530071b2ef3d4dbd3a331e938a4ee40f091d78d3e",
+      "script_sha256": "82351c9490cea7d474a2c46b6e8ed29c75995676c43ed0fa00d03a88d4759fad",
       "params": [
         { "key": "web_port", "label": "Web 端口（1-65535）", "def": "3000", "required": true },
         { "key": "ssh_port", "label": "内建 SSH 克隆端口（不能与 Web 端口相同）", "def": "2222" },

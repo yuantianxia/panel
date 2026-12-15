@@ -85,13 +85,14 @@ forgejo_user() {
   echo "==> 运行用户 $FORGEJO_USER 就绪（专用系统用户，systemd User=$FORGEJO_USER）"
 }
 
-# 校验文件摘要，返回三态：0 匹配 / 1 不匹配 / 2 校验器自身异常。
+# 校验文件摘要，返回三态：0 匹配 / 1 不匹配 / 2 校验没能完成（校验器故障，或输入不可用——两者都不是摘要不符）。
 # 调用方必须接 rc 区分后两者——不能写成 if 判真假，否则异常会被当「不匹配」吞掉，
 # 最后报成「下载失败/不可达」，根因全丢。
 forgejo_sha256() {
   local got='' rc=0
   command -v sha256sum >/dev/null || { echo "==> 校验器异常: 本机缺少 sha256sum（coreutils），无法校验下载文件" >&2; return 2; }
-  [[ -f $1 && -r $1 ]] || { echo "==> 校验器异常: 待校验文件不可读: $1" >&2; return 2; }
+  # 输入不可读先单独判：否则 sha256sum 的 rc=1 会被当成「校验器故障」报错。
+  [[ -f $1 && -r $1 ]] || { echo "==> 校验未能完成: 输入文件不存在或不可读: $1" >&2; return 2; }
   got=$(sha256sum -- "$1" 2>/dev/null) || rc=$?
   [[ $rc == 0 ]] || { echo "==> 校验器异常: sha256sum 执行失败（rc=$rc）: $1" >&2; return 2; }
   got=${got%%$'\n'*}; got=${got%% *}
@@ -114,13 +115,14 @@ forgejo_download() {
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 1200 \
     --max-filesize 536870912 -o "$out" "$url" \
     || { forgejo_fail '官方下载失败（code.forgejo.org 不可达），请检查网络后重试'; return 1; }
+  [[ -f $out && -r $out ]] || { forgejo_fail '官方下载失败（未落盘或不可读），请检查网络后重试'; return 1; }
   forgejo_sha256 "$out" "$sha" || rc=$?
   if [[ $rc == 0 ]]; then
     echo "==> SHA256 校验通过: $sha"
     return 0
   fi
   if [[ $rc == 2 ]]; then
-    forgejo_fail '本地 SHA256 校验器异常（不是下载来源的问题），已中止；先排查本机校验工具再重试'; return 1
+    forgejo_fail '本地 SHA256 校验未能完成（不是下载来源的问题），已中止；根因见上一行，先排查本机校验工具再重试'; return 1
   fi
   forgejo_fail "下载物 SHA256 与官方摘要 $sha 不符，拒绝安装"; return 1
 }
