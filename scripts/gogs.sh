@@ -29,7 +29,7 @@ gogs_arch() {
 
 gogs_tools() {
   local tool
-  for tool in curl tar python3 flock systemctl install id getent; do
+  for tool in curl tar python3 flock systemctl install id getent md5sum; do
     command -v "$tool" >/dev/null || { gogs_fail "缺少工具 $tool（请预先安装）"; return 1; }
   done
 }
@@ -66,8 +66,23 @@ gogs_open_firewall() {
   fi
 }
 
+# 校验文件摘要，返回三态：0 匹配 / 1 不匹配 / 2 校验器自身异常。
+# 调用方必须接 rc 区分后两者——不能写成 if 判真假，否则异常会被当「不匹配」吞掉，
+# 最后报成「来源不可达」，根因全丢。
+gogs_sha256() {
+  local got='' rc=0
+  command -v sha256sum >/dev/null || { echo "==> 校验器异常: 本机缺少 sha256sum（coreutils），无法校验下载文件" >&2; return 2; }
+  got=$(sha256sum -- "$1" 2>/dev/null) || rc=$?
+  [[ $rc == 0 ]] || { echo "==> 校验器异常: sha256sum 执行失败（rc=$rc）: $1" >&2; return 2; }
+  got=${got%%$'\n'*}; got=${got%% *}
+  [[ ${#got} == 64 ]] || { echo "==> 校验器异常: sha256sum 未返回有效摘要（输出: $got）" >&2; return 2; }
+  [[ $got == "$2" ]] && return 0
+  echo "  摘要不符: 期望 $2，实际 $got"
+  return 1
+}
+
 gogs_download() {
-  local sha prefix url ok='' url_path
+  local sha prefix url ok='' url_path rc=0
   case $ARCH in
     amd64) sha=$GOGS_SHA256_AMD64 ;;
     arm64) sha=$GOGS_SHA256_ARM64 ;;
@@ -78,14 +93,14 @@ gogs_download() {
     echo "==> 尝试下载: $url"
     if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 600 \
         --max-filesize 268435456 -o "$WORK/gogs.tar.gz" "$url" 2>/dev/null; then
-      if python3 - "$WORK/gogs.tar.gz" "$sha" <<'PY'
-import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    sys.exit(0 if hashlib.file_digest(f, 'sha256').hexdigest() == sys.argv[2].lower() else 1)
-PY
-      then
+      rc=0; gogs_sha256 "$WORK/gogs.tar.gz" "$sha" || rc=$?
+      if [[ $rc == 0 ]]; then
         ok=1
+        echo '  来源 SHA256 校验通过'
         break
+      elif [[ $rc == 2 ]]; then
+        gogs_fail '本地 SHA256 校验器异常（不是下载来源的问题），已中止；先排查本机校验工具再重试'
+        return 1
       fi
       echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
     else
@@ -132,6 +147,8 @@ gogs_ensure_user() {
 
 gogs_write_conf() {
   local dir
+  GOGS_CONF_MD5=''
+  [[ -f $GOGS_CONF ]] && GOGS_CONF_MD5=$(md5sum < "$GOGS_CONF" 2>/dev/null || true)
   for dir in "$GOGS_ROOT" "$GOGS_HOME" "$GOGS_CUSTOM" "$(dirname "$GOGS_CONF")"; do
     [[ ! -L $dir ]] || { gogs_fail "$dir 不得为软链接"; return 1; }
   done
@@ -241,8 +258,24 @@ gogs_main() {
   if [[ -f $GOGS_MARK && -x $GOGS_ROOT/gogs ]]; then
     echo '==> Gogs 已安装过，跳过安装（升级请先卸载本应用再重装）'
     gogs_write_conf
-    systemctl is-active --quiet gogs || systemctl start gogs >/dev/null 2>&1 || true
-    gogs_verify_service || { gogs_fail 'Gogs 已安装但服务未就绪，请查看面板脚本日志排查'; return 1; }
+    if [[ -n $GOGS_CONF_MD5 && $GOGS_CONF_MD5 != "$(md5sum < "$GOGS_CONF" 2>/dev/null || true)" ]]; then
+      echo '==> 配置已变化，重启服务使其按新参数生效'
+      systemctl restart gogs >/dev/null 2>&1 || true
+    elif systemctl is-active --quiet gogs; then
+      echo '==> 配置无变化，跳过重启'
+    else
+      echo '==> 配置无变化，服务未在运行，启动服务'
+      systemctl start gogs >/dev/null 2>&1 || true
+    fi
+    echo '==> 验证服务（等待新端口监听）'
+    for i in $(seq 1 20); do
+      gogs_verify_service && break
+      sleep 2
+    done
+    gogs_verify_service || {
+      gogs_fail 'Gogs 已安装但服务未就绪（若刚改过端口，看 systemctl status gogs 确认重启后是否起在旧端口）'
+      return 1
+    }
     gogs_credentials
     echo "==> 完成: Gogs 服务运行中，访问 http://$DOMAIN:$HTTP_PORT/"
     return 0
