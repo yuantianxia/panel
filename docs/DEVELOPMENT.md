@@ -38,6 +38,11 @@ python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
 | 参数对应 | 清单 `params` 与脚本内 `PANEL_PARAM_*` 双向一一对应（多一个少一个都算错） |
 | 登记完整 | `kind=script` 应用的 `script` 必须是本分支 raw 直链，`scripts/` 下脚本都要在清单登记 |
 
+检查对象是**`.ci/gate.py` 自己所在的那份检出**（`locate_root()`：`__file__` 上两级优先，`CNB_BUILD_WORKSPACE`
+只在它不成立时兜底）。开发容器 / 本机 shell 里 `CNB_BUILD_WORKSPACE` 常常有值并指向主工作区，
+若让环境变量优先，在副本目录里跑就会查到另一棵树、坏副本也报「通过」；两处都找不到同时含
+`scripts/` 与 `catalog.json` 的目录时直接 exit 1，不出结论。
+
 ---
 
 ## 1. 仓库定位与生效机制
