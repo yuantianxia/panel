@@ -64,13 +64,31 @@ def fail(msg):
 
 
 def load_catalog():
+    """读 catalog.json。任何解析/结构问题都记成门禁问题后返回 None（不在此 exit）。
+
+    早退会把脚本层的报错全盖掉：比如 scripts/ 空目录 + catalog.json 坏掉时，
+    只报 catalog 解析失败、看不到「scripts/ 下没有 .sh 文件」。现在两类一起报。
+    """
     try:
         with open(CATALOG, encoding="utf-8") as f:
             data = json.load(f)
+    except OSError as exc:
+        fail("catalog.json 解析失败：读不到文件（%s）" % exc)
+        return None
     except Exception as exc:  # noqa: BLE001
-        print("catalog.json 解析失败: %s" % exc)
-        sys.exit(1)
-    return data["apps"] if isinstance(data, dict) else data
+        fail("catalog.json 解析失败: %s" % exc)
+        return None
+    if not isinstance(data, dict):
+        fail('catalog.json 解析失败：顶层应为对象 {"apps": [...]}（当前: %s）' % type(data).__name__)
+        return None
+    if "apps" not in data:
+        fail('catalog.json 解析失败：缺少 apps 键（顶层应为 {"apps": [...]}）')
+        return None
+    apps = data["apps"]
+    if not isinstance(apps, list):
+        fail("catalog.json 解析失败：apps 应为数组（当前: %s）" % type(apps).__name__)
+        return None
+    return apps
 
 
 def check_placeholders():
@@ -97,6 +115,9 @@ def check_apps(apps, names):
     """只查 catalog.json 已登记的条目；返回未登记的脚本文件名。"""
     seen = set()
     for app in apps:
+        if not isinstance(app, dict):
+            fail("catalog.json 里的应用条目应为对象（当前: %s）" % type(app).__name__)
+            continue
         if app.get("kind") != "script":
             continue
         key = app.get("key", "?")
@@ -139,13 +160,18 @@ def main():
     apps = load_catalog()
     names = check_placeholders()
     check_syntax(names)
-    pending = check_apps(apps, names)
-    if MODE == "pr":
-        for name in pending:
-            print("[pr] scripts/%s 未登记，push 阶段必查" % name)
+    pending = []
+    if apps is None:
+        # catalog 读不出来就没法核对登记关系：只跳过这两类检查，脚本层照查照报。
+        print("catalog.json 不可用，跳过「已登记条目」「登记完整」检查")
     else:
-        for name in pending:
-            fail("scripts/%s 未在 catalog.json 登记" % name)
+        pending = check_apps(apps, names)
+        if MODE == "pr":
+            for name in pending:
+                print("[pr] scripts/%s 未登记，push 阶段必查" % name)
+        else:
+            for name in pending:
+                fail("scripts/%s 未在 catalog.json 登记" % name)
     registered = len(names) - len(pending)
     if problems:
         print("jiaoben 门禁未通过（%s 模式，%d 项）：" % (MODE, len(problems)))
