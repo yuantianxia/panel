@@ -28,7 +28,7 @@ gitea_arch() {
 
 gitea_tools() {
   local tool
-  for tool in curl python3 flock systemctl install id getent; do
+  for tool in curl python3 flock systemctl install id getent md5sum sha256sum; do
     command -v "$tool" >/dev/null || { gitea_fail "缺少工具 $tool（请预先安装）"; return 1; }
   done
 }
@@ -55,24 +55,44 @@ gitea_check_ports() {
 }
 
 gitea_open_firewall() {
+  # ufw/firewall-cmd 加端口均幂等，可重复调用（首装与改参重跑都走这里）。
+  # 结果记进 GITEA_FW=ufw|firewalld|none，供调用方判断要不要留痕。
   local p
+  GITEA_FW=none
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do ufw allow "$p/tcp" >/dev/null 2>&1 || true; done
-    echo '==> 已在 ufw 放行 Gitea 端口'
+    GITEA_FW=ufw
+    echo "==> 已在 ufw 放行 Gitea 端口: $HTTP_PORT/tcp $SSH_PORT/tcp"
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do
       firewall-cmd --permanent --add-port="$p/tcp" >/dev/null 2>&1 || true
       firewall-cmd --add-port="$p/tcp" >/dev/null 2>&1 || true
     done
     firewall-cmd --reload >/dev/null 2>&1 || true
+    GITEA_FW=firewalld
     echo '==> 已在 firewalld 放行 Gitea 端口'
   else
     echo "==> 未检测到生效的 ufw/firewalld，跳过本机放行；云服务器请自行在安全组放行: $HTTP_PORT,$SSH_PORT"
   fi
 }
 
+# 校验文件摘要，返回三态：0 匹配 / 1 不匹配 / 2 校验器自身异常。
+# 调用方必须接 rc 区分后两者——不能写成 if 判真假，否则异常会被当「不匹配」吞掉，
+# 最后报成「来源不可达」，根因全丢。
+gitea_sha256() {
+  local got='' rc=0
+  command -v sha256sum >/dev/null || { echo "==> 校验器异常: 本机缺少 sha256sum（coreutils），无法校验下载文件" >&2; return 2; }
+  got=$(sha256sum -- "$1" 2>/dev/null) || rc=$?
+  [[ $rc == 0 ]] || { echo "==> 校验器异常: sha256sum 执行失败（rc=$rc）: $1" >&2; return 2; }
+  got=${got%%$'\n'*}; got=${got%% *}
+  [[ ${#got} == 64 ]] || { echo "==> 校验器异常: sha256sum 未返回有效摘要（输出: $got）" >&2; return 2; }
+  [[ $got == "$2" ]] && return 0
+  echo "  摘要不符: 期望 $2，实际 $got"
+  return 1
+}
+
 gitea_download() {
-  local sha prefix url ok='' url_path
+  local sha prefix url ok='' url_path rc=0
   case $ARCH in
     amd64) sha=$GITEA_SHA256_AMD64 ;;
     arm64) sha=$GITEA_SHA256_ARM64 ;;
@@ -83,14 +103,14 @@ gitea_download() {
     echo "==> 尝试下载: $url"
     if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 600 \
         --max-filesize 268435456 -o "$WORK/gitea.xz" "$url" 2>/dev/null; then
-      if python3 - "$WORK/gitea.xz" "$sha" <<'PY'
-import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    sys.exit(0 if hashlib.file_digest(f, 'sha256').hexdigest() == sys.argv[2].lower() else 1)
-PY
-      then
+      rc=0; gitea_sha256 "$WORK/gitea.xz" "$sha" || rc=$?
+      if [[ $rc == 0 ]]; then
         ok=1
+        echo '  来源 SHA256 校验通过'
         break
+      elif [[ $rc == 2 ]]; then
+        gitea_fail '本地 SHA256 校验器异常（不是下载来源的问题），已中止；先排查本机校验工具再重试'
+        return 1
       fi
       echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
     else
@@ -130,6 +150,8 @@ gitea_ensure_user() {
 
 gitea_write_conf() {
   local dir
+  GITEA_CONF_MD5=''
+  [[ -f $GITEA_CONF ]] && GITEA_CONF_MD5=$(md5sum < "$GITEA_CONF" 2>/dev/null || true)
   for dir in "$GITEA_ROOT" "$GITEA_HOME" "$(dirname "$GITEA_CONF")"; do
     [[ ! -L $dir ]] || { gitea_fail "$dir 不得为软链接"; return 1; }
   done
@@ -252,9 +274,36 @@ gitea_main() {
 
   if [[ -f $GITEA_MARK && -x $GITEA_ROOT/gitea ]]; then
     echo '==> Gitea 已安装过，跳过安装（升级请先卸载本应用再重装）'
+    # gitea_write_conf 内部会先把改写前的 md5 存进 GITEA_CONF_MD5，改完与它比即得 diff。
     gitea_write_conf
-    systemctl is-active --quiet gitea || systemctl start gitea >/dev/null 2>&1 || true
-    gitea_verify_service || { gitea_fail 'Gitea 已安装但服务未就绪，请查看面板脚本日志排查'; return 1; }
+    if [[ -n $GITEA_CONF_MD5 && $GITEA_CONF_MD5 != "$(md5sum < "$GITEA_CONF" 2>/dev/null || true)" ]]; then
+      # 端口预检与放行防火墙必须挂在 diff 分支里：同参二跑时新端口就是本服务自己在监听，
+      # 无条件调用 check_ports 会被自己判成「已被其他进程监听」→ rc=1，幂等语义被弄坏。
+      # check_ports 未设 set -e 保护，故显式 return。
+      gitea_check_ports || return 1
+      echo '==> 新端口占用检查通过'
+      echo '==> 配置已变化，重启服务使其按新参数生效'
+      systemctl restart gitea >/dev/null 2>&1 || true
+      gitea_open_firewall
+      # 只有真在防火墙放行过才留这条痕（GITEA_FW=none 时上面已提示「跳过本机放行」，不能再谎报已放行）
+      if [ "$GITEA_FW" != none ]; then
+        echo "==> 已为新端口放行防火墙（$GITEA_FW）: $HTTP_PORT/tcp $SSH_PORT/tcp"
+      fi
+    elif systemctl is-active --quiet gitea; then
+      echo '==> 配置无变化，跳过重启'
+    else
+      echo '==> 配置无变化，服务未在运行，启动服务'
+      systemctl start gitea >/dev/null 2>&1 || true
+    fi
+    echo '==> 验证服务（等待新端口监听）'
+    for i in $(seq 1 20); do
+      gitea_verify_service && break
+      sleep 2
+    done
+    gitea_verify_service || {
+      gitea_fail 'Gitea 已安装但服务未就绪（若刚改过端口，看 systemctl status gitea 确认重启后是否起在旧端口）'
+      return 1
+    }
     gitea_credentials
     echo "==> 完成: Gitea 服务运行中，访问 http://$DOMAIN:$HTTP_PORT/"
     return 0

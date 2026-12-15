@@ -200,13 +200,13 @@
     {
       "key": "gitea",
       "name": "Gitea 代码托管平台",
-      "desc": "Gitea 28.4.0 自托管 Git 服务（Go 单二进制 + SQLite，systemd 托管）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；Gitea 拒绝 root 运行，自动建专用用户 git 并以该用户启服务；内置 SSH 服务不抢系统 22；app.ini 幂等改写只动 [server] 段；重复执行不重装。卸载应用不会移除 Gitea，清理: systemctl disable --now gitea && rm -rf /opt/gitea /var/lib/gitea /etc/gitea",
+      "desc": "Gitea 28.4.0 自托管 Git 服务（Go 单二进制 + SQLite，systemd 托管）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；Gitea 拒绝 root 运行，自动建专用用户 git 并以该用户启服务；内置 SSH 服务不抢系统 22；app.ini 幂等改写只动顶层 RUN_USER 与 [server] 段的端口/域名相关字段（其余配置原样保留）；配置有实际变化才重启服务，同参二跑不重启；重复执行不重装。卸载应用不会移除 Gitea，清理: systemctl disable --now gitea && rm -rf /opt/gitea /var/lib/gitea /etc/gitea",
       "kind": "script",
       "version": "28.4.0",
       "category": "开发工具",
       "icon": "🍵",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
-      "script_sha256": "bb2c4a9e96dc6f0e5227f1a96ed59bba7c99af228a4c4ee12d4f03efe92b9dd2",
+      "script_sha256": "04a2bcb6a6643bb114e5222f8e2b8a76a6c2880e5ffd6827b05b7735469b76b0",
       "params": [
         { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
         { "key": "http_port", "label": "HTTP 端口", "def": "3000", "required": true },
@@ -216,13 +216,13 @@
     {
       "key": "gogs",
       "name": "Gogs 代码托管平台",
-      "desc": "Gogs 0.14.4 轻量自托管 Git 服务（单二进制 + SQLite，systemd 托管，配置在 /etc/gogs/conf/app.ini）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；用专用用户 git 运行；重复执行不重装。卸载应用不会移除 Gogs，清理: systemctl disable --now gogs && rm -rf /opt/gogs /var/lib/gogs /etc/gogs",
+      "desc": "Gogs 0.14.4 轻量自托管 Git 服务（单二进制 + SQLite，systemd 托管，配置在 /etc/gogs/conf/app.ini）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；用专用用户 git 运行；app.ini 幂等改写只动顶层 RUN_USER 与 [server] 段的端口/域名相关字段；配置有实际变化才重启服务，同参二跑不重启；重复执行不重装。卸载应用不会移除 Gogs，清理: systemctl disable --now gogs && rm -rf /opt/gogs /var/lib/gogs /etc/gogs",
       "kind": "script",
       "version": "0.14.4",
       "category": "开发工具",
       "icon": "🐶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
-      "script_sha256": "05a5f3411ff73316b63d44e785d677766d72318339826a1e8070d65680476882",
+      "script_sha256": "a3ca3d87728530e368afc867e4d6e61ec57303de95c29669808b9c341b5b55c4",
       "params": [
         { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
         { "key": "http_port", "label": "HTTP 端口", "def": "3001", "required": true }
