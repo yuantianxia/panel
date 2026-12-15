@@ -76,6 +76,14 @@ export interface RuntimeLang {
   [key: string]: any
 }
 
+export interface PhpExt {
+  name: string
+  pkg: string
+  desc?: string
+  installed?: boolean
+  [key: string]: any
+}
+
 export interface AppInstanceRow {
   app: {
     id: number
@@ -247,6 +255,12 @@ export function useSoftStoreModel() {
   const [composerInstalling, setComposerInstalling] = useState(false)
   const [composerInstalled, setComposerInstalled] = useState(false)
   const [peclMirror, setPeclMirror] = useState('')
+  // PHP 扩展（按版本独立：php8.3-redis 与 php8.4-redis 是不同包，各自装卸）
+  const [extVer, extVerRef, setExtVer] = useRefState('')
+  const [extItems, setExtItems] = useState<PhpExt[]>([])
+  const [extLoading, setExtLoading] = useState(false)
+  const [extBusyName, setExtBusyName] = useState('')
+  const [extKeyword, setExtKeyword] = useState('')
 
   const disposedRef = useRef(false)
   const loadAllRef = useRef<() => Promise<void>>(async () => {})
@@ -336,6 +350,13 @@ export function useSoftStoreModel() {
     const f = rtFilter.trim().toLowerCase()
     if (!f) return list
     return list.filter((v) => v.version.toLowerCase().includes(f))
+  })()
+
+  const extVersionOptions = rtInstalled.map((i) => ({ label: 'PHP ' + i.version, value: i.version }))
+  const filteredExts = (() => {
+    const q = extKeyword.trim().toLowerCase()
+    if (!q) return extItems
+    return extItems.filter((e) => [e.name, e.pkg, e.desc].some((v) => String(v || '').toLowerCase().includes(q)))
   })()
 
   // ---- 加载 ----
@@ -795,7 +816,15 @@ export function useSoftStoreModel() {
     void loadVersions()
     if (r.key === 'nodejs') void loadRegistry()
     if (r.key === 'python') void loadPypi()
-    if (r.key === 'php') { void loadComposerInfo(); void loadPecl() }
+    if (r.key === 'php') {
+      void loadComposerInfo()
+      void loadPecl()
+      const first = r.installed?.[0]?.version || ''
+      setExtVer(first)
+      setExtItems([])
+      setExtKeyword('')
+      if (first) void loadExtensions(first)
+    }
   }
 
   const loadRegistry = async () => {
@@ -849,6 +878,11 @@ export function useSoftStoreModel() {
       const d: any = await api.post(`/runtimes/${rtLangRef.current?.key}/install`, { version: row.version, source: rtSourceRef.current }, { timeout })
       toast.success('安装完成，软链: ' + (d.links || []).join(', '))
       await reloadRuntimes()
+      // 新装 PHP 版本后扩展清单切到该版本（扩展按版本独立命名空间）
+      if (rtLangRef.current?.key === 'php') {
+        setExtVer(row.version)
+        void loadExtensions(row.version)
+      }
     } finally {
       setInstallingVer('')
     }
@@ -918,6 +952,61 @@ export function useSoftStoreModel() {
     toast.success('PECL 镜像已设置')
   }
 
+  // ---- PHP 扩展管理 ----
+  // 清单按所选版本动态枚举（服务端 apt-cache/dnf repoquery 全量返回）；
+  // 装卸超时给足 25 分钟（服务端 apt/dnf 上限 20 分钟 + 锁等待）。
+  const loadExtensions = async (ver?: string) => {
+    const v = ver || extVerRef.current
+    if (!v) return
+    setExtLoading(true)
+    try {
+      const d: any = await api.get('/runtimes/php/extensions', { params: { version: v }, timeout: 180000 })
+      setExtItems(d.items || [])
+    } finally {
+      setExtLoading(false)
+    }
+  }
+
+  const changeExtVer = (v: string) => {
+    setExtVer(v)
+    void loadExtensions(v)
+  }
+
+  const installExt = async (row: PhpExt) => {
+    if (extBusyName) return
+    setExtBusyName(row.pkg)
+    try {
+      await api.post('/runtimes/php/extensions/install', { version: extVerRef.current, pkgs: [row.pkg] }, { timeout: 1500000 })
+      toast.success(`${row.name} 已安装（PHP ${extVerRef.current}，运行中的 FPM 已重启生效）`)
+      await loadExtensions()
+    } finally {
+      setExtBusyName('')
+    }
+  }
+
+  const removeExt = async (row: PhpExt) => {
+    if (extBusyName) return
+    try {
+      await confirmBox({
+        title: '卸载扩展',
+        content: `确认从 PHP ${extVerRef.current} 卸载 ${row.pkg}？仅影响该版本，其他 PHP 版本不受影响。`,
+        okText: '卸载',
+        cancelText: '取消',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    setExtBusyName(row.pkg)
+    try {
+      await api.post('/runtimes/php/extensions/remove', { version: extVerRef.current, pkgs: [row.pkg] }, { timeout: 1500000 })
+      toast.success(`${row.name} 已卸载`)
+      await loadExtensions()
+    } finally {
+      setExtBusyName('')
+    }
+  }
+
   // ---- 生命周期 ----
   // 首次加载走 setTimeout(0)：StrictMode 下 mount→cleanup→mount 同步连发，
   // 若同步调用 loadAll，第一趟请求被 cleanup 打断、第二趟空转一轮。
@@ -950,6 +1039,8 @@ export function useSoftStoreModel() {
     installingVer, rtFilterMode, setRtFilterMode, npmRegistry, setNpmRegistry, regLoading,
     pypiIndex, setPypiIndex, pypiLoading, composerUrl, setComposerUrl, composerLoading, composerInstalling,
     composerInstalled, peclMirror, setPeclMirror,
+    extVer, extItems, extLoading, extBusyName, extKeyword, setExtKeyword,
+    extVersionOptions, filteredExts, changeExtVer, loadExtensions, installExt, removeExt,
     filteredRuntimes, openRt, loadVersions, installVer, setDefault, setDefaultById, rmRuntime,
     saveRegistry, savePypi, saveComposer, installComposer, savePecl,
     rtInstalled, rtInstalledOptions, defaultInstId, filteredVersions

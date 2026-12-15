@@ -601,6 +601,9 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/:lang/composer/install", m.installComposer)
 	g.GET("/:lang/pecl", m.getPecl)
 	g.POST("/:lang/pecl", m.setPecl)
+	g.GET("/:lang/extensions", m.listExtensions)
+	g.POST("/:lang/extensions/install", func(c *gin.Context) { m.mutateExtensions(c, "install") })
+	g.POST("/:lang/extensions/remove", func(c *gin.Context) { m.mutateExtensions(c, "remove") })
 	g.POST("/:lang/install", m.install)
 	g.POST("/:lang/set-default", m.setDefault)
 	g.DELETE("/:id", m.remove)
@@ -1391,9 +1394,9 @@ const hostsFile = "/etc/hosts"
 var ipv4Re = regexp.MustCompile(`^(\d{1,3}\.){3}\d{1,3}$`)
 
 // dohJSONEndpoints 服务器自身 DNS 解析失败时的兜底：国内公共 DoH 直连 IP 的 JSON API
-//（不依赖系统 DNS，两端 Accept 头不限均可返回 JSON，2026-12-15 实测）。
+// （不依赖系统 DNS，两端 Accept 头不限均可返回 JSON，2026-12-15 实测）。
 var dohJSONEndpoints = []string{
-	"https://223.5.5.5/resolve?name=%s&type=A",       // AliDNS
+	"https://223.5.5.5/resolve?name=%s&type=A",      // AliDNS
 	"https://120.53.53.53/dns-query?name=%s&type=A", // DNSPod
 }
 
@@ -1816,6 +1819,253 @@ func (m *Module) setPecl(c *gin.Context) {
 	core.OK(c, gin.H{"mirror": host})
 }
 
+// ---- PHP 扩展管理 ----
+// 不做精选目录：可用清单从 apt-cache/dnf repoquery 全量动态枚举（所有扩展都能看到、都能装），
+// 扩展按 PHP 版本独立安装——php8.3-redis 与 php8.4-redis 是不同包，各自装卸互不影响。
+
+// phpExtsInfra SAPI/工具链等基础设施包（非扩展），不展示、不可装卸。
+var phpExtsInfra = map[string]bool{
+	"fpm": true, "cli": true, "cgi": true, "phpdbg": true, "dbg": true,
+	"dev": true, "devel": true, "common": true, "readline": true, "config": true, "lint": true,
+}
+
+// phpExtSegmentRe 扩展段字符集（php{ver}- 后缀 / 集合包末段），杜绝拼包名注入面。
+var phpExtSegmentRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]{0,63}$`)
+
+// phpExtInfraSuffix 包名末段（php8.3-fpm→fpm、php-pecl-redis5→redis5）是否基础设施。
+func phpExtInfraSuffix(pkg string) bool {
+	suffix := pkg
+	if i := strings.LastIndex(pkg, "-"); i >= 0 {
+		suffix = pkg[i+1:]
+	}
+	return phpExtsInfra[suffix]
+}
+
+// sortedKeys map 键排序输出（扩展清单稳定展示顺序）。
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// phpValidateExtPkgs 校验安装/卸载包名严格落在该版本 PHP 包命名空间内，非法返回 nil。
+func phpValidateExtPkgs(osID, version string, pkgs []string) []string {
+	out := make([]string, 0, len(pkgs))
+	if osID == "ubuntu" || osID == "debian" {
+		re := regexp.MustCompile(`^php` + regexp.QuoteMeta(version) + `-` + phpExtSegmentRe.String()[1:] + `$`)
+		for _, p := range pkgs {
+			if !re.MatchString(p) || phpExtInfraSuffix(p) {
+				return nil
+			}
+			out = append(out, p)
+		}
+		return out
+	}
+	for _, p := range pkgs {
+		if !strings.HasPrefix(p, "php") || !phpExtSegmentRe.MatchString(p) || phpExtInfraSuffix(p) {
+			return nil
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// listExtensions 指定 PHP 版本的全量扩展清单 + 安装状态。
+// Debian/Ubuntu：apt-cache 动态枚举 php{ver}-*（sury 仓库内所有扩展包），dpkg-query 实查已装；
+// RHEL/Remi：dnf repoquery 枚举模块流 php-*/php-pecl-* 与集合包 phpNN-php-*（按版本前缀过滤），rpm 实查已装。
+func (m *Module) listExtensions(c *gin.Context) {
+	if c.Param("lang") != "php" {
+		core.Err(c, 400, "仅 PHP 支持扩展管理")
+		return
+	}
+	version := c.Query("version")
+	if !phpVerRe.MatchString(version) {
+		core.Err(c, 400, "版本号非法")
+		return
+	}
+	if goruntime.GOOS != "linux" {
+		core.Err(c, 400, "扩展管理仅支持在 Linux 服务器上执行")
+		return
+	}
+	osID, _, _ := osRelease()
+	type extRow struct {
+		Name      string `json:"name"`
+		Pkg       string `json:"pkg"`
+		Desc      string `json:"desc"`
+		Installed bool   `json:"installed"`
+	}
+	var items []extRow
+	switch osID {
+	case "ubuntu", "debian":
+		installed := map[string]bool{}
+		if out, _, err := execx.Run("runtime", 30*time.Second, "dpkg-query", "-W", "-f=${binary:Package}\\t${db:Status-Status}\\n", "php"+version+"-*"); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				parts := strings.Split(strings.TrimSpace(line), "\t")
+				if len(parts) != 2 || parts[1] != "installed" {
+					continue
+				}
+				name := strings.TrimPrefix(parts[0], "php"+version+"-")
+				if !phpExtsInfra[name] {
+					installed[name] = true
+				}
+			}
+		}
+		pat := "^php" + regexp.QuoteMeta(version) + "-"
+		out, _, err := execx.Run("runtime", 60*time.Second, "apt-cache", "search", "--names-only", pat)
+		if err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				nameDesc := strings.SplitN(strings.TrimSpace(line), " - ", 2)
+				if len(nameDesc) != 2 {
+					continue
+				}
+				pkgName := nameDesc[0]
+				// apt-cache 还会按源码包名匹配（libapache2-mod-php8.3、libphp8.3-embed），
+				// 只保留真实以 php{ver}- 开头的二进制扩展包，调试符号包一并剔除
+				if !strings.HasPrefix(pkgName, "php"+version+"-") ||
+					strings.HasSuffix(pkgName, "-dbgsym") || strings.HasSuffix(pkgName, "-dbg") {
+					continue
+				}
+				name := strings.TrimPrefix(pkgName, "php"+version+"-")
+				if !phpExtSegmentRe.MatchString(name) || phpExtsInfra[name] {
+					continue
+				}
+				items = append(items, extRow{Name: name, Pkg: pkgName, Desc: strings.TrimSpace(nameDesc[1]), Installed: installed[name]})
+				delete(installed, name)
+			}
+		}
+		for _, name := range sortedKeys(installed) {
+			items = append(items, extRow{Name: name, Pkg: "php" + version + "-" + name, Desc: "已安装", Installed: true})
+		}
+	default:
+		installed := map[string]bool{}
+		if out, _, err := execx.Run("runtime", 30*time.Second, "rpm", "-qa", "--qf", "%{NAME}\\n", "php-*"); err == nil {
+			for _, n := range strings.Fields(out) {
+				if !phpExtInfraSuffix(n) {
+					installed[n] = true
+				}
+			}
+		}
+		verJoin := strings.ReplaceAll(version, ".", "")
+		collRe := regexp.MustCompile(`^php\d+-php-(.+)$`)
+		out, _, err := execx.Run("runtime", 120*time.Second, "dnf", "-q", "repoquery", "--qf", "%{name}|%{summary}\\n", "php-*", "php-pecl-*")
+		if err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				parts := strings.SplitN(strings.TrimSpace(line), "|", 2)
+				if len(parts) != 2 {
+					continue
+				}
+				pkg, desc := parts[0], strings.TrimSpace(parts[1])
+				if phpExtInfraSuffix(pkg) {
+					continue
+				}
+				name := pkg
+				// 集合命名 php83-php-redis → 展示名 redis，仅保留当前版本分支
+				if m := collRe.FindStringSubmatch(pkg); m != nil {
+					if !strings.HasPrefix(pkg, "php"+verJoin+"-php-") {
+						continue
+					}
+					name = m[1]
+				}
+				items = append(items, extRow{Name: name, Pkg: pkg, Desc: desc, Installed: installed[pkg]})
+				delete(installed, pkg)
+			}
+		}
+		for _, pkg := range sortedKeys(installed) {
+			items = append(items, extRow{Name: pkg, Pkg: pkg, Desc: "已安装", Installed: true})
+		}
+	}
+	if items == nil {
+		items = []extRow{}
+	}
+	core.OK(c, gin.H{"version": version, "items": items})
+}
+
+// mutateExtensions 扩展安装/卸载共用：包名空间校验 → apt/dnf（带锁等待）→ 重启 FPM。
+// op=install 装；op=remove 卸（apt 用 purge 清配置，dnf 用 remove）。
+func (m *Module) mutateExtensions(c *gin.Context, op string) {
+	if c.Param("lang") != "php" {
+		core.Err(c, 400, "仅 PHP 支持扩展管理")
+		return
+	}
+	if goruntime.GOOS != "linux" {
+		core.Err(c, 400, "扩展管理仅支持在 Linux 服务器上执行")
+		return
+	}
+	var req struct {
+		Version string   `binding:"required"`
+		Pkgs    []string `binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	if !phpVerRe.MatchString(req.Version) {
+		core.Err(c, 400, "版本号非法")
+		return
+	}
+	if len(req.Pkgs) == 0 || len(req.Pkgs) > 32 {
+		core.Err(c, 400, "单次操作 1~32 个扩展")
+		return
+	}
+	osID, _, _ := osRelease()
+	pkgs := phpValidateExtPkgs(osID, req.Version, req.Pkgs)
+	if pkgs == nil {
+		core.Err(c, 400, "存在非法的扩展包名")
+		return
+	}
+	// 与版本安装共用 "php" 互斥键：apt 独占，装扩展和装版本不能并行
+	if _, busy := m.rtBusy.LoadOrStore("php", struct{}{}); busy {
+		core.Err(c, 409, "PHP 已有安装任务进行中，请稍候")
+		return
+	}
+	defer m.rtBusy.Delete("php")
+	var name string
+	var args []string
+	if osID == "ubuntu" || osID == "debian" {
+		aptVerb := "purge"
+		if op == "install" {
+			aptVerb = "install"
+		}
+		name = "env"
+		args = []string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600", aptVerb, "-y"}
+	} else {
+		name = "dnf"
+		args = []string{op, "-y"}
+	}
+	args = append(args, pkgs...)
+	if out, code, err := execx.Run("runtime:php", 20*time.Minute, name, args...); err != nil {
+		opZh := "安装"
+		if op != "install" {
+			opZh = "卸载"
+		}
+		core.Err(c, 500, fmt.Sprintf("扩展%s失败(exit %d): %s", opZh, code, tailOf(out)))
+		return
+	}
+	m.restartFPMIfActive(osID, req.Version)
+	opZh := "安装"
+	if op != "install" {
+		opZh = "卸载"
+	}
+	slog.Info("PHP 扩展已"+opZh, "version", req.Version, "exts", strings.Join(pkgs, ","), "by", c.GetString("user"))
+	core.OK(c, gin.H{"version": req.Version, "pkgs": pkgs})
+}
+
+// restartFPMIfActive 扩展装卸后重启运行中的 FPM 使扩展生效；服务未运行则无需动作。
+func (m *Module) restartFPMIfActive(osID, version string) {
+	unit := "php" + version + "-fpm"
+	if osID != "ubuntu" && osID != "debian" {
+		unit = "php-fpm"
+	}
+	if out, _, err := execx.Run("runtime", 10*time.Second, "systemctl", "is-active", unit); err != nil || strings.TrimSpace(out) != "active" {
+		return
+	}
+	if _, code, err := execx.Run("runtime", 120*time.Second, "systemctl", "restart", unit); err != nil || code != 0 {
+		slog.Warn("PHP-FPM 重启失败（扩展需手动重启后生效）", "unit", unit)
+	}
+}
 
 // applyFPMLightweight 小内存机（≤4GB）PHP-FPM 安装后轻量化：
 // www.conf 的 pm 改 ondemand（worker 零常驻，请求触发、空闲 10s 回收）。

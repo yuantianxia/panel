@@ -167,6 +167,8 @@ var opRules = []struct {
 	{regexp.MustCompile(`^POST /api/runtimes/php/composer$`), "设置 Composer 源"},
 	{regexp.MustCompile(`^POST /api/runtimes/php/composer/install$`), "安装 Composer"},
 	{regexp.MustCompile(`^POST /api/runtimes/php/pecl$`), "设置 PECL 源"},
+	{regexp.MustCompile(`^POST /api/runtimes/php/extensions/install$`), "安装 PHP 扩展"},
+	{regexp.MustCompile(`^POST /api/runtimes/php/extensions/remove$`), "卸载 PHP 扩展"},
 	{regexp.MustCompile(`^POST /api/runtimes/[^/]+/pypi$`), "设置 pypi 源"},
 	{regexp.MustCompile(`^POST /api/runtimes/[^/]+/registry$`), "设置 npm registry"},
 	{regexp.MustCompile(`^POST /api/sites$`), "创建网站"},

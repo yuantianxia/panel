@@ -11,7 +11,7 @@ import { fmtTime } from '../../utils'
 import {
   composerSelectOptions, isSecretParam, kindLabel, paramOptions, peclSelectOptions, pypiSelectOptions,
   registrySelectOptions, rtModeOptions, sourceLabel, useSoftStoreModel,
-  type AppInstanceRow, type AppSourceRow, type RuntimeInstalled, type StoreTab
+  type AppInstanceRow, type AppSourceRow, type PhpExt, type RuntimeInstalled, type StoreTab
 } from './useSoftStoreModel'
 
 // 旧 UiChip 等价：小号描边徽标（default=中性灰 / ok=成功绿），mono 用等宽字体
@@ -184,6 +184,30 @@ export default function SoftStorePage() {
           <Button type="danger-ghost" size="sm" onClick={() => void model.rmRuntime(row)}>卸载</Button>
         </div>
       )
+    }
+  ]
+
+  // PHP 扩展清单（按所选版本动态枚举，php8.3-redis 与 php8.4-redis 是独立包）
+  const extColumns: DataTableColumn<PhpExt>[] = [
+    {
+      key: 'name', header: '扩展', width: 170, cell: (row) => (
+        <span className="inline-flex items-center gap-1.5">
+          <b className="font-mono">{row.name}</b>
+          {row.installed ? <Chip tone="ok">已装</Chip> : null}
+        </span>
+      )
+    },
+    { key: 'pkg', header: '包名', width: 200, cell: (row) => <span className="block max-w-full truncate font-mono text-muted" title={row.pkg}>{row.pkg}</span> },
+    { key: 'desc', header: '说明', cell: (row) => <span className="block max-w-full truncate text-xs text-muted" title={row.desc}>{row.desc || '-'}</span> },
+    {
+      key: 'actions', header: '操作', width: 90, align: 'end', cell: (row) => {
+        const busyOther = !!model.extBusyName && model.extBusyName !== row.pkg
+        return row.installed ? (
+          <Button size="sm" type="danger-ghost" disabled={busyOther} loading={model.extBusyName === row.pkg} onClick={() => void model.removeExt(row)}>卸载</Button>
+        ) : (
+          <Button size="sm" type="primary" disabled={busyOther} loading={model.extBusyName === row.pkg} onClick={() => void model.installExt(row)}>安装</Button>
+        )
+      }
     }
   ]
 
@@ -759,6 +783,33 @@ export default function SoftStorePage() {
           emptyTitle="尚未安装任何版本"
           ariaLabel="已安装运行时"
         />
+
+        {model.rtLang?.key === 'php' ? (
+          <Sec title={`扩展管理${model.extItems.length ? `（${model.extItems.length}）` : ''}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <SelectField
+                className="w-[170px]"
+                value={model.extVer}
+                options={model.extVersionOptions}
+                onChange={(value) => model.changeExtVer(String(value))}
+                ariaLabel="扩展目标 PHP 版本"
+              />
+              <Input className="w-[190px]" value={model.extKeyword} onChange={model.setExtKeyword} placeholder="搜索扩展" aria-label="搜索扩展" />
+              <Button size="sm" icon={RefreshCw} loading={model.extLoading} onClick={() => void model.loadExtensions()}>刷新</Button>
+              <span className="text-xs text-muted">扩展按版本独立安装，仅作用于所选 PHP 版本</span>
+            </div>
+            <div className="max-h-[300px] overflow-y-auto">
+              <DataTable
+                columns={extColumns}
+                rows={model.filteredExts}
+                rowKey={(row) => row.pkg}
+                loading={model.extLoading}
+                emptyTitle={model.extVer ? '没有匹配的扩展' : '请先安装 PHP 版本'}
+                ariaLabel="PHP 扩展"
+              />
+            </div>
+          </Sec>
+        ) : null}
       </Drawer>
 
       {/* 页级首屏加载遮罩（旧 v-loading="loading && !booted"） */}

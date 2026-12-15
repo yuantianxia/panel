@@ -93,6 +93,49 @@ func TestVersionNumsGreater(t *testing.T) {
 	}
 }
 
+func TestPhpValidateExtPkgs(t *testing.T) {
+	// 合法：该版本命名空间内的扩展包
+	if got := phpValidateExtPkgs("debian", "8.3", []string{"php8.3-redis", "php8.3-xdebug"}); len(got) != 2 {
+		t.Fatalf("合法包名应通过: %v", got)
+	}
+	// 版本前缀不符 / 逃逸命名空间 / 基础设施包 → 整体拒绝
+	if phpValidateExtPkgs("debian", "8.3", []string{"php8.4-redis"}) != nil {
+		t.Fatal("他版本前缀应拒绝")
+	}
+	if phpValidateExtPkgs("debian", "8.3", []string{"php8.3-fpm"}) != nil {
+		t.Fatal("基础设施包 fpm 应拒绝")
+	}
+	if phpValidateExtPkgs("debian", "8.3", []string{"curl"}) != nil {
+		t.Fatal("命名空间外包名应拒绝")
+	}
+	if got := phpValidateExtPkgs("rocky", "", []string{"php-pecl-redis5"}); len(got) != 1 {
+		t.Fatalf("RHEL pecl 包名应通过: %v", got)
+	}
+	if phpValidateExtPkgs("rocky", "", []string{"bash"}) != nil {
+		t.Fatal("RHEL 非 php 前缀应拒绝")
+	}
+}
+
+func TestPhpExtInfraSuffix(t *testing.T) {
+	for _, pkg := range []string{"php8.3-fpm", "php-fpm", "php8.3-cli", "php-devel", "php8.3-common", "php8.3-readline"} {
+		if !phpExtInfraSuffix(pkg) {
+			t.Fatalf("%s 应判定为基础设施", pkg)
+		}
+	}
+	for _, pkg := range []string{"php8.3-redis", "php-pecl-redis5", "php8.3-xdebug"} {
+		if phpExtInfraSuffix(pkg) {
+			t.Fatalf("%s 不应判定为基础设施", pkg)
+		}
+	}
+}
+
+func TestSortedKeys(t *testing.T) {
+	got := sortedKeys(map[string]bool{"b": true, "a": true, "c": true})
+	if len(got) != 3 || got[0] != "a" || got[2] != "c" {
+		t.Fatalf("排序错误: %v", got)
+	}
+}
+
 func TestFirstIPv4Answer(t *testing.T) {
 	// 2026-12-15 实测 packages.sury.org 应答：CNAME 链 + A 记录
 	data := []byte(`{"Status":0,"Question":{"name":"packages.sury.org.","type":1},"Answer":[{"name":"packages.sury.org.","type":5,"TTL":3600,"data":"dualstack.t.sni.global.fastly.net."},{"name":"dualstack.t.sni.global.fastly.net.","type":1,"TTL":60,"data":"140.248.167.52"}]}`)
