@@ -241,6 +241,17 @@ func (e Engine) Action(action string) (string, error) {
 	return "", nil
 }
 
+// ResetFailed 清除 systemd 的 failed 状态（failed → inactive，纯簿记复位，
+// 不触碰进程）。引擎刻意保持停止（如端口由其他受管引擎提供服务）时清掉
+// 历史失败标记，避免 failed 陈旧态长期挂在服务列表里。
+func (e Engine) ResetFailed() error {
+	_, code, err := execx.Run("websrv", 10*time.Second, "systemctl", "reset-failed", e.Unit)
+	if err != nil || code != 0 {
+		return fmt.Errorf("%s reset-failed 失败(exit %d)", e.Unit, code)
+	}
+	return nil
+}
+
 // CheckConfig 校验全量配置（nginx -t / caddy validate / apache configtest）。
 func (e Engine) CheckConfig() (string, error) {
 	var bin string

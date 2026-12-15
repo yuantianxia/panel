@@ -443,6 +443,17 @@ func (m *Module) reloadCertEngine(name string) {
 	}
 	running, known := e.Active()
 	if known && !running {
+		if others := websrv.ActiveOthers(e.Name); len(others) > 0 {
+			// 80/443 正由其他受管引擎提供服务（多引擎共存，用户已选择对方）：
+			// 启动必撞端口冲突，徒劳尝试只会留下 failed 陈旧态——清除历史
+			// 失败标记并如实归因，不进启动路径
+			if ferr := e.ResetFailed(); ferr != nil {
+				slog.Warn("引擎 failed 状态清除失败", "engine", e.Label, "err", ferr)
+			}
+			slog.Warn("证书更新后引擎未运行：80/443 正由 "+strings.Join(others, "、")+
+				" 提供服务（多引擎共存），保持停止；绑定站点服务未恢复，如需切换请在网站管理中操作", "engine", e.Label)
+			return
+		}
 		if _, serr := e.Action("start"); serr != nil {
 			slog.Warn("证书更新后引擎未运行且自动启动失败，站点/反代服务未恢复，需人工检查", "engine", e.Label, "err", serr)
 		} else if r2, k2 := e.Active(); k2 && r2 {
