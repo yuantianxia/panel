@@ -55,9 +55,13 @@ gitea_check_ports() {
 }
 
 gitea_open_firewall() {
+  # ufw/firewall-cmd 加端口均幂等，可重复调用（首装与改参重跑都走这里）。
+  # 结果记进 GITEA_FW=ufw|firewalld|none，供调用方判断要不要留痕。
   local p
+  GITEA_FW=none
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do ufw allow "$p/tcp" >/dev/null 2>&1 || true; done
+    GITEA_FW=ufw
     echo "==> 已在 ufw 放行 Gitea 端口: $HTTP_PORT/tcp $SSH_PORT/tcp"
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do
@@ -65,6 +69,7 @@ gitea_open_firewall() {
       firewall-cmd --add-port="$p/tcp" >/dev/null 2>&1 || true
     done
     firewall-cmd --reload >/dev/null 2>&1 || true
+    GITEA_FW=firewalld
     echo '==> 已在 firewalld 放行 Gitea 端口'
   else
     echo "==> 未检测到生效的 ufw/firewalld，跳过本机放行；云服务器请自行在安全组放行: $HTTP_PORT,$SSH_PORT"
@@ -280,7 +285,10 @@ gitea_main() {
       echo '==> 配置已变化，重启服务使其按新参数生效'
       systemctl restart gitea >/dev/null 2>&1 || true
       gitea_open_firewall
-      echo "==> 已为新端口放行防火墙: $HTTP_PORT/tcp $SSH_PORT/tcp"
+      # 只有真在防火墙放行过才留这条痕（GITEA_FW=none 时上面已提示「跳过本机放行」，不能再谎报已放行）
+      if [ "$GITEA_FW" != none ]; then
+        echo "==> 已为新端口放行防火墙（$GITEA_FW）: $HTTP_PORT/tcp $SSH_PORT/tcp"
+      fi
     elif systemctl is-active --quiet gitea; then
       echo '==> 配置无变化，跳过重启'
     else
