@@ -30,6 +30,7 @@ export interface IssueForm {
   email: string
   staging: boolean
   ca: string
+  ca_dir: string // ca=custom 时的 ACME 目录 URL
   eab_kid: string
   eab_hmac: string
   challenge: string
@@ -40,7 +41,7 @@ export interface IssueForm {
 }
 
 const initialIssue: IssueForm = {
-  domains: '', email: '', staging: true, ca: 'letsencrypt', eab_kid: '', eab_hmac: '',
+  domains: '', email: '', staging: true, ca: 'letsencrypt', ca_dir: '', eab_kid: '', eab_hmac: '',
   challenge: 'http01', dns_mode: 'account', dns_account_id: '', dns_provider: 'alidns', dns_fields: {}
 }
 
@@ -282,6 +283,9 @@ export function useCertsModel() {
 
   const doIssue = async () => {
     if (!issue.domains || !issue.email) return toast.warning('请填写域名与邮箱')
+    // 自定义 CA：目录 URL 必填（服务端也有预检校验）
+    const customCA = issue.ca === 'custom'
+    if (customCA && !issue.ca_dir.trim()) return toast.warning('自定义 CA 需填写 ACME 目录 URL')
     // WEB-11：DNS-01 必须把凭据来源送到接口（账户引用或手填凭据二选一），
     // 其他挑战类型不发送无关 DNS 秘密；IP 证书不支持 DNS-01。
     const dnsChallenge = !isIPCert && issue.challenge === 'dns01'
@@ -293,6 +297,7 @@ export function useCertsModel() {
         domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
         ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
         challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge,
+        ...(customCA ? { ca_dir: issue.ca_dir.trim() } : {}),
         ...(dnsChallenge
           ? issue.dns_mode === 'account'
             ? { dns_account_id: Number(issue.dns_account_id) } // 引用制：凭据后端运行时读取，不发明文

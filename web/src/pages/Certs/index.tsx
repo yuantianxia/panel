@@ -96,6 +96,11 @@ export default function CertsPage() {
           <FormField label="证书 CA" help={model.curCA?.doc}>
             <SelectField options={model.options.ca} value={model.issue.ca} onChange={(value) => model.updateIssue('ca', String(value))} />
           </FormField>
+          {model.issue.ca === 'custom' ? (
+            <FormField label="ACME 目录 URL" help="自建/私有 ACME 服务（step-ca、certify 等）的 directory 地址；服务使用私有 TLS 证书时自动跳过校验；测试环境开关对该目录无效。">
+              <Input value={model.issue.ca_dir} onChange={(value) => model.updateIssue('ca_dir', value)} className="font-mono text-xs" placeholder="https://acme.example.com/directory" />
+            </FormField>
+          ) : null}
           <FormField label="域名 / IP">
             <Input value={model.issue.domains} onChange={(value) => model.updateIssue('domains', value)} placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）" className="font-mono text-xs" />
           </FormField>

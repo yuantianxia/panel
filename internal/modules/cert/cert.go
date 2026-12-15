@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -21,6 +22,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,7 +82,8 @@ type certMeta struct {
 	Source       string    `json:"source"` // upload | acme
 	Email        string    `json:"email,omitempty"`
 	Staging      bool      `json:"staging,omitempty"`
-	CA           string    `json:"ca,omitempty"`     // ACME CA（letsencrypt/zerossl/google/sslcom/litessl）
+	CA           string    `json:"ca,omitempty"`     // ACME CA（letsencrypt/zerossl/google/sslcom/litessl/custom）
+	CADir        string    `json:"ca_dir,omitempty"` // 自定义 ACME 目录 URL（仅 ca=custom，续期沿用）
 	Challenge    string    `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
 	EABKid       string    `json:"eab_kid,omitempty"` // EAB KeyID（续期沿用）
 	EABHmac      string    `json:"eab_hmac,omitempty"`
@@ -520,6 +524,8 @@ var CA_PROVIDERS = []caSpec{
 		Doc: "EAB 可选：首次注册后 SSL.com 会邮件发送 EAB 凭据，填入可关联账户；需在 SSL.com 完善账单资料"},
 	{ID: "litessl", Name: "LiteSSL（亚数 TrustAsia 免费 DV）", Dir: "https://acme.litessl.com/acme/v2/directory", EAB: "required",
 		Doc: "需在 FreeSSL.cn「证书自动化 → ACME 账户管理」获取 EAB KeyID 与 HMAC Key"},
+	{ID: "custom", Name: "自定义 ACME 目录", EAB: "optional",
+		Doc: "填入自建/私有 ACME 服务的 directory 地址（step-ca、certify、ACME-Server-UI 等）；服务用私有 TLS 证书时自动跳过校验；EAB 视服务而定"},
 }
 
 // FindCA 按 ID 取 CA 定义（空/未知回退 Let's Encrypt）。
@@ -532,6 +538,17 @@ func FindCA(id string) *caSpec {
 		}
 	}
 	return &CA_PROVIDERS[0]
+}
+
+// validateCADir 自定义 ACME 目录 URL 校验：必须是结构合法的 http(s) 地址且带主机名。
+// 目录地址由管理员显式配置（面板自身会向其提交账户密钥与订单），scheme 仅约束格式；
+// 内网纯 http 的自建 ACME 服务也允许。
+func validateCADir(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("ACME 目录 URL 非法（应为 https://host/directory 形式）")
+	}
+	return nil
 }
 
 // casMeta 前端 CA 选择元数据。
@@ -1081,7 +1098,7 @@ func (m *Module) IssuePublicCert(domain, email string) (string, error) {
 	if err := os.MkdirAll(m.acmeDir(), 0o700); err == nil {
 		core.SetSetting(m.db, core.KPanelTLSBinding, domain)
 	}
-	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true)
+	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true, "")
 }
 
 // certIntents 同域签发意图版本（CLOUD-17）：发布前核验发起请求仍是当前意图——
@@ -1154,9 +1171,10 @@ func obtainWithRetry(obtain func() (*certificate.Resource, error)) (*certificate
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
 // ca 为空默认 Let's Encrypt；EAB（kid/hmac）仅注册新账户时使用，已注册账户自动忽略。
 // challenge：http01（默认，占 80）/ tlsalpn01（占 443）/ dns01（仅域名，不支持 IP）。
+// caDir 仅 ca=custom 时生效：自定义 ACME 目录 URL（签发时校验，续期沿用 meta.CADir）。
 // IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
 // panelTLS：面板 HTTPS 用证书（自动续期后回写面板证书文件）。
-func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool) (string, error) {
+func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool, caDir string) (string, error) {
 	// DNS-01 凭据不可用拦截：CLOUD-08 引用制 DNS-01 证书续期时账户凭据读取失败且
 	// 无签发时快照，renewDnsCfg 返回 nil——不拦截会退化走 HTTP-01：泛域名 HTTP-01
 	// 必败，且 nginx 80 让位白折腾。显式报错走续期失败通知 + 30 分钟退避重试。
@@ -1200,20 +1218,37 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	// CLOUD-15：先确定实际生效目录，账户文件按该目录分区——staging/生产/Google
 	// 两套目录各自独立账户，测试账户 URI 不再被复用到生产目录。
-	caDir := spec.Dir
+	// 自定义 CA：目录取传入 URL（无 staging 概念），账户文件同样按目录哈希分区。
+	effDir := spec.Dir
 	if staging && spec.DirStage != "" {
-		caDir = spec.DirStage
+		effDir = spec.DirStage
+	}
+	if spec.ID == "custom" {
+		effDir = strings.TrimSpace(caDir)
+		if err := validateCADir(effDir); err != nil {
+			return "", err
+		}
 	}
 	// CLOUD-16：账户加载/注册/保存全程串行——并发首次创建会分叉账户身份
 	//（仅在写 json 时加锁不能恢复已分叉的身份）；锁不含后续证书签发。
 	acmeMu.Lock()
-	u, err := m.ensureAccount(caDir, email, eabKid, eabHmac)
+	u, err := m.ensureAccount(effDir, email, eabKid, eabHmac)
 	if err != nil {
 		acmeMu.Unlock()
 		return "", err
 	}
 	cfg := lego.NewConfig(u)
-	cfg.CADirURL = caDir
+	cfg.CADirURL = effDir
+	// 自建/私有 ACME 服务常用私有根签发的 TLS 证书（step-ca 等），系统信任库
+	// 不含其根——管理员显式配置的目录地址，跳过校验避免不可用（ACME 协议本身
+	// 由 JWS 账户密钥与订单防篡改）。
+	if spec.ID == "custom" {
+		if tr, ok := cfg.HTTPClient.Transport.(*http.Transport); ok {
+			tr = tr.Clone()
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
+			cfg.HTTPClient.Transport = tr
+		}
+	}
 	// 证书私钥统一 RSA-4096：规避 P-256 潜在密码学安全风险（Chrome 拟自 2027-03-15 起
 	// 不再信任 P-256 密钥的 CA 证书）。签发与自动续期共用本函数，一处即覆盖全部
 	// ACME 路径（SSL 证书页 / 建站 DNS-01 / 面板 HTTPS 托管 / IP 证书）。
@@ -1283,7 +1318,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		}
 		u.reg = reg
 		// CLOUD-16：注册资源保存失败必须传播——静默忽略会让调用方以为已持久化
-		if err := m.saveAccount(caDir, u); err != nil {
+		if err := m.saveAccount(effDir, u); err != nil {
 			acmeMu.Unlock()
 			return "", err
 		}
@@ -1325,6 +1360,9 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	}
 	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
 		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac, PanelTLS: panelTLS}
+	if spec.ID == "custom" {
+		meta.CADir = effDir // 自定义目录续期沿用（内置 CA 按 ID+staging 重解析）
+	}
 	if dns != nil && dns.Provider != "" {
 		meta.Challenge = "dns01"
 		meta.DNSProvider = dns.Provider
@@ -1372,7 +1410,8 @@ func (m *Module) issue(c *gin.Context) {
 		Domains      []string `binding:"required"`
 		Email        string   `binding:"required,email"`
 		Staging      bool     `json:"staging"`
-		CA           string   `json:"ca"` // letsencrypt（默认）| zerossl | google | sslcom | litessl
+		CA           string   `json:"ca"` // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
+		CADir        string   `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
 		EABKid       string   `json:"eab_kid"`
 		EABHmac      string   `json:"eab_hmac"`
 		Challenge    string   `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
@@ -1387,6 +1426,12 @@ func (m *Module) issue(c *gin.Context) {
 		return
 	}
 	caSpec := FindCA(req.CA)
+	if caSpec.ID == "custom" {
+		if err := validateCADir(req.CADir); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+	}
 	if caSpec.EAB == "required" && (strings.TrimSpace(req.EABKid) == "" || strings.TrimSpace(req.EABHmac) == "") {
 		core.Err(c, 400, caSpec.Name+" 需要填写 EAB KeyID 与 EAB HMAC Key（"+caSpec.Doc+"）")
 		return
@@ -1438,7 +1483,7 @@ func (m *Module) issue(c *gin.Context) {
 	}
 	go func() {
 		defer close(done)
-		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false)
+		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false, req.CADir)
 	}()
 	select {
 	case <-done:
@@ -1601,7 +1646,7 @@ func (m *Module) issueAccount(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 	task := m.dispatchIssueTask(func() (string, error) {
-		return m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false)
+		return m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false, "")
 	}, domains)
 	select {
 	case <-task.Done:
@@ -1685,7 +1730,7 @@ func (m *Module) renewDomains(info Info, meta certMeta) (string, error) {
 	if meta.DNSProvider != "" || meta.DnsAccountID > 0 {
 		dns = m.renewDnsCfg(meta)
 	}
-	return m.issueDomains(meta.CA, domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS)
+	return m.issueDomains(meta.CA, domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS, meta.CADir)
 }
 
 // tryRenew 对单张 ACME 证书做一次续期尝试（带状态持久化与节流）。
