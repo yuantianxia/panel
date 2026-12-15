@@ -11,6 +11,17 @@ GB_SIZE=71578194
 # 下载源：加速镜像在前（国内可达性优先），官方直链兜底；镜像前缀拼在完整 GitHub URL 前。
 GB_DL_MIRRORS='https://ghfast.top/ https://ghproxy.net/ https://mirror.ghproxy.com/ https://gh.llkk.cc/'
 GB_URL_PATH='https://github.com/gitbucket/gitbucket/releases/download/4.48.0/gitbucket.war'
+# 下载预算（面板执行引擎对整个脚本限时 30 分钟，scripts.go:466）：镜像全挂住不动时，5 个来源
+# 的轮试会把官方兜底挤掉、并被掐在半路。两道闸：
+# GB_DL_MAX_TIME 单来源单次尝试上限；--retry-max-time 同值，把「重试窗口」也钉在同一个额度内
+#   —— 实测 --retry 对超时同样生效（--max-time 3 --retry 2 跑满 12s），不加这个窗口单来源会被放大到 3×，
+#   加了之后挂住的来源约 MAX_TIME 就放手，瞬时失败（503 等）仍照常重试。
+# GB_DL_BUDGET 下载阶段预算（1080s = 18 分钟）：镜像阶段只准用到 BUDGET-MAX_TIME（780s），
+#   跑满就 break 改走官方直连。阈值只在两次轮试之间判，所以镜像阶段最坏是 3 个镜像各 300s = 900s，
+#   加官方兜底 300s，下载总计最坏约 1200s = 20 分钟，面板那 30 分钟里仍留 10 分钟给安装 + 首启验证。
+#   （老写法 --max-time 900 --retry 2 × 5 个来源最坏 4500s，官方那一次永远等不到就被掐。）
+GB_DL_MAX_TIME=300
+GB_DL_BUDGET=1080
 
 GB_ROOT=/opt/gitbucket
 GB_USER=gitbucket
@@ -31,7 +42,7 @@ gb_arch_ok() {
 
 gb_port_ok() { [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -ge 1024 && $1 -le 65535 ]]; }
 
-gb_mem_ok() { [[ $1 =~ ^[0-9]{1,5}[MmGg]$ ]]; }
+gb_mem_ok() { [[ $1 =~ ^[1-9][0-9]{0,4}[MmGg]$ ]]; }
 
 gb_port_free() {
   command -v ss >/dev/null || return 0
@@ -53,25 +64,42 @@ gb_open_firewall() {
   fi
 }
 
-gb_download() {
-  local url prefix ok=''
-  for prefix in $GB_DL_MIRRORS ''; do
-    url="${prefix}${GB_URL_PATH}"
-    echo "==> 尝试下载: $url"
-    if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 900 \
-        --max-filesize 268435456 -o "$WORK/gitbucket.war" "$url" 2>/dev/null; then
-      if printf '%s  %s\n' "$GB_SHA256" "$WORK/gitbucket.war" | sha256sum -c --status 2>/dev/null; then
-        ok=1
-        echo '  来源 SHA256 校验通过'
-        break
-      fi
-      echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
-    else
-      echo '  来源下载失败，尝试下一来源'
+# 单来源尝试：下载并按官方固定 SHA256 强校验，成功返回 0
+gb_try_source() {
+  local url=$1
+  echo "==> 尝试下载: $url"
+  if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
+      --connect-timeout 20 --max-time "$GB_DL_MAX_TIME" --retry-max-time "$GB_DL_MAX_TIME" \
+      --max-filesize 268435456 -o "$WORK/gitbucket.war" "$url" 2>/dev/null; then
+    if printf '%s  %s\n' "$GB_SHA256" "$WORK/gitbucket.war" | sha256sum -c --status 2>/dev/null; then
+      echo '  来源 SHA256 校验通过'
+      return 0
     fi
-    rm -f -- "$WORK/gitbucket.war"
+    echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
+  else
+    echo '  来源下载失败，尝试下一来源'
+  fi
+  rm -f -- "$WORK/gitbucket.war"
+  return 1
+}
+
+gb_download() {
+  local prefix start elapsed budget
+  start=$SECONDS
+  # 镜像阶段预算 = 总预算 − 官方兜底预留（单来源最坏耗时）：镜像跑满就停，保证官方直连一定还能轮到
+  budget=$(( GB_DL_BUDGET - GB_DL_MAX_TIME ))
+  for prefix in $GB_DL_MIRRORS; do
+    elapsed=$(( SECONDS - start ))
+    if [[ $elapsed -ge $budget ]]; then
+      echo "==> 镜像轮试已耗时 ${elapsed}s，达镜像预算 ${budget}s，跳过剩余镜像，改用官方直连兜底"
+      break
+    fi
+    gb_try_source "${prefix}${GB_URL_PATH}" && return 0
   done
-  [[ -n $ok ]] || { gb_fail '全部下载来源失败（镜像与官方直链均不可达或校验不通过）'; return 1; }
+  # 官方直连兜底：镜像全部不可用（或被镜像预算截断）时的最后一条路，不受镜像预算约束
+  gb_try_source "$GB_URL_PATH" && return 0
+  gb_fail '全部下载来源失败（镜像与官方直链均不可达或校验不通过）'
+  return 1
 }
 
 gb_user_ready() {
@@ -125,7 +153,7 @@ gb_main() {
   GB_PORT=${PANEL_PARAM_PORT:-8080}
   GB_XMX=${PANEL_PARAM_JAVA_XMX:-768m}
   gb_port_ok "$GB_PORT" || { gb_fail 'port 必须为 1024-65535 的整数（服务以非 root 用户运行，1023 及以下无法绑定）'; return 1; }
-  gb_mem_ok "$GB_XMX" || { gb_fail 'java_xmx 格式无效（如 512m / 1g / 2048M）'; return 1; }
+  gb_mem_ok "$GB_XMX" || { gb_fail 'java_xmx 格式无效（须为正整数加 m/g 单位，如 512m / 1g / 2048M）；java_xmx 不能为 0，也不能以 0 开头'; return 1; }
 
   # ---- 2. 工具/环境检查 ----
   [[ $(id -u) == 0 ]] || { gb_fail '需要 root（面板安装任务以 root 执行）'; return 1; }
@@ -206,7 +234,7 @@ gb_main() {
   # ---- 8. 验证服务（失败则回滚本次落地物，避免重装撞「目录已存在且非空」） ----
   echo '==> 验证服务（首次启动需初始化数据库，稍作等待）'
   local i
-  for i in $(seq 1 30); do
+  for i in $(seq 1 60); do
     gb_verify_service && break
     sleep 2
   done
@@ -224,7 +252,7 @@ gb_main() {
   gb_info_file
   echo "==> 完成: GitBucket $GB_VERSION 已安装并启动，访问 http://<服务器IP>:$GB_PORT"
   echo '==> 管理员初始账号已写入商店「登录信息」（初始账号 root，密码以登录信息为准），首次登录后请立即修改密码'
-  echo "==> 提示: 仓库数据存于 $GB_DATA；卸载本应用不会删除服务与数据，如需彻底清理: systemctl disable --now gitbucket && rm -rf -- $GB_ROOT $GB_UNIT $GB_MARK"
+  echo "==> 提示: 仓库数据存于 $GB_DATA；卸载本应用不会删除服务与数据，如需彻底清理: systemctl disable --now gitbucket && rm -rf -- $GB_ROOT $GB_UNIT $GB_MARK && systemctl daemon-reload && userdel $GB_USER"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then gb_main "$@"; fi
