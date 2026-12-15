@@ -23,8 +23,11 @@ OD_CLUSTER_PORT=5710
 OD_JAVA_MIN=17
 OD_MEM_MIN=10
 OD_MEM_MAX=90
-# 单来源直连、不轮试：1500s 覆盖 190MB 级下载（面板执行引擎总限时 30 分钟，留足安装 + 首启时间）
+# 单来源直连、不轮试：--max-time 是「每次尝试」的上限（1500s 覆盖 190MB 级下载），
+# --retry 2 最多 3 次尝试；--retry-max-time 1200 把含重试的总时长收敛住，
+# 否则最坏 3×1500=4500s 会超面板执行引擎的 30 分钟总限时（留足安装 + 首启时间）。
 OD_DL_MAX_TIME=1500
+OD_DL_RETRY_MAX_TIME=1200
 
 od_fail() { printf '错误: %s\n' "$*" >&2; return 1; }
 
@@ -66,6 +69,15 @@ od_port_free() {
   ! ss -tlnH "sport = :$1" 2>/dev/null | grep -q .
 }
 
+# 端口是否正由本 unit 自己监听：服务在跑，且该端口就是当前 conf 里的 http_port / ssh_port。
+# 用于已装状态下互换 web_port↔ssh_port（新端口被本服务旧配置占着，不能当成「被别人占用」拦下）。
+od_port_own() {
+  local p=$1 cur_web=$2 cur_ssh=$3
+  [[ -n $cur_web || -n $cur_ssh ]] || return 1
+  systemctl is-active --quiet "$OD_UNIT_NAME" || return 1
+  [[ $p == "$cur_web" || $p == "$cur_ssh" ]]
+}
+
 # 校验文件摘要，三态：0 匹配 / 1 不匹配 / 2 校验没能完成（校验器或输入不可用，不是「摘要不符」）
 od_sha256() {
   local got='' rc=0
@@ -92,8 +104,10 @@ od_sidecar_digest() {
   fname=$(printf '%s' "$body" | tr -s ' \t' ' ' | cut -d' ' -f2 | sed 's/^\*//')
   [[ $digest =~ ^[0-9a-f]{64}$ ]] \
     || { od_fail "同源摘要 sidecar 格式不合法（首字段不是 64 位 hex 摘要）: $(printf '%s' "$body" | cut -c1-120)"; return 1; }
-  if [[ -n $fname && $fname != "$OD_TARBALL" ]]; then
-    od_fail "同源摘要 sidecar 指向的文件不是 $OD_TARBALL（而是 $fname），拒绝采信"; return 1
+  # 文件名必须精确等于 $OD_TARBALL：sidecar 只给摘要不给文件名（空文件名）也不能放行，
+  # 否则「空文件名 sidecar」会被当成合法采信。
+  if [[ $fname != "$OD_TARBALL" ]]; then
+    od_fail "同源摘要 sidecar 指向的文件不是 $OD_TARBALL（而是 ${fname:-<无文件名>}），拒绝采信"; return 1
   fi
   OD_EXPECT_SHA=$digest
   echo "==> 同源 sidecar 摘要: $OD_EXPECT_SHA"
@@ -104,8 +118,9 @@ od_download() {
   # 本轮无国内镜像：ghfast/ghproxy 之类前缀代理只覆盖 github.com，OneDev 不在 GitHub 发资产，
   # 因此不设镜像轮试，直连 code.onedev.io。
   echo "==> 无国内镜像，直连下载: $OD_URL"
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 \
-      --max-time "$OD_DL_MAX_TIME" --max-filesize 536870912 -o "$out" "$OD_URL" \
+  # --max-time 每次尝试 1500s，--retry-max-time 1200s 把含重试的总时长收敛（不超 30 分钟总限时）
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --retry-max-time "$OD_DL_RETRY_MAX_TIME" \
+      --connect-timeout 20 --max-time "$OD_DL_MAX_TIME" --max-filesize 536870912 -o "$out" "$OD_URL" \
     || { od_fail '下载失败（code.onedev.io 不可达），请检查网络后重试'; return 1; }
   [[ -f $out && -r $out ]] || { od_fail '下载失败（未落盘或不可读），请检查网络后重试'; return 1; }
   echo "==> 下载完成: $(stat -c %s -- "$out") 字节"
@@ -185,7 +200,14 @@ od_java_check() {
   [[ $OD_JAVA_BIN != *[[:space:]]* ]] \
     || { od_fail "java 路径含空白字符（$OD_JAVA_BIN），wrapper.conf 无法记录；请把 Java 装到无空白的路径（如商店 java-env 的 /opt/java）"; return 1; }
   "$OD_JAVA_BIN" -version >/dev/null 2>&1 || { od_fail "Java 运行验证失败（$OD_JAVA_BIN）"; return 1; }
-  ver=$("$OD_JAVA_BIN" -version 2>&1 | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')
+  # 先整段捕获再解析，别把 -version 直接接管道：
+  # ① 宿主有 JAVA_TOOL_OPTIONS 时首行是 `Picked up JAVA_TOOL_OPTIONS: ...`，只取首行会误判版本过低；
+  # ② `set -euo pipefail` 下 `java -version | head -1` 会因 head 提前退出给 java 发 SIGPIPE(141) 而误杀。
+  local java_out=''
+  java_out=$("$OD_JAVA_BIN" -version 2>&1 || true)
+  # 用 ${ver%%$'\n'*} 取第一条匹配，避免再管道到 head 复现 SIGPIPE
+  ver=$(printf '%s\n' "$java_out" | sed -nE 's/.*version "([0-9]+).*/\1/p')
+  ver=${ver%%$'\n'*}
   [[ $ver =~ ^[0-9]+$ && $ver -ge $OD_JAVA_MIN ]] || {
     od_fail "Java 主版本过低（当前 ${ver:-未知}，需 ${OD_JAVA_MIN}+）。请先在软件商店通过「java-env」安装 Java ${OD_JAVA_MIN} 及以上版本，或用 java-env-manage 切换默认版本"
     return 1
@@ -212,6 +234,8 @@ od_install_service() {
     return 1
   fi
   [[ -f $OD_UNIT ]] || { od_fail "服务单元未生成: $OD_UNIT（安装输出见上）"; return 1; }
+  # 本脚本开头 umask 077，wrapper 生成的 unit 会是 0600；与其它 4 个脚本对齐成 0644
+  chmod 0644 -- "$OD_UNIT"
   systemctl daemon-reload
   od_systemctl enable "$OD_UNIT_NAME" >/dev/null 2>&1 || true
   echo "==> systemd 单元已就绪: $OD_UNIT（Unit=onedev.server，User=$OD_USER）"
@@ -263,10 +287,18 @@ od_main() {
     [[ -n $cur_web && $cur_web != "$WEB_PORT" ]] && changed_ports+=("$WEB_PORT")
     [[ -n $cur_ssh && $cur_ssh != "$SSH_PORT" ]] && changed_ports+=("$SSH_PORT")
     if [[ ${#changed_ports[@]} -gt 0 ]]; then
-      # 只预检本次真正改动的端口：未改动的端口正由本服务自己监听，查了会误判成被占用
+      # 只预检本次真正改动的端口：未改动的端口正由本服务自己监听，查了会误判成被占用。
+      # 已装状态下互换 web_port↔ssh_port 时，新端口正是本服务旧配置在听的那个 —— 那也不算冲突。
       local p
       for p in "${changed_ports[@]}"; do
-        od_port_free "$p" || { od_fail "端口 $p 已被其他进程监听，请更换端口或先停用占用进程"; return 1; }
+        if od_port_own "$p" "$cur_web" "$cur_ssh"; then
+          echo "==> 端口 $p 当前由本服务（$OD_UNIT_NAME）自己监听，属端口互换/迁移，跳过占用预检（重启后释放旧监听）"
+          continue
+        fi
+        od_port_free "$p" || {
+          od_fail "端口 $p 已被其他进程监听，请更换端口或先停用占用进程（若该端口是本服务的旧端口，先 systemctl stop $OD_UNIT_NAME 再改端口）"
+          return 1
+        }
       done
     fi
     local apply_out=''
@@ -351,7 +383,7 @@ od_main() {
     rm -f -- "$OD_UNIT"
     systemctl daemon-reload >/dev/null 2>&1 || true
     rm -rf -- "$OD_ROOT"
-    od_fail "服务或本机 HTTP 验证失败，已回滚本次安装。排查: journalctl -u $OD_UNIT_NAME、$OD_ROOT/logs/console.log 与面板脚本日志；如残留目录清不掉，手工执行: rm -rf -- $OD_ROOT $OD_UNIT $OD_MARK"
+    od_fail "服务或本机 HTTP 验证失败，已回滚本次安装。排查: journalctl -u $OD_UNIT_NAME、$OD_ROOT/logs/console.log 与面板脚本日志；如残留清不掉，手工执行: systemctl disable --now $OD_UNIT_NAME; rm -rf -- $OD_ROOT $OD_UNIT $OD_MARK; userdel $OD_USER; systemctl daemon-reload"
     return 1
   fi
 

@@ -255,7 +255,7 @@
       "category": "开发工具",
       "icon": "🕐",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/onedev.sh",
-      "script_sha256": "df420f42529ca8b8402152030cafef9a45d2a4b231c3d5cabfa9133a00c0f198",
+      "script_sha256": "81d0add449d520ca27849b28d7958bd97a7c4abc12c836f2867f2bfdcb50a07d",
       "params": [
         { "key": "web_port", "label": "Web 端口（1-65535，不能与 ssh_port 相同，也不能是 5710）", "def": "6610", "required": true },
         { "key": "ssh_port", "label": "内建 SSH 克隆端口（1-65535）", "def": "6611" },
