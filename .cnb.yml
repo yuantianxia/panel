@@ -15,7 +15,7 @@ jiaoben:
         - name: gate
           script: |
             set -eu
-            cd "${CNB_BUILD_WORKSPACE:-.}"
+            cd "$(git rev-parse --show-toplevel 2>/dev/null || echo "${CNB_BUILD_WORKSPACE:-.}")"
             python3 .ci/gate.py
   pull_request:
     - name: script-gate
@@ -27,6 +27,6 @@ jiaoben:
         - name: gate
           script: |
             set -eu
-            cd "${CNB_BUILD_WORKSPACE:-.}"
+            cd "$(git rev-parse --show-toplevel 2>/dev/null || echo "${CNB_BUILD_WORKSPACE:-.}")"
             # PR 阶段放宽：未登记的 scripts/*.sh 只提示不 fail，其余（{{ / bash -n / sha256 / 已登记条目）照查
             GATE_MODE=pr python3 .ci/gate.py
