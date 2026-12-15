@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -575,6 +576,7 @@ func dirNameFor(lang, version string) string {
 type Module struct {
 	db      *gorm.DB
 	dataDir string
+	rtBusy  sync.Map // lang -> struct{}，安装互斥：同一语言并发安装会撞 apt/dnf 锁并重复配仓库
 }
 
 func New(db *gorm.DB, dataDir string) *Module {
@@ -666,6 +668,11 @@ func (m *Module) install(c *gin.Context) {
 		core.Err(c, 400, "版本号非法")
 		return
 	}
+	if _, busy := m.rtBusy.LoadOrStore(lang, struct{}{}); busy {
+		core.Err(c, 409, lang+" 已有安装任务进行中，请稍候")
+		return
+	}
+	defer m.rtBusy.Delete(lang)
 	links, err := m.installRuntime(lang, req.Version, req.Source)
 	if err != nil {
 		core.Err(c, 500, err.Error())
@@ -1379,6 +1386,91 @@ func parsePHPJson(data []byte) map[string]string {
 	return out
 }
 
+const hostsFile = "/etc/hosts"
+
+var ipv4Re = regexp.MustCompile(`^(\d{1,3}\.){3}\d{1,3}$`)
+
+// dohJSONEndpoints 服务器自身 DNS 解析失败时的兜底：国内公共 DoH 直连 IP 的 JSON API
+//（不依赖系统 DNS，两端 Accept 头不限均可返回 JSON，2026-12-15 实测）。
+var dohJSONEndpoints = []string{
+	"https://223.5.5.5/resolve?name=%s&type=A",       // AliDNS
+	"https://120.53.53.53/dns-query?name=%s&type=A", // DNSPod
+}
+
+// ensureHostsPin 境外仓库域名（packages.sury.org 等）在服务器 DNS 解析失败（污染/上游故障）
+// 时，经国内公共 DoH 直连取 A 记录写入 /etc/hosts，供后续 curl 与 apt 访问；DNS 正常或
+// 兜底也失败时不动作（后继命令自身报错已可定位）。钉住的 IP 随 CDN 演进可能过期，
+// 届时手动删除 /etc/hosts 对应行即可恢复系统解析。
+func ensureHostsPin(host string) {
+	if ip, err := net.LookupHost(host); err == nil && len(ip) > 0 {
+		return
+	}
+	for _, tpl := range dohJSONEndpoints {
+		data, err := httpGet(fmt.Sprintf(tpl, host), 8*time.Second, 64<<10)
+		if err != nil {
+			continue
+		}
+		ip := firstIPv4Answer(data)
+		if ip == "" {
+			continue
+		}
+		if err := appendHostsPin(hostsFile, host, ip); err != nil {
+			slog.Warn("hosts 兜底写入失败", "host", host, "err", err)
+			return
+		}
+		slog.Warn("服务器 DNS 解析失败，已经 DoH 兜底写入 /etc/hosts", "host", host, "ip", ip)
+		return
+	}
+	slog.Warn("服务器 DNS 解析失败且 DoH 兜底未取得 IP", "host", host)
+}
+
+// firstIPv4Answer 从 DoH JSON 应答取第一条 A 记录（跳过 CNAME 链），取不到返回空串。
+func firstIPv4Answer(data []byte) string {
+	var out struct {
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		} `json:"Answer"`
+	}
+	if json.Unmarshal(data, &out) != nil {
+		return ""
+	}
+	for _, a := range out.Answer {
+		if a.Type == 1 && ipv4Re.MatchString(a.Data) {
+			return a.Data
+		}
+	}
+	return ""
+}
+
+// appendHostsPin 向 hosts 追加 "IP host"；该 host 已有条目（注释行不算）时不动，可重复执行。
+func appendHostsPin(path, host, ip string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if len(fields) >= 2 {
+			for _, f := range fields[1:] {
+				if f == host {
+					return nil
+				}
+			}
+		}
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "# clupanel DoH 兜底\n%s %s\n", ip, host)
+	return err
+}
+
 // installPHP 经发行版仓库安装指定分支的 PHP-FPM（多版本共存，各自独立 systemd 服务）。
 func (m *Module) installPHP(version string) ([]string, error) {
 	// N3：版本号拼包名/dnf 模块名前强校验（入口 InstallOverride 直接放行，不能只靠入口 binding）
@@ -1396,9 +1488,9 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	switch osID {
 	case "ubuntu":
 		cmds = append(cmds,
-			"DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common || true",
+			"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y software-properties-common || true",
 			"add-apt-repository ppa:ondrej/php -y",
-			"apt-get update",
+			"apt-get -o DPkg::Lock::Timeout=600 update",
 		)
 		pkgs = []string{"php" + version + "-fpm", "php" + version + "-mysql", "php" + version + "-curl", "php" + version + "-gd", "php" + version + "-xml", "php" + version + "-mbstring"}
 		unit = "php" + version + "-fpm"
@@ -1409,11 +1501,15 @@ func (m *Module) installPHP(version string) ([]string, error) {
 		if codename == "" {
 			return nil, fmt.Errorf("无法识别 Debian 发行版代号")
 		}
+		// packages.sury.org 在国内服务器常解析失败（污染/上游故障），curl+apt 都要访问，
+		// DoH 兜底钉 /etc/hosts 是唯一同时覆盖两者的通道
+		ensureHostsPin("packages.sury.org")
 		cmds = append(cmds,
-			"DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg curl ca-certificates",
+			// 锁等待 600s ≤ 仓库配置 RunShell 15min：撞上其他 apt（unattended-upgrades 等）时等待而非立刻失败
+			"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y gnupg curl ca-certificates",
 			"curl -fsSL https://packages.sury.org/php/apt.gpg -o /usr/share/keyrings/sury-php.gpg",
 			"echo \"deb [signed-by=/usr/share/keyrings/sury-php.gpg] https://packages.sury.org/php/ "+codename+" main\" > /etc/apt/sources.list.d/sury-php.list",
-			"apt-get update",
+			"apt-get -o DPkg::Lock::Timeout=600 update",
 		)
 		pkgs = []string{"php" + version + "-fpm", "php" + version + "-mysql", "php" + version + "-curl", "php" + version + "-gd", "php" + version + "-xml", "php" + version + "-mbstring"}
 		unit = "php" + version + "-fpm"
@@ -1485,7 +1581,7 @@ func (m *Module) uninstallPHP(version string) ([]string, error) {
 	_, _, _ = execx.Run("runtime", 60*time.Second, "systemctl", "disable", "--now", unit)
 	switch osID {
 	case "ubuntu", "debian":
-		_, _, _ = execx.RunShell("runtime:php", 10*time.Minute, "DEBIAN_FRONTEND=noninteractive apt-get purge -y php"+version+"-*")
+		_, _, _ = execx.RunShell("runtime:php", 10*time.Minute, "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y php"+version+"-*")
 	case "centos", "rocky", "almalinux", "rhel", "ol", "fedora":
 		_, _, _ = execx.RunShell("runtime:php", 10*time.Minute, "dnf remove -y php-*")
 	}

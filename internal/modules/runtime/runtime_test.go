@@ -1,6 +1,8 @@
 package rtm
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,5 +90,53 @@ func TestVersionNumsGreater(t *testing.T) {
 		if got := versionNumsGreater(c.a, c.b); got != c.want {
 			t.Errorf("versionNumsGreater(%q,%q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestFirstIPv4Answer(t *testing.T) {
+	// 2026-12-15 实测 packages.sury.org 应答：CNAME 链 + A 记录
+	data := []byte(`{"Status":0,"Question":{"name":"packages.sury.org.","type":1},"Answer":[{"name":"packages.sury.org.","type":5,"TTL":3600,"data":"dualstack.t.sni.global.fastly.net."},{"name":"dualstack.t.sni.global.fastly.net.","type":1,"TTL":60,"data":"140.248.167.52"}]}`)
+	if ip := firstIPv4Answer(data); ip != "140.248.167.52" {
+		t.Fatalf("应跳过 CNAME 取 A 记录, got %q", ip)
+	}
+	if ip := firstIPv4Answer([]byte(`{"Answer":[{"type":5,"data":"x.example."}]}`)); ip != "" {
+		t.Fatalf("无 A 记录应返回空, got %q", ip)
+	}
+	if ip := firstIPv4Answer([]byte(`not json`)); ip != "" {
+		t.Fatalf("坏 JSON 应返回空, got %q", ip)
+	}
+}
+
+func TestAppendHostsPin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	if err := appendHostsPin(path, "packages.sury.org", "140.248.167.52"); err != nil {
+		t.Fatalf("空文件追加失败: %v", err)
+	}
+	if err := appendHostsPin(path, "packages.sury.org", "1.2.3.4"); err != nil {
+		t.Fatalf("重复追加失败: %v", err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Count(string(data), "packages.sury.org") != 1 || strings.Contains(string(data), "1.2.3.4") {
+		t.Fatalf("去重失败: %q", string(data))
+	}
+	if err := os.WriteFile(path, []byte("140.248.167.52 a.example packages.sury.org\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendHostsPin(path, "packages.sury.org", "5.6.7.8"); err != nil {
+		t.Fatalf("别名检查失败: %v", err)
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Contains(string(data), "5.6.7.8") {
+		t.Fatalf("别名行未去重: %q", string(data))
+	}
+	if err := os.WriteFile(path, []byte("# 140.248.167.52 packages.sury.org\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendHostsPin(path, "packages.sury.org", "140.248.167.52"); err != nil {
+		t.Fatalf("注释行场景失败: %v", err)
+	}
+	data, _ = os.ReadFile(path)
+	if !strings.Contains(string(data), "\n140.248.167.52 packages.sury.org") {
+		t.Fatalf("注释行不应视为已钉: %q", string(data))
 	}
 }
