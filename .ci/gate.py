@@ -26,7 +26,7 @@ import sys
 MODE = (os.environ.get("GATE_MODE") or "strict").strip().lower() or "strict"
 
 def repo_root(path):
-    """path 像不像 jiaoben 检出（同时有 scripts/ 与 catalog.json）。"""
+    """path 像不像 jiaoben 检出（同时有 scripts/ 与 catalog.json）—— 只用于 env 兜底的猜测。"""
     return bool(path) and os.path.isdir(os.path.join(path, "scripts")) \
         and os.path.isfile(os.path.join(path, "catalog.json"))
 
@@ -36,14 +36,18 @@ def locate_root():
 
     开发容器 / 本机 shell 里 CNB_BUILD_WORKSPACE 常常有值（指向主工作区），
     让它优先就会在副本目录里查到另一棵树 —— 坏副本也能报「通过」，是假绿灯。
+
+    两侧判定不同：here 只要有 scripts/ 就认（这是自己的检出，catalog.json 被误删 /
+    拷贝不全时交给 load_catalog() 报解析失败，不能落到 env 去查另一棵树）；env 是猜测，
+    才要求同时有 scripts/ 与 catalog.json。
     """
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if repo_root(here):
+    if os.path.isdir(os.path.join(here, "scripts")):
         return here
     env = os.environ.get("CNB_BUILD_WORKSPACE") or ""
     if repo_root(env):
         return env
-    print("找不到门禁根目录：%s 与 %s 都不是 jiaoben 检出（需同时有 scripts/ 与 catalog.json）"
+    print("找不到门禁根目录：%s 与 %s 都不是 jiaoben 检出（需有 scripts/，env 兜底还需 catalog.json）"
           % (here, env or "CNB_BUILD_WORKSPACE 未设置"))
     sys.exit(1)
 
