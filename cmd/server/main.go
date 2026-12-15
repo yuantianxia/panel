@@ -345,6 +345,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
+	core.MarkShuttingDown()
 	slog.Info("正在停止面板...")
 	mcMod.StopAllForShutdown() // 先优雅停 MC 实例（服务端存档落盘），避免 systemd 强杀遗留 java
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

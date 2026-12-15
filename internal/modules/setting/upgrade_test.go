@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"cnb.cool/hanyuxin/panel/internal/core"
 )
 
 // 进度状态机：互斥抢占、下载计数映射、总量未知、失败与终态。
@@ -173,5 +175,19 @@ func TestCleanupUpgradeResiduals(t *testing.T) {
 	cleanupUpgradeResiduals(dir, "clupanel", tmp)
 	if _, err := os.Stat(exe); err != nil {
 		t.Fatalf("幂等重复清理误删真身: %v", err)
+	}
+}
+// TestSelfRestartFallbackWhenShuttingDown 优雅退出置位时 systemctl 失败不得走
+// exec 自重启（systemd 已受理 restart 任务，exec 换镜像会让 systemd 干等
+// TimeoutStopSec ~90s 强杀——在线升级卡死根因）。只测置位分支：未置位分支
+// 会真 exec 替换测试进程镜像，不可测。
+func TestSelfRestartFallbackWhenShuttingDown(t *testing.T) {
+	core.MarkShuttingDown()
+	done := make(chan struct{})
+	go func() { defer close(done); selfRestartFallback("test") }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown 置位后应立即返回，不得阻塞或 exec")
 	}
 }

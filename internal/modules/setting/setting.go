@@ -482,11 +482,7 @@ func (m *Module) writePanelCertAndRestart(certPEM, keyPEM []byte, panelDir, mode
 	go func() {
 		time.Sleep(800 * time.Millisecond)
 		if _, _, err := execx.RunShell("setting:tls", 30*time.Second, "systemctl restart clupanel"); err != nil {
-			slog.Warn("systemctl 重启不可用，改用 exec 自重启")
-			exe, _ := os.Executable()
-			if exePath, _ := filepath.Abs(exe); exePath != "" {
-				_ = syscall.Exec(exePath, os.Args, os.Environ())
-			}
+			selfRestartFallback("setting:tls")
 		}
 	}()
 }
@@ -1201,7 +1197,27 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
 	time.Sleep(800 * time.Millisecond)
 	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel"); err != nil {
-		slog.Warn("systemctl 重启不可用，改用 exec 自重启")
+		selfRestartFallback("setting:upgrade")
+	}
+}
+
+// selfRestartFallback systemctl 自重启失败后的分流。systemd 受理 restart 任务后
+// 会向本 unit 的 cgroup 全体进程发 SIGTERM——包括刚拉起的 systemctl 子进程本身，
+// 于是 RunShell 必然报错，但重启任务其实已排队：此时绝不能 exec 换进程镜像
+// （systemd 还在等本 PID 退出，新镜像永不退出，只能等 TimeoutStopSec ~90s 强杀，
+// v0.42.211 前面板在线升级卡死 90 秒的根因）。等一拍优雅退出标记：置位即返回
+// 交给 systemd 收尾拉起新版本；确无 systemd（裸进程运行）才 exec 自重启。
+func selfRestartFallback(caller string) {
+	for i := 0; i < 10; i++ {
+		if core.IsShuttingDown() {
+			slog.Info("systemd 正在停止面板：重启任务已排队，优雅退出后由 systemd 拉起新版本", "caller", caller)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	slog.Warn("systemctl 重启不可用，改用 exec 自重启", "caller", caller)
+	exe, _ := os.Executable()
+	if exePath, _ := filepath.Abs(exe); exePath != "" {
 		_ = syscall.Exec(exePath, os.Args, os.Environ())
 	}
 }
