@@ -93,8 +93,8 @@ PY
       if [[ $rc == 0 ]]; then
         ok=1
         break
-      elif [[ $rc == 2 ]]; then
-        pmail_fail '本地 SHA256 校验器自身异常（解释器或文件读取失败），已中止全部下载来源'
+      elif [[ $rc != 1 ]]; then
+        pmail_fail "本地 SHA256 校验器自身异常（退出码 $rc，解释器或文件读取异常），已中止全部下载来源"
         return 1
       fi
       echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'

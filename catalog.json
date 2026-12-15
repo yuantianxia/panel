@@ -74,7 +74,7 @@
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",
-      "script_sha256": "d8591481a45830d22aafc04efc8d06e6b1935eb989f0d02846586fc63a7b4acd",
+      "script_sha256": "38542951fde7fb117d3d67e89d256ac097d1d34bbfb12592116917b08bbd4149",
       "versions_url": "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/",
       "versions_param": "java_major",
       "params": [
@@ -139,7 +139,7 @@
       "category": "网络",
       "icon": "📧",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/pmail.sh",
-      "script_sha256": "622faca2b7a3be8c12944c2304cf6e697e552869f2f9ce667c36bc1bd1edf683",
+      "script_sha256": "15dfdf9e33007589e1044f8b96f5a3268a18696d84354a8aba2444fbe3f035fb",
       "params": [
         { "key": "web_port", "label": "Web 引导配置端口（引导完成后可在配置文件修改）", "def": "80", "required": true }
       ]
@@ -153,7 +153,7 @@
       "category": "网络",
       "icon": "📮",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/iredmail.sh",
-      "script_sha256": "ed4478258b0ccdb54850f002b156d181a39f80d5f4096d45e935e68273a38607",
+      "script_sha256": "76c0584bc7d84324dc477c2a2edc382906d1f107be7010b93418d59d3e0d11dd",
       "params": [
         { "key": "mail_domain", "label": "首个邮件域名（如 example.com，不能与主机名相同）", "def": "", "required": true },
         { "key": "admin_pass", "label": "管理员密码（postmaster@邮件域名，留空自动生成；仅字母/数字/_.@+*-）", "def": "" },

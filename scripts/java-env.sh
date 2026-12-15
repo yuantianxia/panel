@@ -217,7 +217,7 @@ PY
   python3 - "$WORK/jdk.tar.gz" "$WORK/checksum" <<'PY' || rc=$?
 import hashlib, re, sys
 try:
-    text = open(sys.argv[2], encoding='utf-8').read().strip()
+    text = open(sys.argv[2], encoding='utf-8', errors='replace').read().strip()
     m = re.fullmatch(r'([a-fA-F0-9]{64})(?:\s+\*?[^\r\n]+)?', text)
 except Exception:                    # 任何非「摘要不符」的异常都是校验器自身问题
     sys.exit(2)
