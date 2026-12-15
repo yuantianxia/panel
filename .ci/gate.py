@@ -14,6 +14,7 @@
   pull_request       → GATE_MODE=pr，未登记只提示，其余一律照查
 
 docs/ 需要讲 compose/native 的 {{参数}} 语义，故 `{{` 扫描范围只限 scripts/*.sh。
+检查对象是「本文件所在检出」，不是 $CNB_BUILD_WORKSPACE —— 见 locate_root()。
 """
 import hashlib
 import json
@@ -24,7 +25,30 @@ import sys
 
 MODE = (os.environ.get("GATE_MODE") or "strict").strip().lower() or "strict"
 
-ROOT = os.environ.get("CNB_BUILD_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def repo_root(path):
+    """path 像不像 jiaoben 检出（同时有 scripts/ 与 catalog.json）。"""
+    return bool(path) and os.path.isdir(os.path.join(path, "scripts")) \
+        and os.path.isfile(os.path.join(path, "catalog.json"))
+
+
+def locate_root():
+    """门禁根目录：脚本自身所在 checkout 优先，CNB_BUILD_WORKSPACE 只兜底。
+
+    开发容器 / 本机 shell 里 CNB_BUILD_WORKSPACE 常常有值（指向主工作区），
+    让它优先就会在副本目录里查到另一棵树 —— 坏副本也能报「通过」，是假绿灯。
+    """
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if repo_root(here):
+        return here
+    env = os.environ.get("CNB_BUILD_WORKSPACE") or ""
+    if repo_root(env):
+        return env
+    print("找不到门禁根目录：%s 与 %s 都不是 jiaoben 检出（需同时有 scripts/ 与 catalog.json）"
+          % (here, env or "CNB_BUILD_WORKSPACE 未设置"))
+    sys.exit(1)
+
+
+ROOT = locate_root()
 SCRIPTS = os.path.join(ROOT, "scripts")
 CATALOG = os.path.join(ROOT, "catalog.json")
 
