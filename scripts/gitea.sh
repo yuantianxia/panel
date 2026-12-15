@@ -28,7 +28,7 @@ gitea_arch() {
 
 gitea_tools() {
   local tool
-  for tool in curl python3 flock systemctl install id getent md5sum; do
+  for tool in curl python3 flock systemctl install id getent md5sum sha256sum; do
     command -v "$tool" >/dev/null || { gitea_fail "缺少工具 $tool（请预先安装）"; return 1; }
   done
 }
@@ -58,7 +58,7 @@ gitea_open_firewall() {
   local p
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do ufw allow "$p/tcp" >/dev/null 2>&1 || true; done
-    echo '==> 已在 ufw 放行 Gitea 端口'
+    echo "==> 已在 ufw 放行 Gitea 端口: $HTTP_PORT/tcp $SSH_PORT/tcp"
   elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     for p in "$HTTP_PORT" "$SSH_PORT"; do
       firewall-cmd --permanent --add-port="$p/tcp" >/dev/null 2>&1 || true
@@ -269,10 +269,18 @@ gitea_main() {
 
   if [[ -f $GITEA_MARK && -x $GITEA_ROOT/gitea ]]; then
     echo '==> Gitea 已安装过，跳过安装（升级请先卸载本应用再重装）'
+    # gitea_write_conf 内部会先把改写前的 md5 存进 GITEA_CONF_MD5，改完与它比即得 diff。
     gitea_write_conf
     if [[ -n $GITEA_CONF_MD5 && $GITEA_CONF_MD5 != "$(md5sum < "$GITEA_CONF" 2>/dev/null || true)" ]]; then
+      # 端口预检与放行防火墙必须挂在 diff 分支里：同参二跑时新端口就是本服务自己在监听，
+      # 无条件调用 check_ports 会被自己判成「已被其他进程监听」→ rc=1，幂等语义被弄坏。
+      # check_ports 未设 set -e 保护，故显式 return。
+      gitea_check_ports || return 1
+      echo '==> 新端口占用检查通过'
       echo '==> 配置已变化，重启服务使其按新参数生效'
       systemctl restart gitea >/dev/null 2>&1 || true
+      gitea_open_firewall
+      echo "==> 已为新端口放行防火墙: $HTTP_PORT/tcp $SSH_PORT/tcp"
     elif systemctl is-active --quiet gitea; then
       echo '==> 配置无变化，跳过重启'
     else

@@ -206,7 +206,7 @@
       "category": "开发工具",
       "icon": "🍵",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
-      "script_sha256": "2fc9f8146f8f9a258b3dbd2ca8c05ce67e3f5240efc506b90028ca2209399752",
+      "script_sha256": "3d38079c0ad631d27b75284ab4a3e3f8a59cd8a315ed6e27bbf7d1971ff98313",
       "params": [
         { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
         { "key": "http_port", "label": "HTTP 端口", "def": "3000", "required": true },
@@ -222,7 +222,7 @@
       "category": "开发工具",
       "icon": "🐶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
-      "script_sha256": "25fd4cc0315900b0731b43dca047e460f81c8d43250a4e75e6567f73174a3032",
+      "script_sha256": "edbb648bf689c3bf4e2d5ff002c5a9c8e9b5e1cf030871e1f50f8a73c40e2839",
       "params": [
         { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
         { "key": "http_port", "label": "HTTP 端口", "def": "3001", "required": true }
