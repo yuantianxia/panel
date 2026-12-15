@@ -2,6 +2,7 @@
 # 覆盖：scripts/*.sh 不得残留 {{ 占位符（引擎不替换 script，出现即恒缺参）；
 #       脚本 bash -n；catalog.json 的 script_sha256 与脚本字节一致（内容变了才会强制重下）；
 #       清单 params 与脚本 PANEL_PARAM_* 一一对应；script 为 jiaoben raw 直链。
+# push 段默认 strict（未登记脚本即 fail）；PR 段显式传 GATE_MODE=pr（未登记只提示）。
 # {{ 只扫 scripts/*.sh：docs/DEVELOPMENT.md 要讲 compose/native 的 {{参数}} 替换语义，全仓扫必误报。
 jiaoben:
   push:
@@ -27,4 +28,5 @@ jiaoben:
           script: |
             set -eu
             cd "${CNB_BUILD_WORKSPACE:-.}"
-            python3 .ci/gate.py
+            # PR 阶段放宽：未登记的 scripts/*.sh 只提示不 fail，其余（{{ / bash -n / sha256 / 已登记条目）照查
+            GATE_MODE=pr python3 .ci/gate.py

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""jiaoben 分支（脚本仓库）门禁。
+"""jiaoben 分支（脚本仓库）门禁，支持 strict / pr 两种强度。
 
 只做确定性检查，不联网：
-1. scripts/*.sh 不得出现 `{{`（旧占位符规范残留；引擎不替换 script，出现即恒缺参）
-2. 每个脚本 bash -n 语法通过
+1. scripts/*.sh 不得出现 `{{`（旧占位符规范残留；引擎不替换 script，出现即恒缺参）  —— strict/pr 都查
+2. 每个脚本 bash -n 语法通过                                                    —— strict/pr 都查
 3. catalog.json 的 script_sha256 与脚本实际字节一致
-   （清单不变时面板会复用旧快照字节，靠它触发强制重下才能让修复落地）
-4. 清单 params 与脚本内 PANEL_PARAM_* 一一对应；script 为 jiaoben raw 直链
+   （清单不变时面板会复用旧快照字节，靠它触发强制重下才能让修复落地）              —— strict/pr 都查
+4. 已登记条目：清单 params 与脚本内 PANEL_PARAM_* 一一对应、script 为 jiaoben raw 直链 —— strict/pr 都查
+5. scripts/ 下未在 catalog.json 登记的脚本：pr 阶段只提示，push（strict）阶段 fail
+
+模式由环境变量 GATE_MODE 决定（.cnb.yml 显式传参，不猜平台环境变量）：
+  push（默认 strict）→ 6 项全查，未登记即红
+  pull_request       → GATE_MODE=pr，未登记只提示，其余一律照查
 
 docs/ 需要讲 compose/native 的 {{参数}} 语义，故 `{{` 扫描范围只限 scripts/*.sh。
 """
@@ -16,6 +21,8 @@ import os
 import re
 import subprocess
 import sys
+
+MODE = (os.environ.get("GATE_MODE") or "strict").strip().lower() or "strict"
 
 ROOT = os.environ.get("CNB_BUILD_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -59,6 +66,7 @@ def check_syntax(names):
 
 
 def check_apps(apps, names):
+    """只查 catalog.json 已登记的条目；返回未登记的脚本文件名。"""
     seen = set()
     for app in apps:
         if app.get("kind") != "script":
@@ -93,23 +101,34 @@ def check_apps(apps, names):
             fail("应用 %s 声明了参数 %s 但脚本未读取 PANEL_PARAM_%s" % (key, missing.lower(), missing))
         for extra in sorted(refs - declared_up):
             fail("应用 %s 脚本读取 PANEL_PARAM_%s 但清单未声明参数 %s" % (key, extra, extra.lower()))
-    keys = {a.get("key") for a in apps}
-    for name in names:
-        if name[:-3] not in keys:
-            fail("scripts/%s 未在 catalog.json 登记" % name)
+    return [n for n in names if n[:-3] not in seen]
 
 
 def main():
+    if MODE not in ("strict", "pr"):
+        print("GATE_MODE 只支持 strict / pr（当前: %s）" % MODE)
+        sys.exit(1)
     apps = load_catalog()
     names = check_placeholders()
     check_syntax(names)
-    check_apps(apps, names)
+    pending = check_apps(apps, names)
+    if MODE == "pr":
+        for name in pending:
+            print("[pr] scripts/%s 未登记，push 阶段必查" % name)
+    else:
+        for name in pending:
+            fail("scripts/%s 未在 catalog.json 登记" % name)
+    registered = len(names) - len(pending)
     if problems:
-        print("jiaoben 门禁未通过（%d 项）：" % len(problems))
+        print("jiaoben 门禁未通过（%s 模式，%d 项）：" % (MODE, len(problems)))
         for msg in problems:
             print("  - " + msg)
         sys.exit(1)
-    print("jiaoben 门禁通过：%d 个脚本，无 {{ 残留，script_sha256 与内容一致" % len(names))
+    if MODE == "pr":
+        print("jiaoben 门禁通过（pr 模式：%d 个脚本，%d 已登记 / %d 待登记）"
+              % (len(names), registered, len(pending)))
+    else:
+        print("jiaoben 门禁通过（strict 模式：%d 个脚本，无 {{ 残留，script_sha256 与内容一致）" % len(names))
 
 
 if __name__ == "__main__":
