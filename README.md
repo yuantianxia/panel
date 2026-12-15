@@ -24,6 +24,10 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 └── scripts/                  # 安装脚本（文件名 = 清单 key）
     ├── bind-dns-panel.sh
     ├── disk-mount.sh
+    ├── gitbucket.sh
+    ├── gitea.sh
+    ├── gitlab-ce.sh
+    ├── gogs.sh
     ├── iredmail.sh
     ├── java-env.sh
     ├── java-env-manage.sh
@@ -56,3 +60,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | java-env-manage | Java 环境管理（列出/切换默认/卸载托管 JDK） | action, java_major |
 | pmail | PMail 轻量邮件服务器（Go 单二进制 + Web 引导配置，DKIM/SPF/自动证书，镜像下载 + SHA256 校验） | web_port |
 | iredmail | iRedMail 完整邮件套件（安装前强制环境检测：发行版/FQDN/冲突组件/端口/内存磁盘，不满足提示先准备环境再装） | mail_domain, admin_pass, webmail |
+| gitbucket | GitBucket 轻量 Git 平台（war 包 + systemd 托管，不自动装 JVM，需先装 java-env） | port, java_xmx |
+| gitea | Gitea 自托管 Git 服务（专用用户 git 运行、内置 SSH 服务不占 22、app.ini 独立路径幂等改写） | domain, http_port, ssh_port |
+| gitlab-ce | GitLab CE 代码托管平台（TUNA apt 源 + 官方 keyring 校验 InRelease 签名，external_url 幂等可改） | external_url |
+| gogs | Gogs 轻量自托管 Git 服务（专用用户 git 运行、/etc/gogs/conf/app.ini 独立路径幂等改写） | domain, http_port |
