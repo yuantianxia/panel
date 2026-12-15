@@ -370,7 +370,13 @@ fi
 
 ### 6.1 新增脚本应用
 
-1. `git switch jiaoben`（或单独检出该分支工作区）。
+1. 拉分支：**一律从 `origin/jiaoben` 当前 head 拉**，禁止从旧 commit 或本地陈旧分支拉——
+   基线拉错时分支上会缺掉别人已合入的改动，点合并就是整批回退（本项目已多次踩到）。
+   ```bash
+   git fetch origin jiaoben
+   git switch -c feat/<key> origin/jiaoben
+   ```
+   判据（同第 7 章 checklist 首条）：`git diff --stat origin/jiaoben HEAD` 无删除行。
 2. 写 `scripts/<key>.sh`，按第 5 章规范。
 3. `catalog.json` 的 `apps` 数组追加登记（`script` 填 raw 直链、`script_sha256` 填脚本字节
    摘要；`params` 与脚本读取的 `PANEL_PARAM_*` 一一对应）。
@@ -407,6 +413,9 @@ python3 .ci/gate.py    # 与 CI 门禁同一份检查，push 前跑
 
 ## 7. 发布 checklist
 
+- [ ] 提 PR 前基线自检：`git fetch origin jiaoben && git diff --stat origin/jiaoben HEAD` ——
+      结果只应有你新增的文件行，**不得出现删除行**（尤其 `.ci/gate.py`、`.cnb.yml`、`catalog.json`、
+      `README.md`、别人的 `scripts/*.sh`；出现删除行即基线拉错，重新从 `origin/jiaoben` 拉分支）
 - [ ] `key` 合规、不与现有应用重复；**发布后不再改 key**
 - [ ] `bash -n` 通过；模拟传参跑通主流程 + 二跑幂等 + 缺参友好报错
 - [ ] 必填参数脚本内显式自检；枚举参数白名单校验
