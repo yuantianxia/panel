@@ -322,7 +322,7 @@ java_install_main() {
       java_try_source "$source" || try_rc=$?
       if [[ $try_rc == 0 ]]; then break; fi
       if [[ $try_rc == 2 ]]; then
-        java_fail '本地 SHA256 校验器自身异常，已中止全部下载来源（非网络/摘要问题，请检查 python3 环境）'; return 1
+        java_fail "本地 SHA256 校验器自身异常（退出码 $try_rc，解释器或文件读取异常），已中止全部下载来源"; return 1
       fi
       printf '来源 %s 的下载/校验/解包/运行验证失败，尝试下一来源\n' "$source" >&2
     done
