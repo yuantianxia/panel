@@ -112,20 +112,32 @@ ired_init() {
 
 ired_download() {
   local prefix url ok=''
+  local rc
   local url_path="https://github.com/iredmail/iRedMail/archive/refs/tags/$IREDMAIL_VERSION.tar.gz"
   for prefix in $IREDMAIL_DL_MIRRORS ''; do
     url="${prefix}${url_path}"
     echo "==> 尝试下载: $url"
     if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 300 \
         --max-filesize 67108864 -o "$WORK/iredmail.tar.gz" "$url" 2>/dev/null; then
-      if python3 - "$WORK/iredmail.tar.gz" "$IREDMAIL_SHA256" <<'PY'
+      rc=0
+      python3 - "$WORK/iredmail.tar.gz" "$IREDMAIL_SHA256" <<'PY' || rc=$?
 import hashlib, sys
-with open(sys.argv[1], 'rb') as f:
-    sys.exit(0 if hashlib.file_digest(f, 'sha256').hexdigest() == sys.argv[2].lower() else 1)
+try:
+    path, expect = sys.argv[1], sys.argv[2].lower()
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+except Exception:                    # 任何非「摘要不符」的异常都是校验器自身问题
+    sys.exit(2)
+sys.exit(0 if h.hexdigest() == expect else 1)
 PY
-      then
+      if [[ $rc == 0 ]]; then
         ok=1
         break
+      elif [[ $rc == 2 ]]; then
+        ired_fail '本地 SHA256 校验器自身异常（解释器或文件读取失败），已中止全部下载来源'
+        return 1
       fi
       echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
     else
