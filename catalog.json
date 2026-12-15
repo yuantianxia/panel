@@ -167,6 +167,20 @@
           ]
         }
       ]
+    },
+    {
+      "key": "gitlab-ce",
+      "name": "GitLab CE 代码托管平台",
+      "desc": "GitLab CE 社区版代码托管平台（走 TUNA apt 源安装，官方 keyring 校验源 InRelease 签名，不写死单个 deb 摘要；external_url 参数化且幂等可改、重复执行不重装；初始 root 密码走面板登录信息；卸载应用不会移除 GitLab，清理: apt-get purge gitlab-ce）",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "开发工具",
+      "icon": "🦊",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitlab-ce.sh",
+      "script_sha256": "b0b4282ccd847773f4e70da4bb75bf70a02cb2471ffde7848856cc192060e121",
+      "params": [
+        { "key": "external_url", "label": "访问地址 external_url（如 http://gitlab.example.com）", "def": "", "required": true }
+      ]
     }
   ]
 }
