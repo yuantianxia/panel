@@ -1,0 +1,219 @@
+#!/bin/bash
+# GitBucket 4.48.0：基于 JVM 的轻量 Git 平台（war 包，java -jar 直跑，systemd 托管）。
+# 下载走加速镜像轮试、官方 GitHub 直链兜底，按官方固定 SHA256 强校验；幂等可重复执行。
+# 前置：需要已安装 Java（可先在商店安装 java-env 应用，本脚本不自动装 JVM）。
+set -euo pipefail
+umask 077
+
+GB_VERSION='4.48.0'
+GB_SHA256='bbd08775a5a19d51a4358f481fb16eceecb992b2b0c83bfac414e54717310359'
+GB_SIZE=71578194
+# 下载源：加速镜像在前（国内可达性优先），官方直链兜底；镜像前缀拼在完整 GitHub URL 前。
+GB_DL_MIRRORS='https://ghfast.top/ https://ghproxy.net/ https://mirror.ghproxy.com/ https://gh.llkk.cc/'
+GB_URL_PATH='https://github.com/gitbucket/gitbucket/releases/download/4.48.0/gitbucket.war'
+
+GB_ROOT=/opt/gitbucket
+GB_USER=gitbucket
+GB_GROUP=gitbucket
+GB_DATA=/opt/gitbucket/data
+GB_WAR=/opt/gitbucket/gitbucket.war
+GB_UNIT=/etc/systemd/system/gitbucket.service
+GB_MARK=/var/lib/hanyuxin-gitbucket.installed
+
+gb_fail() { printf '错误: %s\n' "$*" >&2; return 1; }
+
+gb_arch_ok() {
+  case $(uname -m) in
+    x86_64|amd64|aarch64|arm64) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+gb_port_ok() { [[ $1 =~ ^[1-9][0-9]{0,4}$ && $1 -le 65535 ]]; }
+
+gb_mem_ok() { [[ $1 =~ ^[0-9]{1,5}[MmGg]$ ]]; }
+
+gb_port_free() {
+  command -v ss >/dev/null || return 0
+  ! ss -tlnH "sport = :$1" 2>/dev/null | grep -q .
+}
+
+gb_open_firewall() {
+  local p=$1
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow "$p/tcp" >/dev/null 2>&1 || true
+    echo "==> 已在 ufw 放行 $p/tcp"
+  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-port="$p/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --add-port="$p/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+    echo "==> 已在 firewalld 放行 $p/tcp"
+  else
+    echo '==> 未检测到生效的 ufw/firewalld，跳过本机放行；云服务器请自行在安全组放行对应 TCP 端口'
+  fi
+}
+
+gb_download() {
+  local url prefix ok=''
+  for prefix in $GB_DL_MIRRORS ''; do
+    url="${prefix}${GB_URL_PATH}"
+    echo "==> 尝试下载: $url"
+    if curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 20 --max-time 900 \
+        --max-filesize 268435456 -o "$WORK/gitbucket.war" "$url" 2>/dev/null; then
+      if printf '%s  %s\n' "$GB_SHA256" "$WORK/gitbucket.war" | sha256sum -c --status 2>/dev/null; then
+        ok=1
+        echo '  来源 SHA256 校验通过'
+        break
+      fi
+      echo '  来源 SHA256 校验不匹配，丢弃并尝试下一来源'
+    else
+      echo '  来源下载失败，尝试下一来源'
+    fi
+    rm -f -- "$WORK/gitbucket.war"
+  done
+  [[ -n $ok ]] || { gb_fail '全部下载来源失败（镜像与官方直链均不可达或校验不通过）'; return 1; }
+}
+
+gb_user_ready() {
+  id -u "$GB_USER" >/dev/null 2>&1
+}
+
+gb_make_user() {
+  gb_user_ready && return 0
+  useradd --system --user-group --home-dir "$GB_ROOT" --shell /usr/sbin/nologin "$GB_USER" 2>/dev/null \
+    || groupadd --system "$GB_GROUP" 2>/dev/null || true
+  gb_user_ready || useradd --system --gid "$GB_GROUP" --home-dir "$GB_ROOT" --shell /usr/sbin/nologin "$GB_USER" \
+    || { gb_fail "创建专用系统用户 $GB_USER 失败"; return 1; }
+}
+
+gb_write_unit() {
+  cat > "$WORK/gitbucket.service" <<UNIT
+[Unit]
+Description=GitBucket Git Platform
+After=network.target
+
+[Service]
+Type=simple
+User=$GB_USER
+Group=$GB_GROUP
+Environment=GITBUCKET_HOME=$GB_DATA
+ExecStart=$GB_JAVA_BIN -Xms128M -Xmx$GB_XMX -Djava.awt.headless=true -jar $GB_WAR --gitbucket.port=$GB_PORT
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+gb_verify_service() {
+  systemctl is-active --quiet gitbucket || return 1
+  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$GB_PORT/" || return 1
+}
+
+gb_info_file() {
+  [[ -n ${PANEL_INFO_FILE:-} ]] || return 0
+  [[ ! -L $PANEL_INFO_FILE ]] || { gb_fail '凭据通道异常（符号链接），拒绝写入'; return 1; }
+  printf '%s\n' "{\"URL\":\"http://127.0.0.1:${GB_PORT}\",\"USER\":\"root\",\"PASS\":\"root\",\"PORTS\":\"${GB_PORT}\"}" > "$PANEL_INFO_FILE"
+  chmod 0600 -- "$PANEL_INFO_FILE"
+}
+
+gb_main() {
+  # ---- 1. 参数读取与校验（最前） ----
+  GB_PORT=${PANEL_PARAM_PORT:-8080}
+  GB_XMX=${PANEL_PARAM_JAVA_XMX:-768m}
+  gb_port_ok "$GB_PORT" || { gb_fail 'port 必须为 1-65535 的整数'; return 1; }
+  gb_mem_ok "$GB_XMX" || { gb_fail 'java_xmx 格式无效（如 512m / 1g / 2048M）'; return 1; }
+
+  # ---- 2. 工具/环境检查 ----
+  [[ $(id -u) == 0 ]] || { gb_fail '需要 root（面板安装任务以 root 执行）'; return 1; }
+  gb_arch_ok || { gb_fail '不支持的 CPU 架构（仅支持 x86_64/aarch64）'; return 1; }
+  for tool in curl sha256sum flock systemctl useradd; do
+    command -v "$tool" >/dev/null || { gb_fail "缺少工具 $tool（请预先安装）"; return 1; }
+  done
+  # 不自动装 JVM：缺 java 就友好报错，提示先装商店的 java-env 应用
+  GB_JAVA_BIN=$(command -v java || true)
+  [[ -n $GB_JAVA_BIN ]] || {
+    gb_fail '未检测到 Java 运行环境。请先在软件商店安装「java-env」应用（或自行安装 Java 8+）后再安装 GitBucket，本脚本不自动安装 JVM'
+    return 1
+  }
+  "$GB_JAVA_BIN" -version >/dev/null 2>&1 || { gb_fail "Java 运行验证失败（$GB_JAVA_BIN）"; return 1; }
+
+  # ---- 3. 并发防护 + 临时目录 ----
+  exec 9>/run/lock/hanyuxin-gitbucket.lock
+  flock -n 9 || { gb_fail '其他 GitBucket 安装任务正在执行'; return 1; }
+  WORK=$(mktemp -d /tmp/hanyuxin-gitbucket.XXXXXX)
+  trap 'rm -rf -- "$WORK"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  echo "==> 实例: ${PANEL_APP_NAME:-unknown} | GitBucket $GB_VERSION | 端口 $GB_PORT | JVM 堆上限 $GB_XMX | java: $GB_JAVA_BIN"
+
+  # ---- 4. 幂等短路：已装则只同步配置差异并确保服务在线 ----
+  if [[ -f $GB_MARK && -f $GB_WAR ]]; then
+    echo '==> GitBucket 已安装过，按当前参数同步 systemd 配置'
+    gb_write_unit
+    if [[ -f $GB_UNIT ]] && cmp -s -- "$WORK/gitbucket.service" "$GB_UNIT"; then
+      echo '==> systemd 配置无变化，跳过重载'
+    else
+      install -m 0644 -- "$WORK/gitbucket.service" "$GB_UNIT"
+      systemctl daemon-reload
+      systemctl enable gitbucket >/dev/null 2>&1 || true
+      systemctl restart gitbucket >/dev/null 2>&1 || true
+      echo '==> systemd 配置已更新并重启服务'
+    fi
+    systemctl is-active --quiet gitbucket || systemctl start gitbucket >/dev/null 2>&1 || true
+    local i
+    for i in $(seq 1 20); do
+      gb_verify_service && break
+      sleep 2
+    done
+    gb_verify_service || { gb_fail 'GitBucket 已安装但服务未就绪，请查看面板脚本日志与 systemctl status gitbucket 排查'; return 1; }
+    gb_info_file
+    echo "==> 完成: GitBucket 服务运行中，访问 http://<服务器IP>:$GB_PORT （管理员初始账号见商店「登录信息」，首次登录后请立即修改密码）"
+    return 0
+  fi
+
+  # ---- 5. 安装前边界检查 ----
+  gb_port_free "$GB_PORT" || { gb_fail "端口 $GB_PORT 已被其他进程监听，请更换端口或先停用占用进程"; return 1; }
+  [[ ! -L $GB_ROOT ]] || { gb_fail "$GB_ROOT 已存在且为软链接，拒绝安装"; return 1; }
+  if [[ -d $GB_ROOT ]] && [[ -n $(ls -A -- "$GB_ROOT" 2>/dev/null) ]]; then
+    gb_fail "$GB_ROOT 已存在且非空（可能是历史安装残留），请先清理后再安装"; return 1
+  fi
+
+  # ---- 6. 下载（镜像轮试 + 固定 SHA256 强校验） ----
+  gb_download
+  [[ $(stat -c %s -- "$WORK/gitbucket.war") == "$GB_SIZE" ]] || { gb_fail '下载文件大小与官方发布不一致，中止'; return 1; }
+
+  # ---- 7. 安装：专用非 root 用户 + 独立目录 + systemd 托管 ----
+  echo "==> 安装到 $GB_ROOT 并创建专用系统用户 $GB_USER"
+  mkdir -p -- "$GB_ROOT" "$GB_DATA"
+  gb_make_user
+  install -o "$GB_USER" -g "$GB_GROUP" -m 0644 -- "$WORK/gitbucket.war" "$GB_WAR"
+  chown "$GB_USER:$GB_GROUP" -- "$GB_DATA"
+  chmod 0750 -- "$GB_DATA"
+  gb_write_unit
+  install -m 0644 -- "$WORK/gitbucket.service" "$GB_UNIT"
+  systemctl daemon-reload
+  systemctl enable --now gitbucket >/dev/null 2>&1 || { gb_fail 'gitbucket 服务启动失败，请查看 journalctl -u gitbucket'; return 1; }
+
+  gb_open_firewall "$GB_PORT"
+
+  # ---- 8. 验证服务 ----
+  echo '==> 验证服务（首次启动需初始化数据库，稍作等待）'
+  local i
+  for i in $(seq 1 30); do
+    gb_verify_service && break
+    sleep 2
+  done
+  gb_verify_service || { gb_fail '服务或本机 HTTP 验证失败；排查: systemctl status gitbucket 与面板脚本日志'; return 1; }
+
+  printf 'version=%s\n' "$GB_VERSION" > "$GB_MARK"
+  gb_info_file
+  echo "==> 完成: GitBucket $GB_VERSION 已安装并启动，访问 http://<服务器IP>:$GB_PORT"
+  echo '==> 管理员初始账号已写入商店「登录信息」（root / 初始密码 root），首次登录后请立即修改密码'
+  echo "==> 提示: 仓库数据存于 $GB_DATA；卸载本应用不会删除服务与数据，如需彻底清理: systemctl disable --now gitbucket && rm -rf -- $GB_ROOT $GB_UNIT $GB_MARK"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then gb_main "$@"; fi
