@@ -3110,6 +3110,29 @@ func (m *Module) upgrade(c *gin.Context) {
 			core.Err(c, 500, err.Error())
 			return
 		}
+	} else if row.Kind == "script" {
+		// 脚本应用幂等，升级 = 用当前源的新快照字节就地重跑（参数取已存值）。
+		up, ok := m.scriptUpgradeTemplate(row, tpl, req.Version, p)
+		if !ok {
+			core.Err(c, 400, "当前源未提供该脚本应用的可升级快照，请刷新软件商店后重试")
+			return
+		}
+		_, info, err := m.installScript(up, row.Name, p)
+		if err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
+		if err := m.db.Model(&AppInst{}).Where("id = ?", id).Updates(map[string]any{
+			"version":  req.Version,
+			"login_url": row.LoginURL, "login_user": row.LoginUser, "login_pass": row.LoginPass,
+		}).Error; err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
+		slog.Info("脚本应用已重跑快照", "name", row.Name, "app", row.AppKey, "version", req.Version)
+		core.OK(c, gin.H{"ok": true, "version": req.Version})
+		return
 	} else {
 		core.Err(c, 400, "Compose 应用请用编排编辑修改镜像版本后应用")
 		return

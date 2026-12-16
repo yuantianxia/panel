@@ -766,6 +766,21 @@ export function useSoftStoreModel() {
   }
 
   // ---- 升级 ----
+  // 脚本应用幂等：升级 = 用当前源的新快照字节就地重跑（参数取已存值），不走版本列表。
+  const scriptUpgrade = async (row: AppInstanceRow) => {
+    try {
+      await confirmBox({ title: '按最新脚本重跑', content: '脚本应用会以当前源的最新脚本重新执行一遍（幂等），已填参数沿用原值。', okText: '开始', cancelText: '取消' })
+    } catch { return }
+    setUpRunning(true)
+    try {
+      await api.post(`/apps/${row.app.id}/upgrade`, { version: row.app.version || 'current' }, { timeout: 1900000 })
+      toast.success('已按最新脚本重跑')
+      void load()
+    } finally {
+      setUpRunning(false)
+    }
+  }
+
   const openUpgrade = async (row: AppInstanceRow) => {
     setUpRow(row)
     setUpVer('')
@@ -1033,7 +1048,7 @@ export function useSoftStoreModel() {
     instParams, setInstParam, openFw, setOpenFw, sourceHelp, versionHelp, curVersionOptions, downloadSourceOptions,
     visibleParams, openInstall, deploy,
     logDlg, setLogDlg, logName, logContent,
-    upDlg, setUpDlg, upRow, upVer, setUpVer, upVersionOptions, upRunning, openUpgrade, doUpgrade,
+    upDlg, setUpDlg, upRow, upVer, setUpVer, upVersionOptions, upRunning, openUpgrade, doUpgrade, scriptUpgrade,
     act, viewLogs, uninstall,
     runtimes, rtDlg, setRtDlg, rtLang, rtSource, setRtSource, rtSourceOptions, rtFilter, setRtFilter, rtLoading,
     installingVer, rtFilterMode, setRtFilterMode, npmRegistry, setNpmRegistry, regLoading,
