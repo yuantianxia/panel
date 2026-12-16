@@ -5,6 +5,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -18,6 +19,22 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
+
+// 令牌前缀：让外部脚本/AI 客户端配置里的凭据可辨识、防粘错，同时不影响哈希校验。
+const (
+	APITokenPrefix = "wap_" // 开放 API Token（Authorization: Bearer 直调面板 REST）
+	MCPTokenPrefix = "wmp_" // MCP Server Token（AI 客户端 JSON-RPC 专用）
+)
+
+// NewTokenValue 签发新令牌明文：prefix + 32 字节 CSPRNG hex（64 字符）。
+// 明文仅在生成响应中展示一次，落库只存 SHA-256（见 prepareForStore）；生成失败返回空串。
+func NewTokenValue(prefix string) string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return prefix + hex.EncodeToString(b)
+}
 
 // APITokenRec Token 记录。
 type APITokenRec struct {

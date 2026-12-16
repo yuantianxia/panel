@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -120,18 +119,19 @@ func (m *Module) apiTokenGen(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	// 统一签发：wap_ 前缀 + 32 字节 CSPRNG（明文仅本次响应展示，落库只存哈希）
+	token := auth.NewTokenValue(auth.APITokenPrefix)
+	if token == "" {
 		core.Err(c, 500, "生成 Token 失败")
 		return
 	}
-	rec.Token = hex.EncodeToString(b)
+	rec.Token = token
 	if err := auth.SaveTokenRecord(m.db, rec); err != nil {
 		core.Err(c, 500, "保存 Token 失败")
 		return
 	}
 	slog.Info("开放 API Token 已生成", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
+	core.OK(c, gin.H{"enabled": true, "token": token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown})
 }
 
 func (m *Module) apiTokenPermUpdate(c *gin.Context) {

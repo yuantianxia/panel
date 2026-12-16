@@ -1,14 +1,13 @@
-// Package mcp 面板开放 API 与 MCP Server（Model Context Protocol over Streamable HTTP）。
-//   - 开放 API Token：Authorization: Bearer <token> 或 X-Api-Token，等效 admin 会话，外部脚本直调任意 /api。
-//   - MCP：AI 客户端（Trae/Claude/Cursor 等）经 JSON-RPC 2.0 调用面板工具；工具执行通过
-//     内部回环 HTTP 调用面板自身 API（复用请求方 Token），权限与审计与会话操作完全一致。
+// Package mcp 面板开放 MCP Server（Model Context Protocol over Streamable HTTP）与 MCP Token 管理。
+//   - MCP Token 与开放 API Token 相互独立（密钥、权限、生命周期各自配置），仅可访问 MCP 端点；
+//     工具执行经进程内回环 HTTP 调用面板自身 API（转发请求方凭证），权限与审计与会话操作完全一致。
+//   - Token 只存 SHA-256（B6），明文仅在生成响应中展示一次；安装提示词以占位符引用，
+//     前端在本次会话内用刚生成的明文回填。
 package mcp
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,18 +28,29 @@ import (
 )
 
 const (
-	jsonRPCVersion     = "2.0"
+	jsonRPCVersion = "2.0"
+	// mcpProtocolVersion 服务端默认（协商失败时回退）的 MCP 协议版本。
 	mcpProtocolVersion = "2025-03-26"
+	// mcpProtocolVersionNext 更新的历史支持版本：客户端请求它时原样回显，不强制降级。
+	mcpProtocolVersionNext = "2025-06-18"
 )
 
-// negotiateProtocolVersion 仅接受本服务支持的 MCP 版本；否则返回支持的版本供客户端决定是否继续。
+// tokenPlaceholder 安装提示词中的 Token 占位符（B6：明文不回显）。
+// 前端持有本次会话刚生成的明文时按此常量回填；导出为响应字段 token_placeholder。
+const tokenPlaceholder = "<请使用生成 MCP Token 时展示并保存的令牌（面板不再回显，可重新生成获取新令牌）>"
+
+// mcpSupportedVersions 服务端支持的 MCP 协议版本集合（initialize 协商用）。
+var mcpSupportedVersions = map[string]bool{
+	mcpProtocolVersion:     true,
+	mcpProtocolVersionNext: true,
+}
+
+// negotiateProtocolVersion 仅接受本服务支持的 MCP 版本；否则返回默认支持版本供客户端决定是否继续。
 func negotiateProtocolVersion(requested string) string {
-	switch requested {
-	case mcpProtocolVersion:
+	if mcpSupportedVersions[requested] {
 		return requested
-	default:
-		return mcpProtocolVersion
 	}
+	return mcpProtocolVersion
 }
 
 // Module MCP 模块。
@@ -69,9 +79,14 @@ func New(db *gorm.DB, cfg *config.Config, authSvc *auth.Service) *Module {
 	}
 }
 
-// Register 注册 MCP 端点与 Token 管理（均仅 admin 组）。
+// Register 注册 MCP 端点与 Token 管理（管理端点均仅 admin 组）。
 func (m *Module) Register(protected gin.IRouter, admin gin.IRouter) {
 	protected.POST("/mcp", m.handle)
+	// Streamable HTTP 合规：本端点不提供 GET SSE 流与会话终止，显式 405（带 Allow 头），
+	// 客户端不再因悬空连接/误用方法无响应而卡死。
+	protected.GET("/mcp", m.methodNotAllowed)
+	protected.DELETE("/mcp", m.methodNotAllowed)
+
 	admin.GET("/mcp/token", m.getToken)
 	admin.POST("/mcp/token", m.genToken)
 	admin.PUT("/mcp/token", m.updateTokenPerm)
@@ -79,20 +94,45 @@ func (m *Module) Register(protected gin.IRouter, admin gin.IRouter) {
 	admin.GET("/mcp/agent-guide", m.agentGuide)
 }
 
-// ---- 开放 API Token 管理 ----
+// methodNotAllowed MCP 端点方法不匹配的统一响应。
+func (m *Module) methodNotAllowed(c *gin.Context) {
+	c.Header("Allow", "POST")
+	c.JSON(http.StatusMethodNotAllowed, gin.H{
+		"code": 405,
+		"msg":  "MCP 端点仅支持 POST（JSON-RPC 2.0 over Streamable HTTP）",
+	})
+}
+
+// ---- MCP URL ----
+
+// mcpURL MCP 端点对外地址。以当前请求 Host 生成（管理员实际可达地址，经反代时即反代域名），
+// 无 Host 时退回配置监听地址；scheme 按面板 TLS 状态。
+func (m *Module) mcpURL(c *gin.Context) string {
+	scheme := "http"
+	if m.cfg.Server.TLS.Enabled {
+		scheme = "https"
+	}
+	host := c.Request.Host
+	if host == "" {
+		host = "127.0.0.1" + m.cfg.Server.Listen
+	}
+	return scheme + "://" + host + "/api/mcp"
+}
+
+// ---- MCP Token 管理 ----
 
 func (m *Module) getToken(c *gin.Context) {
 	rec := m.authSvc.MCPTokenRec()
 	if rec == nil {
-		core.OK(c, gin.H{"enabled": false, "token": "", "mode": "full", "scopes": []string{}, "readonly": false, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+		core.OK(c, gin.H{"enabled": false, "token": "", "mode": "full", "scopes": []string{}, "readonly": false, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.mcpURL(c)})
 		return
 	}
 	scopes := rec.Scopes
 	if scopes == nil {
 		scopes = []string{}
 	}
-	// B6：Token 仅存哈希，GET 不再回显明文（生成时展示一次）；hashed 提示前端显示占位文案
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+	// B6：Token 仅存哈希，GET 不回显明文（生成时展示一次）；hashed 提示前端显示占位文案
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.mcpURL(c)})
 }
 
 // genToken 生成/重置 MCP Token（可携带权限配置：mode/scopes/readonly；与开放 API Token 相互独立）。
@@ -104,18 +144,19 @@ func (m *Module) genToken(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	// 统一签发：wmp_ 前缀 + 32 字节 CSPRNG（明文仅本次响应展示，落库只存哈希）
+	token := auth.NewTokenValue(auth.MCPTokenPrefix)
+	if token == "" {
 		core.Err(c, 500, "生成 Token 失败")
 		return
 	}
-	rec.Token = hex.EncodeToString(b)
+	rec.Token = token
 	if err := auth.SaveMCPTokenRecord(m.db, rec); err != nil {
 		core.Err(c, 500, "保存 Token 失败")
 		return
 	}
 	slog.Info("MCP Token 已生成", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+	core.OK(c, gin.H{"enabled": true, "token": token, "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.mcpURL(c)})
 }
 
 // updateTokenPerm 仅更新 MCP Token 权限（Token 值不变，客户端无需重新配置）。
@@ -141,7 +182,7 @@ func (m *Module) updateTokenPerm(c *gin.Context) {
 		return
 	}
 	slog.Info("MCP Token 权限已更新", "by", c.GetString("user"), "mode", rec.Mode, "readonly", rec.ReadOnly)
-	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.publicURL() + "/api/mcp"})
+	core.OK(c, gin.H{"enabled": true, "token": rec.Token, "hashed": rec.TokenHash != "" && rec.Token == "", "mode": rec.Mode, "scopes": rec.Scopes, "readonly": rec.ReadOnly, "scopes_known": auth.ScopesKnown, "today_calls": m.todayCalls(), "mcp_url": m.mcpURL(c)})
 }
 
 // clearToken 禁用 MCP Token（清空记录，已配置的 MCP 客户端立即失效）。
@@ -154,8 +195,7 @@ func (m *Module) clearToken(c *gin.Context) {
 	core.OK(c, gin.H{"enabled": false})
 }
 
-// publicURL 面板对外地址（配置的监听地址，供 MCP 客户端配置参考）。
-// todayCalls 当前今日调用次数（内存统计）。
+// todayCalls 当前今日调用次数（内存统计，按天归零）。
 func (m *Module) todayCalls() int64 {
 	m.statsMu.Lock()
 	defer m.statsMu.Unlock()
@@ -165,22 +205,18 @@ func (m *Module) todayCalls() int64 {
 	return m.statsCount
 }
 
+// ---- AI Agent 自配置提示词 ----
+
 // agentGuide 生成《AI Agent 自配置 MCP 指令》Markdown（admin 专用）。
 // Agent 读取提示词后自行完成接入：读 mcp_info → 处理证书（如需）→ 写配置 → 验证；
-// 交互形态参照宝塔 MCP 安装提示词。Token/证书链等敏感信息按需生成，不常驻页面。
+// Token 以占位符引用（明文不回显），前端在本次会话内用刚生成的明文回填后返回。
 func (m *Module) agentGuide(c *gin.Context) {
 	rec := m.authSvc.MCPTokenRec()
 	if rec == nil {
 		core.Err(c, 400, "尚未启用 MCP Token，请先在系统设置生成")
 		return
 	}
-	scheme := "http"
-	if m.cfg.Server.TLS.Enabled {
-		scheme = "https"
-	}
-	// 以请求 Host 生成访问地址（管理员当前可达地址），比占位符实用
-	base := scheme + "://" + c.Request.Host
-	url := base + "/api/mcp"
+	url := m.mcpURL(c)
 	tlsRequired := m.cfg.Server.TLS.Enabled
 	certPEM := ""
 	if tlsRequired && m.cfg.Server.TLS.Cert != "" {
@@ -199,22 +235,21 @@ func (m *Module) agentGuide(c *gin.Context) {
 	if tlsRequired && certPEM == "" {
 		certPEM = "（证书文件读取失败，请手动从面板安装目录 " + m.cfg.Server.TLS.Cert + " 导出证书链）"
 	}
-	// B6：Token 只存哈希，不再回显原文——guide 提示使用生成时展示/保存的 Token
-	tokenHint := rec.Token
-	if tokenHint == "" {
-		tokenHint = "<请使用生成 MCP Token 时展示并保存的令牌（面板不再回显，可重新生成获取新令牌）>"
-	}
-	core.OK(c, gin.H{"markdown": buildAgentGuide(tokenHint, url, tlsRequired, certPEM), "mcp_url": url})
+	core.OK(c, gin.H{
+		"markdown":          buildAgentGuide(url, tlsRequired, certPEM),
+		"mcp_url":           url,
+		"token_placeholder": tokenPlaceholder,
+	})
 }
 
-// buildAgentGuide 组装自配置指令 Markdown。
-func buildAgentGuide(token, url string, tlsRequired bool, certPEM string) string {
+// buildAgentGuide 组装自配置指令 Markdown。Token 一律以 tokenPlaceholder 占位。
+func buildAgentGuide(url string, tlsRequired bool, certPEM string) string {
 	var b strings.Builder
 	b.WriteString("# 云枢面板 MCP · AI Agent 自配置指令\n\n")
 	b.WriteString("> 你是 AI Agent。你的任务：根据下方 mcp_info，为**自身**配置好云枢面板的 MCP 连接并验证可用。\n")
 	b.WriteString("> 你只做：读取信息 → 处理证书（如需）→ 把凭证写入自身配置 → 验证可用。\n\n")
 	b.WriteString("---\n\n## 输入：mcp_info\n\n| 字段 | 值 |\n|---|---|\n")
-	b.WriteString("| api_token | `" + token + "`（Bearer 凭证，按配置的权限模式生效，仅限本人使用） |\n")
+	b.WriteString("| api_token | `" + tokenPlaceholder + "`（Bearer 凭证，按配置的权限模式生效，仅限本人使用） |\n")
 	b.WriteString("| url | `" + url + "`（MCP Streamable HTTP，JSON-RPC 2.0） |\n")
 	tlsVal := "false"
 	if tlsRequired {
@@ -226,7 +261,7 @@ func buildAgentGuide(token, url string, tlsRequired bool, certPEM string) string
 	}
 	b.WriteString("\n---\n\n## 第一步：确认自身身份（配置方式索引）\n\n")
 	b.WriteString("| Agent | 配置方式 |\n|---|---|\n")
-	b.WriteString("| Claude Code | 推荐 CLI：`claude mcp add --transport http clupanel-panel " + url + " --header \"Authorization: Bearer " + token + "\"`；或写项目 .mcp.json |\n")
+	b.WriteString("| Claude Code | 推荐 CLI：`claude mcp add --transport http clupanel-panel " + url + " --header \"Authorization: Bearer " + tokenPlaceholder + "\"`；或写项目 .mcp.json |\n")
 	b.WriteString("| Codex | ~/.codex/config.toml → [mcp_servers.clupanel-panel]：type=\"http\"、url、headers={Authorization=\"Bearer <token>\"} |\n")
 	b.WriteString("| Cursor | ~/.cursor/mcp.json（或项目 .cursor/mcp.json）→ mcpServers.clupanel-panel：{ url, headers } |\n")
 	b.WriteString("| Trae | 须在客户端 UI 添加（官方禁 AI 直写配置文件） |\n")
@@ -252,14 +287,6 @@ func buildAgentGuide(token, url string, tlsRequired bool, certPEM string) string
 	b.WriteString("\n**常见失败排查**：401 = Token 填错或失效；self-signed = 证书未信任（换一种信任方式）；hostname/IP mismatch = 地址不在证书 SAN 内（本文 url 以当前访问地址生成，一般不会出现）；ECONNREFUSED = 面板未运行或端口未放行。\n\n")
 	b.WriteString("---\n\n> **安全提醒**：本提示词包含 Token（等效管理员权限，按配置的权限模式生效），请勿转发或泄露；泄露后请在面板重置 MCP Token。\n")
 	return b.String()
-}
-
-func (m *Module) publicURL() string {
-	scheme := "http"
-	if m.cfg.Server.TLS.Enabled {
-		scheme = "https"
-	}
-	return scheme + "://<面板IP>" + m.cfg.Server.Listen
 }
 
 // ---- JSON-RPC 2.0 ----
@@ -373,15 +400,14 @@ func obj(props map[string]any) map[string]any {
 
 // handle MCP Streamable HTTP 端点（JSON-RPC 2.0）。
 func (m *Module) handle(c *gin.Context) {
-	// 会话中间件已放行（API Token 或浏览器会话）；工具回环调用转发请求方凭证
-	auth := c.GetHeader("Authorization")
-	if auth == "" {
+	// 会话中间件已放行（MCP Token 或浏览器会话）；工具回环调用转发请求方凭证
+	authHdr := c.GetHeader("Authorization")
+	if authHdr == "" {
 		if t := c.GetHeader("X-Api-Token"); t != "" {
-			auth = "Bearer " + t
+			authHdr = "Bearer " + t
 		}
 	}
 	cookie := c.GetHeader("Cookie")
-	authHdr := auth
 	// 今日调用计数（每次 MCP 端点请求 +1，按天归零）
 	m.statsMu.Lock()
 	today := time.Now().Format("2006-01-02")
@@ -396,8 +422,7 @@ func (m *Module) handle(c *gin.Context) {
 		writeRPC(c, rpcResp{JSONRPC: jsonRPCVersion, Error: &rpcErr{Code: -32600, Message: "invalid request"}})
 		return
 	}
-	// 批量请求（数组）。DATA-15：先判断 JSON 形态再反序列化——此前数组先按单
-	// 请求反序列化失败直接返回错误，批处理分支不可达；数组解析失败明确拒绝。
+	// 批量请求（数组）。DATA-15：先判断 JSON 形态再反序列化——数组解析失败明确拒绝。
 	if len(body) > 0 && body[0] == '[' {
 		var arr []rpcReq
 		if json.Unmarshal(body, &arr) != nil {
@@ -581,7 +606,7 @@ func (m *Module) execTool(authHdr, cookie, name string, raw json.RawMessage) (st
 	}
 	if code != 0 && code != 200 {
 		// DATA-15：HTTP 非 200 必须映射为工具错误（dispatch 层包装 isError=true），
-		// 此前被包装为纯文本 + nil error，AI 端把业务失败当成功展示。
+		// AI 端才能把业务失败当失败展示。
 		return "", fmt.Errorf("面板返回 HTTP %d\n%s", code, out)
 	}
 	return out, nil
@@ -595,7 +620,7 @@ func num2(args map[string]any, k string, def float64) float64 {
 }
 
 // loop 内部回环调用面板自身 API（携带请求方 Token/Cookie）。
-func (m *Module) loop(auth, cookie, method, path string, body any) (int, string, error) {
+func (m *Module) loop(authHdr, cookie, method, path string, body any) (int, string, error) {
 	scheme := "http"
 	if m.cfg.Server.TLS.Enabled {
 		scheme = "https"
@@ -612,7 +637,7 @@ func (m *Module) loop(auth, cookie, method, path string, body any) (int, string,
 	if err != nil {
 		return 0, "", err
 	}
-	req.Header.Set("Authorization", auth)
+	req.Header.Set("Authorization", authHdr)
 	// 标记 MCP 工具内部调用：鉴权中间件仅对本机回环 + 进程级随机标记放行
 	// MCP Token 直调面板 API（B9：固定值会被同机反代后的外部请求伪造）
 	req.Header.Set("X-MCP-Loopback", core.LoopbackSecret())

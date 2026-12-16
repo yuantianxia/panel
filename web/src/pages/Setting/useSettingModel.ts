@@ -151,6 +151,10 @@ const permLabelOf = (t: TokenState) => {
   return t.readonly ? `${mode} · 只读` : mode
 }
 
+/* 后端 mcp 安装提示词中的 Token 占位符（B6：明文不落库不回显）。
+   本次会话刚生成过 Token 时，前端用它把真密钥回填进提示词，Agent 才能拿到可用凭据。 */
+const MCP_TOKEN_PLACEHOLDER = '<请使用生成 MCP Token 时展示并保存的令牌（面板不再回显，可重新生成获取新令牌）>'
+
 const BG_MAX_BYTES = 8 * 1024 * 1024
 
 function syncForm(form: PermForm, t: TokenState, apply: (next: PermForm) => void) {
@@ -1066,6 +1070,7 @@ export function useSettingModel() {
   const [apiToken, setApiToken] = useState<TokenState>({ enabled: false, token: '', mode: 'full', scopes: [], readonly: false, scopes_known: [] })
   const [mcpToken, setMcpToken] = useState<TokenState>({ enabled: false, token: '', mode: 'full', scopes: [], readonly: false, scopes_known: [] })
   const [apiRevealed, setApiRevealed] = useState(false)
+  const [mcpRevealed, setMcpRevealed] = useState(false)
   const [tokenBusy, setTokenBusy] = useState(false)
   const [permSaving, setPermSaving] = useState(false)
   const [apiPermForm, setApiPermForm] = useState<PermForm>({ mode: 'full', scopes: [], readonly: false })
@@ -1143,6 +1148,7 @@ export function useSettingModel() {
         setApiRevealed(true)
       } else {
         setMcpToken(r)
+        setMcpRevealed(true)
         setPromptShown(false)
       }
       syncForm(form, r, apply)
@@ -1192,6 +1198,7 @@ export function useSettingModel() {
         setApiRevealed(false)
       } else {
         setMcpToken(r)
+        setMcpRevealed(false)
       }
       toast.success('已禁用')
     } finally {
@@ -1203,9 +1210,14 @@ export function useSettingModel() {
     setGuideLoading(true)
     try {
       const r: any = await api.get('/mcp/agent-guide')
-      setMcpPrompt(r?.markdown || '')
+      // 本次会话刚生成过 Token（明文还在内存）时回填占位符，Agent 直接拿到可用密钥；
+      // 否则保留占位文案（提示重新生成获取新令牌）。
+      const fresh = mcpToken.token || ''
+      const markdown = fresh ? String(r?.markdown || '').replaceAll(MCP_TOKEN_PLACEHOLDER, fresh) : String(r?.markdown || '')
+      setMcpPrompt(markdown)
       setPromptShown(true)
-      if (!r?.markdown) toast.warning('提示词生成失败，请重试')
+      if (!markdown) toast.warning('提示词生成失败，请重试')
+      else if (!fresh) toast.info('提示词未包含 Token 明文：请重新生成 Token 后再获取，或手动替换占位符')
     } catch {
       toast.error('获取安装提示词失败（需 admin 会话且已启用 MCP Token）')
     } finally {
@@ -1513,7 +1525,7 @@ export function useSettingModel() {
     faSecret, faURL, faCode, setFaCode, faSaving, faReplacing, faOldCode, setFaOldCode, faPassword, setFaPassword, setup2fa, confirm2fa, disable2fa,
     sessionPolicy, updateSessionPolicy, policySaving, savePolicy, loadPolicy,
     /* API 与 MCP */
-    apiToken, mcpToken, apiRevealed, setApiRevealed, tokenBusy, permSaving,
+    apiToken, mcpToken, apiRevealed, setApiRevealed, mcpRevealed, setMcpRevealed, tokenBusy, permSaving,
     apiPermForm, updateApiPermForm, mcpPermForm, updateMcpPermForm,
     apiPermLabel, mcpPermLabel, loadTokens, genToken, savePerm, clearToken,
     fwStatus, tlsEnabled, fwOk, fwLabel, promptShown, setPromptShown, mcpPrompt, guideLoading, loadAgentGuide, copyPrompt,

@@ -119,6 +119,24 @@ export default function ApiTab({ model }: { model: SettingModel }) {
         <Descriptions
           items={[
             { label: 'MCP 服务', value: <StatusPill label={model.mcpToken.enabled ? '运行正常' : '未启用'} tone={model.mcpToken.enabled ? 'ok' : 'neutral'} /> },
+            {
+              label: 'Token',
+              value: (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="[overflow-wrap:anywhere] font-mono">
+                    {model.mcpToken.token
+                      ? (model.mcpRevealed ? model.mcpToken.token : model.mcpToken.token.slice(0, 8) + '••••••••')
+                      : model.mcpToken.enabled ? '已保存（仅生成时展示一次，如需查看请重置）' : '—'}
+                  </span>
+                  {model.mcpToken.token ? (
+                    <>
+                      <Button type="text" size="sm" onClick={() => model.setMcpRevealed(!model.mcpRevealed)}>{model.mcpRevealed ? '隐藏' : '显示'}</Button>
+                      <Button type="text" size="sm" onClick={() => void model.copyText(model.mcpToken.token || '')}>复制</Button>
+                    </>
+                  ) : null}
+                </div>
+              )
+            },
             { label: '防火墙', value: <StatusPill label={model.fwLabel} tone={model.fwOk ? 'ok' : 'warn'} /> },
             { label: 'HTTPS', value: <StatusPill label={model.tlsEnabled ? '正常' : '未启用'} tone={model.tlsEnabled ? 'ok' : 'warn'} /> },
             { label: '今日调用', value: <span><span className="font-mono"><b>{model.mcpToken.today_calls ?? 0}</b></span> 次</span> }
@@ -144,7 +162,7 @@ export default function ApiTab({ model }: { model: SettingModel }) {
 
         <Panel dense title="步骤二：复制 MCP 安装提示词文档" icon={Copy}>
           <p className="text-xs leading-6 text-muted">
-            获取安装提示词并粘贴至 AI 工具执行，Agent 将按文档自行完成接入（读取信息 → 处理证书 → 写入配置 → 验证）。提示词包含 Token 等敏感信息，请勿转发或泄露。
+            获取安装提示词并粘贴至 AI 工具执行，Agent 将按文档自行完成接入（读取信息 → 处理证书 → 写入配置 → 验证）。刚生成/重置 Token 后立即获取的提示词会自动填入真密钥；否则提示词中为占位符，需重新生成后再获取。提示词包含 Token 等敏感信息，请勿转发或泄露。
           </p>
           <div>
             {!model.promptShown ? (
