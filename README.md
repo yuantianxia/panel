@@ -186,3 +186,16 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | grocy | Grocy 家庭 ERP（库存/购物/家务，初始 admin/admin） | port |
 | homebox | Homebox 家庭资产清单（内置 SQLite） | port |
 | archivebox | ArchiveBox 网页归档（快照/截图/正文，管理员需终端创建） | port |
+
+**商店补全批次五（2026-12-16，8 个，二进制补强：6 native + 2 script）**：
+
+| key | 功能 | 参数 |
+|---|---|---|
+| cloudflared | Cloudflare Tunnel 内网穿透（官方单二进制 native，token 免端口上线） | token |
+| k9s | K9s K8s 终端 TUI（native tool，配 K3s） | — |
+| helm | Helm v4 包管理器（native tool，配 K3s） | — |
+| lazydocker | Lazydocker 容器 TUI（native tool，终端直用） | — |
+| etcd | etcd 分布式 KV（native，无鉴权仅内网） | port, advertised_host |
+| croc | Croc 自建传输中继（native，croc --relay 服务器IP:端口） | port |
+| netbird | NetBird 组网（官方安装器 + setup key 免浏览器注册） | setup_key |
+| btop | Btop 资源监视器（官方 .tbz 镜像轮试，升级=重跑 upgrade=1） | upgrade |

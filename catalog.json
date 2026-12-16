@@ -2806,6 +2806,234 @@
         }
       ],
       "compose": "services:\n  archivebox:\n    image: archivebox/archivebox:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8000\"\n    environment:\n      - TZ=Asia/Shanghai\n      - MEDIA_MAX_SIZE=750m\n    volumes:\n      - ./data:/data\n"
+    },
+    {
+      "key": "cloudflared",
+      "name": "Cloudflare Tunnel",
+      "kind": "native",
+      "version": "latest",
+      "category": "网络",
+      "icon": "☁️",
+      "desc": "Cloudflare Tunnel 内网穿透（官方单二进制 + systemd 托管，免公网 IP/免开端口，流量经 Cloudflare 网络）。token 获取: Cloudflare Zero Trust → Networks → Tunnels → 创建 Tunnel 选 Cloudflared 复制令牌；Tunnel 对应域名在 CF 控制台配置。更新 = 商店卸载重装（latest 跟随上游）。与面板自研 ReTunnel/frp 为不同体系。",
+      "params": [
+        {
+          "key": "token",
+          "label": "Tunnel 令牌（Cloudflare Zero Trust 签发）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+          "arm64": "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
+        },
+        "archive": false,
+        "binary": "cloudflared",
+        "args": [
+          "tunnel",
+          "--no-autoupdate",
+          "run",
+          "--token",
+          "{{token}}"
+        ]
+      }
+    },
+    {
+      "key": "k9s",
+      "name": "K9s K8s 终端面板",
+      "kind": "native",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🐕",
+      "desc": "K9s Kubernetes 终端 TUI（官方单二进制，tool 形态不驻留服务）。配合商店 K3s 使用：k9s 会自动读取 /etc/rancher/k3s/k3s.yaml（若默认路径无权限，export KUBECONFIG=/etc/rancher/k3s/k3s.yaml）。升级 = 商店卸载重装。",
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/derailed/k9s/releases/latest/download/k9s_Linux_amd64.tar.gz",
+          "arm64": "https://github.com/derailed/k9s/releases/latest/download/k9s_Linux_arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "k9s",
+        "binary": "k9s",
+        "tool": true,
+        "args": [
+          "version"
+        ]
+      }
+    },
+    {
+      "key": "helm",
+      "name": "Helm 包管理器",
+      "kind": "native",
+      "version": "4.3.3",
+      "category": "运维工具",
+      "icon": "⛵",
+      "desc": "Helm v4 Kubernetes 包管理器（官方单二进制，tool 形态不驻留服务）。配合商店 K3s 使用: export KUBECONFIG=/etc/rancher/k3s/k3s.yaml && helm install <名字> <chart>；官方 chart 仓库 hub.k8s.io。升级 = 商店卸载重装。",
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/helm/helm/releases/download/v4.3.3/helm-v4.3.3-linux-amd64.tar.gz",
+          "arm64": "https://github.com/helm/helm/releases/download/v4.3.3/helm-v4.3.3-linux-arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "linux-{arch}/helm",
+        "binary": "helm",
+        "tool": true,
+        "args": [
+          "version"
+        ]
+      }
+    },
+    {
+      "key": "lazydocker",
+      "name": "Lazydocker 容器 TUI",
+      "kind": "native",
+      "version": "0.25.2",
+      "category": "运维工具",
+      "icon": "🐼",
+      "desc": "Lazydocker 终端容器管理 TUI（镜像/容器/日志/资源一屏浏览，官方单二进制，tool 形态不驻留服务）。面板终端里直接敲 lazydocker 使用；与 DockerStore（Web 管理）互补。升级 = 商店卸载重装。",
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_x86_64.tar.gz",
+          "arm64": "https://github.com/jesseduffield/lazydocker/releases/download/v0.25.2/lazydocker_0.25.2_Linux_arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "lazydocker_0.25.2_Linux_{vendor_arch}",
+        "arch_alias": {
+          "amd64": "x86_64"
+        },
+        "binary": "lazydocker",
+        "tool": true,
+        "args": [
+          "--version"
+        ]
+      }
+    },
+    {
+      "key": "etcd",
+      "name": "etcd 分布式 KV",
+      "kind": "native",
+      "version": "3.7.5",
+      "category": "开发工具",
+      "icon": "🗝️",
+      "desc": "etcd 分布式键值存储（Kubernetes 底层组件，开发/服务发现/配置共享用，官方单二进制 + systemd 托管）。默认无鉴权——advertised_host 必须填客户端可达地址且仅限内网使用；数据存安装目录 data/。客户端: etcdctl --endpoints=http://IP:端口 put/get。卸载应用不删除数据目录。",
+      "params": [
+        {
+          "key": "port",
+          "label": "客户端端口",
+          "def": "2379",
+          "required": true
+        },
+        {
+          "key": "advertised_host",
+          "label": "对外通告地址（服务器 IP，不带端口）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/etcd-io/etcd/releases/download/v3.7.5/etcd-v3.7.5-linux-amd64.tar.gz",
+          "arm64": "https://github.com/etcd-io/etcd/releases/download/v3.7.5/etcd-v3.7.5-linux-arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "etcd-v{ver}-linux-{arch}/etcd",
+        "binary": "etcd",
+        "dirs": [
+          "data"
+        ],
+        "args": [
+          "--name",
+          "default",
+          "--listen-client-urls",
+          "http://0.0.0.0:{{port}}",
+          "--advertise-client-urls",
+          "http://{{advertised_host}}:{{port}}",
+          "--data-dir",
+          "./data"
+        ]
+      }
+    },
+    {
+      "key": "croc",
+      "name": "Croc 传输中继",
+      "kind": "native",
+      "version": "11.7.4",
+      "category": "网络",
+      "icon": "🐊",
+      "desc": "Croc 自建文件传输中继（官方单二进制 + systemd 托管；croc 支持任意两台设备间加密点对点传文件）。自建中继后发送端: croc --relay 服务器IP:端口 send 文件（会自动生成接收口令）；接收端: croc --relay 服务器IP:端口 口令。防火墙放行端口（TCP+UDP 同号）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "中继端口",
+          "def": "9009",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/schollz/croc/releases/download/v11.7.4/croc_v11.7.4_Linux-64bit.tar.gz",
+          "arm64": "https://github.com/schollz/croc/releases/download/v11.7.4/croc_v11.7.4_Linux-ARM64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "croc_v{ver}_Linux-{vendor_arch}",
+        "arch_alias": {
+          "amd64": "64bit",
+          "arm64": "ARM64"
+        },
+        "binary": "croc",
+        "args": [
+          "--relay",
+          "--ports",
+          "{{port}}"
+        ]
+      }
+    },
+    {
+      "key": "netbird",
+      "name": "NetBird 组网",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🕸️",
+      "desc": "NetBird 开源 WireGuard 组网（官方安装器 apt/dnf/yum 仓库 + setup key 免浏览器注册，幂等）。setup_key 在 NetBird 管理面板（app.netbird.io）创建；状态: netbird status。与商店 Tailscale（脚本）/Headscale（自建控制面）/ZeroTier 为不同组网体系。升级 = 卸载重装（官方仓库包）。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/netbird.sh",
+      "script_sha256": "a190ec8f2dba40d1c2ae7e1a813ad3a3a48cd447a54e9fb967f6bd6a5515c906",
+      "params": [
+        {
+          "key": "setup_key",
+          "label": "安装密钥（NetBird 管理面板创建）",
+          "def": "",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "btop",
+      "name": "Btop 资源监视器",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "📊",
+      "desc": "btop 终端资源监视器（CPU/内存/磁盘/网络/进程可视化，官方 Release .tbz 镜像轮试 + 解包校验，幂等）。面板「终端」里执行 btop 使用；主题随包安装。升级 = 重跑脚本并将 upgrade 参数选 1。卸载: rm -rf /usr/local/bin/btop /usr/local/share/btop",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/btop.sh",
+      "script_sha256": "682786f474b356c1c86203755a70d147780b686bd5af2a80829e9d142dbc2db0",
+      "params": [
+        {
+          "key": "upgrade",
+          "label": "已装时是否升级",
+          "def": "0",
+          "options": [
+            {
+              "label": "否（已装跳过）",
+              "value": "0"
+            },
+            {
+              "label": "是（升级到最新）",
+              "value": "1"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
