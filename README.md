@@ -107,3 +107,47 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | librespeed | LibreSpeed 自托管测速页（无认证，建议内网） | port |
 | netdata | Netdata 全栈监控（官方 kickstart，已装跳过；装后 :19999） | channel, claim_token |
 | restic | Restic 加密备份工具（官方 .bz2 二进制镜像轮试 + 版本校验，配合计划任务） | restic_version, install_path |
+
+**商店补全批次二（2026-12-16，39 个）**：
+
+| key | 功能 | 参数 |
+|---|---|---|
+| home-assistant | Home Assistant 智能家居（host 网络，:8123） | — |
+| watchtower | Watchtower 容器自动更新（默认仅更新带标签容器） | schedule, label_enable |
+| scrutiny | Scrutiny 硬盘 S.M.A.R.T. 健康（omnibus 一体镜像，需 /dev 透传，建议内网） | port |
+| influxdb | InfluxDB v2 时序数据库（首启自动初始化，Grafana 数据源） | port, admin_user, admin_pass, admin_token |
+| adminer | Adminer 万能数据库管理台（覆盖 MySQL/PG/SQLite/Mongo） | port, db_host |
+| mailpit | Mailpit 开发邮件 Catcher（SMTP 1025 收信 Web 查看） | web_port, smtp_port |
+| gotenberg | Gotenberg 文档转 PDF API | port |
+| whoami | Whoami 回显测试容器（验证反代/SSL） | port |
+| rustdesk | RustDesk 远程桌面服务端（hbbs+hbbr host 网络，公钥在 data/id_ed25519.pub） | — |
+| code-server | 浏览器 VS Code（PASSWORD 保护，workspace 挂载宿主目录） | port, password, workspace |
+| nocodb | NocoDB 智能表格（Airtable 替代） | port, jwt_secret |
+| flowise | Flowise LLM 工作流编排 | port, web_user, web_pass |
+| lobe-chat | LobeChat AI 对话前端（无库模式，配 New API） | port |
+| freshrss | FreshRSS RSS 阅读（内置 SQLite + cron） | port |
+| miniflux | Miniflux 极简 RSS（内置 PostgreSQL，自动建管理员） | port, admin_user, admin_pass, db_pass |
+| linkding | Linkding 书签管理（自动建管理员） | port, admin_user, admin_pass |
+| calibre-web | Calibre-Web 电子书库（初始 admin/admin123） | port |
+| kavita | Kavita 电子书/漫画库（首访注册管理员） | port |
+| audiobookshelf | Audiobookshelf 有声书/播客（首访注册管理员） | port |
+| photoprism | PhotoPrism AI 照片库（内置 MariaDB，照片放 originals/） | port, admin_pass, db_pass, domain |
+| paperless-ngx | Paperless-ngx OCR 文档管理（三容器，管理员预置，Office 转换需自加 Gotenberg） | port, admin_user, admin_pass, db_pass, secret_key |
+| hedgedoc | HedgeDoc Markdown 协作笔记（内置 PostgreSQL） | port, domain, db_pass |
+| vikunja | Vikunja 任务/看板管理（内置 SQLite） | port, jwt_secret, publicurl |
+| fireflyiii | Firefly III 家庭记账（内置 SQLite，APP Key 需 base64: 前缀 32 位随机串） | port, app_key |
+| rsshub | RSSHub 自建路由（配 FreshRSS/Miniflux） | port |
+| kafka | Apache Kafka 单节点（KRaft 免 ZooKeeper，advertised_host 必须可达） | port, advertised_host |
+| nacos | Nacos v2.4.3 注册配置中心（standalone，默认 nacos/nacos 仅限内网） | port, grpc_port |
+| jenkins | Jenkins LTS CI（初始密码见日志/home/secrets） | port |
+| duplicati | Duplicati 图形化加密备份（源只读挂载 /，目标 backups/ 或远程） | port |
+| changedetection | changedetection.io 网页变化监控 | port |
+| sftpgo | SFTPGo 多协议文件服务（SFTP/FTP/WebDAV，首启 5 分钟内初始化管理员） | web_port, sftp_port |
+| drawio | Draw.io 在线画图（无状态） | port |
+| ntfy | NTFY 自托管推送通知（curl 即发通知，公网需加鉴权） | port |
+| hugo | Hugo extended v0.172.3 静态站点生成器（tool 形态不驻留；产物配网站管理静态站点） | — |
+| rclone | Rclone 云存储同步（官方 install.sh，升级=重跑 upgrade=1） | upgrade |
+| swap | Swap 一键创建/扩容（fstab 持久化，已有足够 swap 跳过） | swap_gb |
+| bbr | TCP BBR + fq 一键开启（内核不支持时明确报错不改配置） | — |
+| k3s | K3s 轻量 Kubernetes 单节点（官方安装器，kubeconfig 见 /etc/rancher/k3s） | channel |
+| zerotier | ZeroTier 异地组网（官方脚本 + join 指定网络） | network_id |

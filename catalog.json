@@ -1348,6 +1348,906 @@
         }
       ],
       "compose": "services:\n  librespeed:\n    image: ghcr.io/librespeed/librespeed:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "home-assistant",
+      "name": "Home Assistant 智能家居",
+      "kind": "compose",
+      "version": "stable",
+      "category": "智能家居",
+      "icon": "🏠",
+      "desc": "Home Assistant 开源智能家居平台（官方 stable 镜像，host 网络保证设备发现）。装后访问 http://服务器IP:8123 创建管理员；配置存安装目录 config/。更新 = Docker 容器页「Compose 更新」拉新镜像。",
+      "compose": "services:\n  homeassistant:\n    image: ghcr.io/home-assistant/home-assistant:stable\n    restart: unless-stopped\n    network_mode: host\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n"
+    },
+    {
+      "key": "watchtower",
+      "name": "Watchtower 容器自动更新",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "♻️",
+      "desc": "Watchtower 定时拉取镜像自动更新运行中的容器（更新后按原参数重启）。默认仅更新带 com.centurylinklabs.watchtower.enable=true 标签的容器（更安全）；切到「全部容器」模式注意会连带重启商店管理的应用；schedule 为 6 段 cron。",
+      "params": [
+        {
+          "key": "schedule",
+          "label": "检查计划（6 段 cron）",
+          "def": "0 0 4 * * *",
+          "required": true
+        },
+        {
+          "key": "label_enable",
+          "label": "更新范围",
+          "def": "true",
+          "options": [
+            {
+              "label": "仅带标签的容器（推荐）",
+              "value": "true"
+            },
+            {
+              "label": "全部容器",
+              "value": "false"
+            }
+          ]
+        }
+      ],
+      "compose": "services:\n  watchtower:\n    image: containrrr/watchtower:latest\n    restart: unless-stopped\n    environment:\n      - TZ=Asia/Shanghai\n      - WATCHTOWER_SCHEDULE={{schedule}}\n      - WATCHTOWER_LABEL_ENABLE={{label_enable}}\n      - WATCHTOWER_CLEANUP=true\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n"
+    },
+    {
+      "key": "scrutiny",
+      "name": "Scrutiny 硬盘健康",
+      "kind": "compose",
+      "version": "latest-omnibus",
+      "category": "运维工具",
+      "icon": "🩺",
+      "desc": "Scrutiny S.M.A.R.T. 硬盘健康监控（omnibus 一体镜像含 Web + 采集 + InfluxDB，历史趋势与故障预警）。需 SYS_RAWIO/SYS_ADMIN 与 /dev 透传读取 SMART——权限较高，请仅内网访问或反代加认证；NVMe 需 SYS_ADMIN 已包含。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8086",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  scrutiny:\n    image: ghcr.io/analogj/scrutiny:latest-omnibus\n    restart: unless-stopped\n    cap_add:\n      - SYS_RAWIO\n      - SYS_ADMIN\n    ports:\n      - \"{{port}}:8080\"\n    volumes:\n      - /run/udev:/run/udev:ro\n      - /dev:/dev\n      - ./config:/opt/scrutiny/config\n      - ./influxdb:/opt/scrutiny/influxdb\n"
+    },
+    {
+      "key": "influxdb",
+      "name": "InfluxDB 时序数据库",
+      "kind": "compose",
+      "version": "2",
+      "category": "开发工具",
+      "icon": "⏱️",
+      "desc": "InfluxDB v2 时序数据库（首启自动初始化账号/组织/桶，admin_token 即 API Token）。作为商店 Grafana 模板的数据源（地址 http://服务器IP:端口，Token 即 admin_token 参数）；首启 setup 参数仅生效一次。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8086",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（≥8 位）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "admin_token",
+          "label": "API Token（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  influxdb:\n    image: influxdb:2\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8086\"\n    environment:\n      - DOCKER_INFLUXDB_INIT_MODE=setup\n      - DOCKER_INFLUXDB_INIT_USERNAME={{admin_user}}\n      - DOCKER_INFLUXDB_INIT_PASSWORD={{admin_pass}}\n      - DOCKER_INFLUXDB_INIT_ORG=clupanel\n      - DOCKER_INFLUXDB_INIT_BUCKET=default\n      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN={{admin_token}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/var/lib/influxdb2\n      - ./config:/etc/influxdb2\n"
+    },
+    {
+      "key": "adminer",
+      "name": "Adminer 数据库管理台",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🧑‍💻",
+      "desc": "Adminer 单文件万能数据库管理台（MySQL/MariaDB/PostgreSQL/SQLite/MongoDB 等）。登录页填服务器地址（宿主机库用 172.17.0.1 或商店容器映射的宿主机端口）。与 phpMyAdmin 互补：覆盖 PostgreSQL 等更多数据库。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8081",
+          "required": true
+        },
+        {
+          "key": "db_host",
+          "label": "默认数据库地址",
+          "def": "172.17.0.1",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  adminer:\n    image: adminer:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - ADMINER_DEFAULT_SERVER={{db_host}}\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "mailpit",
+      "name": "Mailpit 邮件测试",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "📮",
+      "desc": "Mailpit 开发测试邮件 Catcher：应用把 SMTP 指向 服务器IP:SMTP端口 即可在 Web 里查看全部信件（不真正外发），支持 HTML 预览与附件。信件持久化到安装目录 data/。",
+      "params": [
+        {
+          "key": "web_port",
+          "label": "Web 端口",
+          "def": "8025",
+          "required": true
+        },
+        {
+          "key": "smtp_port",
+          "label": "SMTP 端口",
+          "def": "1025",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  mailpit:\n    image: axllent/mailpit:latest\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:8025\"\n      - \"{{smtp_port}}:1025\"\n    environment:\n      - MP_DATA_FILE=/data/mailpit.db\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/data\n"
+    },
+    {
+      "key": "gotenberg",
+      "name": "Gotenberg 文档转换 API",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🔄",
+      "desc": "Gotenberg 文档转换服务：HTML/Markdown/URL → PDF、Office → PDF 等转换的 HTTP API（POST /forms/chromium/convert/url 等）。适合配合 Paperless 等应用或自研服务调用。",
+      "params": [
+        {
+          "key": "port",
+          "label": "API 端口",
+          "def": "3000",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  gotenberg:\n    image: gotenberg/gotenberg:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "whoami",
+      "name": "Whoami 测试容器",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🧪",
+      "desc": "traefik/whoami 极小回显服务（返回请求头/来源信息）。用于验证「网站管理」反代、SSL、防火墙放行是否生效：建反代站点指向 http://127.0.0.1:端口 后访问。",
+      "params": [
+        {
+          "key": "port",
+          "label": "端口",
+          "def": "9099",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  whoami:\n    image: traefik/whoami:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
+    },
+    {
+      "key": "rustdesk",
+      "name": "RustDesk 远程桌面服务端",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🖥️",
+      "desc": "RustDesk 开源远程桌面自建服务端（hbbs 信号 + hbbr 中继双容器，host 网络，官方镜像）。装后客户端设置：ID 服务器=服务器IP，Key=安装目录 data/id_ed25519.pub 内容。host 网络下请手动放行 TCP 21115-21119 + UDP 21116（云安全组自行放行）；中继流量不经面板统计。",
+      "compose": "services:\n  hbbs:\n    image: rustdesk/rustdesk-server:latest\n    restart: unless-stopped\n    command: hbbs\n    network_mode: host\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/root\n    depends_on:\n      - hbbr\n  hbbr:\n    image: rustdesk/rustdesk-server:latest\n    restart: unless-stopped\n    command: hbbr\n    network_mode: host\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/root\n"
+    },
+    {
+      "key": "code-server",
+      "name": "Code-Server 浏览器 VS Code",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "💻",
+      "desc": "code-server：浏览器里的 VS Code（linuxserver 镜像）。PASSWORD 参数保护登录；workspace 参数为打开的宿主机目录（默认 /root，建议改成项目目录）；插件与配置存安装目录 config/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8443",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "登录密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "workspace",
+          "label": "打开的宿主机目录",
+          "def": "/root",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  code-server:\n    image: linuxserver/code-server:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8443\"\n    environment:\n      - PUID=0\n      - PGID=0\n      - TZ=Asia/Shanghai\n      - PASSWORD={{password}}\n    volumes:\n      - ./config:/config\n      - \"{{workspace}}:/workspace\"\n"
+    },
+    {
+      "key": "nocodb",
+      "name": "NocoDB 智能表格",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🧮",
+      "desc": "NocoDB 开源 Airtable 替代：把 MySQL/PostgreSQL 秒变智能表格（默认内置 SQLite，装后连接外部库也能管理）。首次访问注册的账号即管理员；jwt_secret 用于会话签名。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8090",
+          "required": true
+        },
+        {
+          "key": "jwt_secret",
+          "label": "JWT Secret（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  nocodb:\n    image: nocodb/nocodb:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - NC_AUTH_JWT_SECRET={{jwt_secret}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/usr/app/data\n"
+    },
+    {
+      "key": "flowise",
+      "name": "Flowise AI 工作流",
+      "kind": "compose",
+      "version": "latest",
+      "category": "AI",
+      "icon": "🧵",
+      "desc": "Flowise 拖拽式 LLM 应用编排（Chatflow/Agent 工作流可视化构建）。web_user/web_pass 为界面 Basic Auth；模型 API Key 在界面里配置（可指向商店 New API 的接口地址）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3100",
+          "required": true
+        },
+        {
+          "key": "web_user",
+          "label": "登录用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "web_pass",
+          "label": "登录密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  flowise:\n    image: flowiseai/flowise:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - FLOWISE_USERNAME={{web_user}}\n      - FLOWISE_PASSWORD={{web_pass}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/root/.flowise\n"
+    },
+    {
+      "key": "lobe-chat",
+      "name": "LobeChat AI 对话",
+      "kind": "compose",
+      "version": "latest",
+      "category": "AI",
+      "icon": "💬",
+      "desc": "LobeChat 开源 AI 对话前端（多模型/插件/语音，默认无库模式数据存浏览器）。首次进入后在设置里填 API Key 与接口地址（可指向商店 New API 的地址统一分发）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3210",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  lobe-chat:\n    image: lobehub/lobe-chat:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3210\"\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "freshrss",
+      "name": "FreshRSS 订阅阅读",
+      "kind": "compose",
+      "version": "latest",
+      "category": "阅读",
+      "icon": "📰",
+      "desc": "FreshRSS 自托管 RSS 阅读器（官方镜像，内置 SQLite 与定时抓取 cron）。首次访问 Web 向导创建管理员；可配商店 RSSHub 作为自建源；支持 Google Reader API 手机客户端接入。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8085",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  freshrss:\n    image: freshrss/freshrss:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - TZ=Asia/Shanghai\n      - CRON_MIN=13\n    volumes:\n      - ./data:/var/www/FreshRSS/data\n      - ./extensions:/var/www/FreshRSS/extensions\n"
+    },
+    {
+      "key": "miniflux",
+      "name": "Miniflux 订阅阅读",
+      "kind": "compose",
+      "version": "latest",
+      "category": "阅读",
+      "icon": "📮",
+      "desc": "Miniflux 极简 RSS 阅读器（Go + PostgreSQL 双容器，自动建库建管理员，资源占用极低）。db_pass 建议仅字母数字（拼进连接串）；admin_pass 需 ≥10 位。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8087",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（≥10 位）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=miniflux\n      - POSTGRES_USER=miniflux\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - miniflux_db:/var/lib/postgresql/data\n  miniflux:\n    image: miniflux/miniflux:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - DATABASE_URL=postgres://miniflux:{{db_pass}}@db:5432/miniflux?sslmode=disable\n      - RUN_MIGRATIONS=1\n      - CREATE_ADMIN=1\n      - ADMIN_USERNAME={{admin_user}}\n      - ADMIN_PASSWORD={{admin_pass}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\nvolumes:\n  miniflux_db:\n"
+    },
+    {
+      "key": "linkding",
+      "name": "Linkding 书签管理",
+      "kind": "compose",
+      "version": "latest",
+      "category": "阅读",
+      "icon": "🔖",
+      "desc": "Linkding 轻量书签管理（单容器内置 SQLite，自动创建管理员，标签/全文搜索/浏览器插件）。数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "9090",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  linkding:\n    image: sissbruecker/linkding:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:9090\"\n    environment:\n      - LD_SUPERUSER_NAME={{admin_user}}\n      - LD_SUPERUSER_PASSWORD={{admin_pass}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/etc/linkding\n"
+    },
+    {
+      "key": "calibre-web",
+      "name": "Calibre-Web 电子书库",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "📚",
+      "desc": "Calibre-Web 电子书管理与在线阅读（linuxserver 镜像）。书库文件放安装目录 books/；初始账号 admin / admin123，登录后请立即修改；首次需在设置里把书库路径填 /books。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8083",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  calibre-web:\n    image: linuxserver/calibre-web:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8083\"\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n      - ./books:/books\n"
+    },
+    {
+      "key": "kavita",
+      "name": "Kavita 电子书/漫画库",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "📖",
+      "desc": "Kavita 电子书/漫画/图像小说服务器（支持 EPUB/PDF/CBZ 等，首次访问注册管理员）。把文件按「库名」子目录放入安装目录 data/ 后在 Web 里添加库。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5000",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  kavita:\n    image: kareadita/kavita:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/kavita/config\n"
+    },
+    {
+      "key": "audiobookshelf",
+      "name": "Audiobookshelf 有声书",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "🎧",
+      "desc": "Audiobookshelf 有声书与播客服务器（扫描整理、播放进度同步，首次访问注册管理员）。有声书放安装目录 audiobooks/、播客放 podcasts/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "13378",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  audiobookshelf:\n    image: advplyr/audiobookshelf:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:13378\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./audiobooks:/audiobooks\n      - ./podcasts:/podcasts\n      - ./config:/config\n      - ./metadata:/metadata\n"
+    },
+    {
+      "key": "photoprism",
+      "name": "PhotoPrism 照片库",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "📷",
+      "desc": "PhotoPrism AI 照片管理（自动打标签/人脸聚类/地图，官方镜像 + 内置 MariaDB，admin 密码经参数预设）。照片放入安装目录 originals/；索引: 容器内 photoprism index 或 Web「库→索引」；domain 填访问 IP/域名（不带端口）。db_pass 建议仅字母数字。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "2342",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（≥8 位）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "domain",
+          "label": "访问 IP 或域名（不带端口）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      - MYSQL_ROOT_PASSWORD={{db_pass}}\n      - MYSQL_DATABASE=photoprism\n      - MYSQL_USER=photoprism\n      - MYSQL_PASSWORD={{db_pass}}\n    volumes:\n      - photo_db:/var/lib/mysql\n  photoprism:\n    image: photoprism/photoprism:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:2342\"\n    environment:\n      - PHOTOPRISM_ADMIN_PASSWORD={{admin_pass}}\n      - PHOTOPRISM_SITE_URL=http://{{domain}}:{{port}}/\n      - PHOTOPRISM_DATABASE_DRIVER=mysql\n      - PHOTOPRISM_DATABASE_SERVER=db:3306\n      - PHOTOPRISM_DATABASE_NAME=photoprism\n      - PHOTOPRISM_DATABASE_USER=photoprism\n      - PHOTOPRISM_DATABASE_PASSWORD={{db_pass}}\n      - PHOTOPRISM_UPLOAD_LIMIT=4\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./originals:/photoprism/originals\n      - ./storage:/photoprism/storage\n    depends_on:\n      - db\nvolumes:\n  photo_db:\n"
+    },
+    {
+      "key": "paperless-ngx",
+      "name": "Paperless-ngx 文档管理",
+      "kind": "compose",
+      "version": "latest",
+      "category": "文档",
+      "icon": "🗂️",
+      "desc": "Paperless-ngx 扫描件/文档管理（OCR 全文检索、自动归档标签；paperless + PostgreSQL + Redis 三容器，管理员经参数预置）。新文档放入安装目录 consume/ 自动导入；Office 文档转换需自行在 compose 追加 gotenberg/tika 服务（可配商店 Gotenberg）。secret_key 为 Django 会话密钥（随机长串）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8000",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "secret_key",
+          "label": "Secret Key（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=paperless\n      - POSTGRES_USER=paperless\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - paper_db:/var/lib/postgresql/data\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n  paperless:\n    image: ghcr.io/paperless-ngx/paperless-ngx:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8000\"\n    environment:\n      - PAPERLESS_REDIS=redis://redis:6379\n      - PAPERLESS_DBHOST=db\n      - PAPERLESS_DBNAME=paperless\n      - PAPERLESS_DBUSER=paperless\n      - PAPERLESS_DBPASS={{db_pass}}\n      - PAPERLESS_SECRET_KEY={{secret_key}}\n      - PAPERLESS_ADMIN_USER={{admin_user}}\n      - PAPERLESS_ADMIN_PASSWORD={{admin_pass}}\n      - PAPERLESS_TIME_ZONE=Asia/Shanghai\n      - USERMAP_UID=0\n    volumes:\n      - ./data:/usr/src/paperless/data\n      - ./media:/usr/src/paperless/media\n      - ./export:/usr/src/paperless/export\n      - ./consume:/usr/src/paperless/consume\n    depends_on:\n      - db\n      - redis\nvolumes:\n  paper_db:\n"
+    },
+    {
+      "key": "hedgedoc",
+      "name": "HedgeDoc 协作笔记",
+      "kind": "compose",
+      "version": "latest",
+      "category": "笔记知识",
+      "icon": "📝",
+      "desc": "HedgeDoc Markdown 实时协作笔记（多人共编、图表/KaTeX 支持；hedgedoc + PostgreSQL 双容器）。domain 参数填访问域名或 IP（不带端口）；db_pass 建议仅字母数字（拼进连接串）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3085",
+          "required": true
+        },
+        {
+          "key": "domain",
+          "label": "访问域名或 IP（不带端口）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=hedgedoc\n      - POSTGRES_USER=hedgedoc\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - hedge_db:/var/lib/postgresql/data\n  hedgedoc:\n    image: hedgedoc/hedgedoc:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - CMD_DB_URL=postgres://hedgedoc:{{db_pass}}@db:5432/hedgedoc?sslmode=disable\n      - CMD_DOMAIN={{domain}}\n      - CMD_PORT=3000\n      - CMD_URL_ADDPORT=true\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./uploads:/hedgedoc/public/uploads\n    depends_on:\n      - db\nvolumes:\n  hedge_db:\n"
+    },
+    {
+      "key": "vikunja",
+      "name": "Vikunja 任务管理",
+      "kind": "compose",
+      "version": "latest",
+      "category": "笔记知识",
+      "icon": "✅",
+      "desc": "Vikunja 开源待办/项目任务管理（看板/甘特/团队协作，单容器内置 SQLite，首次访问注册管理员）。jwt_secret 为会话签名密钥（随机长串）；publicurl 填外部访问地址（如 http://IP:端口/）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3456",
+          "required": true
+        },
+        {
+          "key": "jwt_secret",
+          "label": "JWT Secret（随机长串）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "publicurl",
+          "label": "外部访问地址（可选）",
+          "def": ""
+        }
+      ],
+      "compose": "services:\n  vikunja:\n    image: vikunja/vikunja:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3456\"\n    environment:\n      - VIKUNJA_SERVICE_JWTSECRET={{jwt_secret}}\n      - VIKUNJA_SERVICE_PUBLICURL={{publicurl}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./files:/app/vikunja/files\n"
+    },
+    {
+      "key": "fireflyiii",
+      "name": "Firefly III 记账",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "💰",
+      "desc": "Firefly III 个人/家庭记账（预算/报表/规则引擎，单容器内置 SQLite）。app_key 必须为 base64: 开头的 32 位随机串（服务器上生成: echo base64:$(head -c 24 /dev/urandom | base64)）；首次访问注册管理员；数据存安装目录 upload/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8094",
+          "required": true
+        },
+        {
+          "key": "app_key",
+          "label": "APP Key（base64: 开头 32 位随机串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  firefly:\n    image: fireflyiii/core:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - APP_KEY={{app_key}}\n      - DB_CONNECTION=sqlite\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./upload:/var/www/html/storage/upload\n"
+    },
+    {
+      "key": "rsshub",
+      "name": "RSSHub 万物皆可 RSS",
+      "kind": "compose",
+      "version": "latest",
+      "category": "阅读",
+      "icon": "📡",
+      "desc": "RSSHub 自建路由实例：为微博/B站/知乎等无 RSS 的站点生成订阅源（路由见 docs.rsshub.app），配合商店 FreshRSS/Miniflux 订阅。默认内存缓存；部分需鉴权的路由需自行加环境变量。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "1200",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  rsshub:\n    image: diygod/rsshub:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:1200\"\n    environment:\n      - NODE_ENV=production\n      - CACHE_TYPE=memory\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "kafka",
+      "name": "Kafka 消息队列",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "📬",
+      "desc": "Apache Kafka 官方镜像单节点（KRaft 模式免 ZooKeeper，开发/中小规模使用）。advertised_host 必须为客户端可达的服务器 IP 或域名；单节点参数（副本因子 1）已预设；数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "客户端端口",
+          "def": "9092",
+          "required": true
+        },
+        {
+          "key": "advertised_host",
+          "label": "对外通告地址（服务器 IP 或域名）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  kafka:\n    image: apache/kafka:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:9092\"\n    environment:\n      - KAFKA_NODE_ID=1\n      - KAFKA_PROCESS_ROLES=broker,controller\n      - KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093\n      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://{{advertised_host}}:{{port}}\n      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093\n      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT\n      - KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT\n      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER\n      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1\n      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0\n      - KAFKA_LOG_DIRS=/var/lib/kafka/data\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/var/lib/kafka/data\n"
+    },
+    {
+      "key": "nacos",
+      "name": "Nacos 注册配置中心",
+      "kind": "compose",
+      "version": "v2.4.3",
+      "category": "开发工具",
+      "icon": "🧭",
+      "desc": "Nacos v2.4.3 服务注册与配置中心（standalone 单节点，内置 Derby 存储，认证默认关闭——仅限内网使用，公网务必经反代加鉴权）。控制台 http://服务器IP:端口/nacos，默认账号 nacos/nacos，登录后立即修改；gRPC 端口固定为 HTTP+1000。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8848",
+          "required": true
+        },
+        {
+          "key": "grpc_port",
+          "label": "gRPC 端口（HTTP+1000）",
+          "def": "9848",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  nacos:\n    image: nacos/nacos-server:v2.4.3\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8848\"\n      - \"{{grpc_port}}:9848\"\n    environment:\n      - MODE=standalone\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/home/nacos/data\n      - ./logs:/home/nacos/logs\n"
+    },
+    {
+      "key": "jenkins",
+      "name": "Jenkins CI",
+      "kind": "compose",
+      "version": "lts",
+      "category": "开发工具",
+      "icon": "🤵",
+      "desc": "Jenkins LTS 持续集成（单容器，数据存安装目录 home/）。初始管理员密码见容器日志或 home/secrets/initialAdminPassword；插件走官方更新中心（国内可换清华源）。与商店 Woodpecker 二选一即可。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8089",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  jenkins:\n    image: jenkins/jenkins:lts\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./home:/var/jenkins_home\n"
+    },
+    {
+      "key": "duplicati",
+      "name": "Duplicati 加密备份",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🗜️",
+      "desc": "Duplicati Web 图形化加密增量备份（官方 LSIO 镜像，AES 加密、支持 S3/WebDAV/网盘目标）。备份源默认只读挂载整个根目录 /（在 Web 里选路径），本地目标存安装目录 backups/；首次进入 Web 设置访问密码。与商店 restic（CLI）互补。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8200",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  duplicati:\n    image: linuxserver/duplicati:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8200\"\n    environment:\n      - PUID=0\n      - PGID=0\n      - TZ=Asia/Shanghai\n      - DUPLICATI__REQUIRE_DB_ENCRYPTION_KEY=false\n    volumes:\n      - ./config:/config\n      - ./backups:/backups\n      - /:/source:ro\n"
+    },
+    {
+      "key": "changedetection",
+      "name": "Changedetection 网页监控",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "👀",
+      "desc": "changedetection.io 网页变化监控（价格/库存/公告监控，可视化差异对比，支持 RSS 输出）。监控数据存安装目录 data/；JS 渲染页面需自行在 compose 追加 playwright 浏览器服务。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5000",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  changedetection:\n    image: dgtlmoon/changedetection.io:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/datastore\n"
+    },
+    {
+      "key": "sftpgo",
+      "name": "SFTPGo 文件服务",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网盘存储",
+      "icon": "🔐",
+      "desc": "SFTPGo 多协议文件服务器（SFTP/FTP/WebDAV/HTTP，Web 管理，每用户配额与虚拟目录）。首次启动后 5 分钟内打开 Web 端口完成管理员初始化（超时重启容器即可）；数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "web_port",
+          "label": "Web 管理端口",
+          "def": "8096",
+          "required": true
+        },
+        {
+          "key": "sftp_port",
+          "label": "SFTP 端口",
+          "def": "2022",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  sftpgo:\n    image: sftpgo/sftpgo-alpine:latest\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:8080\"\n      - \"{{sftp_port}}:2022\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/srv/sftpgo\n"
+    },
+    {
+      "key": "drawio",
+      "name": "Drawio 在线画图",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🎨",
+      "desc": "Draw.io (diagrams.net) 在线流程图/架构图绘制（官方镜像，无状态，可导出 XML/PNG/PDF）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8098",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  drawio:\n    image: jgraph/drawio:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "ntfy",
+      "name": "NTFY 推送通知",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🔔",
+      "desc": "ntfy 自托管推送通知服务（HTTP PUT/POST 即发通知，手机 App 订阅主题，可配告警联动）。默认匿名可发布/订阅——公网使用请在 compose 加 auth 配置或仅经反代加认证；缓存存安装目录 cache/。发送示例: curl -d \"内容\" http://IP:端口/主题名",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "9091",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  ntfy:\n    image: binwiederhier/ntfy:latest\n    restart: unless-stopped\n    command: [\"serve\"]\n    ports:\n      - \"{{port}}:80\"\n    volumes:\n      - ./cache:/var/cache/ntfy\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "hugo",
+      "name": "Hugo 静态站点生成器",
+      "kind": "native",
+      "version": "0.172.3",
+      "category": "建站",
+      "icon": "🛠️",
+      "desc": "Hugo extended v0.172.3 静态站点生成器（官方 extended 单二进制，tool 形态不驻留服务）。终端用法: hugo new site mysite && hugo -s mysite；产物 public/ 目录可在「网站管理」创建静态站点托管。升级 = 商店卸载后重装（清单版本随仓库更新）。",
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/gohugoio/hugo/releases/download/v0.172.3/hugo_extended_0.172.3_linux-amd64.tar.gz",
+          "arm64": "https://github.com/gohugoio/hugo/releases/download/v0.172.3/hugo_extended_0.172.3_linux-arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "hugo",
+        "binary": "hugo",
+        "tool": true,
+        "args": [
+          "version"
+        ]
+      }
+    },
+    {
+      "key": "rclone",
+      "name": "Rclone 云存储同步",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "🌀",
+      "desc": "rclone 云存储命令行工具（官方 install.sh，S3/WebDAV/OneDrive 等数十种远端，幂等：已装跳过）。升级 = 重跑脚本并将 upgrade 参数选 1。配置: rclone config；配合商店 restic 应用可把加密备份推到任意远端。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/rclone.sh",
+      "script_sha256": "eac1e5846a54830510ce259203221cf3ddf0b41284a9d152d746ee01a219a0bb",
+      "params": [
+        {
+          "key": "upgrade",
+          "label": "已装时是否升级到最新",
+          "def": "0",
+          "options": [
+            {
+              "label": "否（已装跳过）",
+              "value": "0"
+            },
+            {
+              "label": "是（升级到最新稳定版）",
+              "value": "1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "swap",
+      "name": "Swap 一键创建",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "🧮",
+      "desc": "一键创建/扩容 /swapfile 并写入 fstab 持久化（幂等：已有足够 swap 时跳过；扩容会重建 swapfile）。适用于 4GB 以下小内存机器；创建前检查根分区剩余空间，原 fstab 自动备份为 /etc/fstab.hanyuxin-swap.bak。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/swap.sh",
+      "script_sha256": "17388b292e3da4d0b1388f5952a9d70ae990a5adaa8adabf439239c5d58c9305",
+      "params": [
+        {
+          "key": "swap_gb",
+          "label": "目标 swap 大小（GB，1-32）",
+          "def": "4",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "bbr",
+      "name": "TCP BBR 加速",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🚀",
+      "desc": "一键开启 TCP BBR 拥塞控制 + fq 队列并持久化到 /etc/sysctl.d/99-hanyuxin-bbr.conf（幂等：已启用跳过）。高延迟/丢包链路可显著提升吞吐；内核 < 4.9 不支持时会明确报错且不做任何修改。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bbr.sh",
+      "script_sha256": "15bcf9d891abdec933c6e6683e55edee652e4d27229f4353949b4b724bea0752",
+      "params": []
+    },
+    {
+      "key": "k3s",
+      "name": "K3s 轻量 Kubernetes",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "☸️",
+      "desc": "k3s 单节点轻量 Kubernetes（官方 get.k3s.io 安装器，幂等：已装且在运行即跳过）。装后 kubeconfig 在 /etc/rancher/k3s/k3s.yaml；管理: k3s kubectl get nodes；云安全组自行放行 6443；卸载: /usr/local/bin/k3s-uninstall.sh。与面板「虚拟化」互补，面向容器编排场景。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/k3s.sh",
+      "script_sha256": "8551187efc680278749340dccf30c09af6d2482f272c5c087b736cfe418deaa2",
+      "params": [
+        {
+          "key": "channel",
+          "label": "发布通道",
+          "def": "stable",
+          "options": [
+            {
+              "label": "stable（稳定）",
+              "value": "stable"
+            },
+            {
+              "label": "latest（最新）",
+              "value": "latest"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "zerotier",
+      "name": "ZeroTier 异地组网",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🌐",
+      "desc": "ZeroTier 虚拟局域网（官方安装脚本 + 加入指定网络，幂等：已装跳过、重复 join 自动去重）。join 后需到 ZeroTier Central 授权节点；状态: zerotier-cli listnetworks。与商店 Tailscale/Headscale 为两种不同组网体系。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/zerotier.sh",
+      "script_sha256": "e0a802094cc5ef65633b9a3dae626c11a29dca2ab475d8ae45f9fc06e48320c3",
+      "params": [
+        {
+          "key": "network_id",
+          "label": "网络 ID（ZeroTier Central 的 16 位十六进制）",
+          "def": "",
+          "required": true
+        }
+      ]
     }
   ]
 }
