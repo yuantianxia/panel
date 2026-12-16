@@ -1,8 +1,9 @@
 import { QRCodeSVG } from 'qrcode.react'
+import { Link } from 'react-router'
 import { InputOTP } from '@heroui/react/input-otp'
 import { Spinner } from '@heroui/react/spinner'
 import { t } from '../../app/i18n'
-import { CheckCircle2, Connection, Lock, RefreshCw, Shield, Smartphone, User } from '../../app/icons'
+import { CheckCircle2, CircleHelp, Connection, Lock, RefreshCw, Shield, Smartphone, User } from '../../app/icons'
 import { Alert, Button, EmptyState, FormField, Input, PasswordInput, Segmented, StatusPill } from '../../components/kit'
 import { useLoginModel } from './useLoginModel'
 
@@ -11,9 +12,16 @@ export default function LoginPage() {
 
   return (
     <main
-      className="min-h-screen bg-background"
+      className="relative min-h-screen bg-background"
       style={model.hasBg ? { backgroundImage: 'var(--app-bg)', backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}
     >
+      <Link
+        to="/help"
+        className="absolute right-4 top-4 z-10 flex items-center gap-1.5 rounded-md border border-separator bg-surface px-3 py-1.5 text-sm text-muted transition-colors hover:border-accent hover:text-accent sm:right-6 sm:top-6"
+      >
+        <CircleHelp className="size-4" />
+        {t('使用帮助')}
+      </Link>
       <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[1.15fr_0.85fr]">
         <aside className="hidden flex-col justify-between gap-6 bg-surface-secondary p-8 lg:flex xl:p-14">
           <div>

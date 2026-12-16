@@ -65,5 +65,10 @@ export {
   Globe,
   ListChecks,
   ScanLine,
-  KeyRound
+  KeyRound,
+  CircleHelp,
+  ChevronRight,
+  BookOpen,
+  ThumbsUp,
+  ThumbsDown
 } from 'lucide-react'

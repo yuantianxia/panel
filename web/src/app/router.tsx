@@ -9,6 +9,7 @@ import { MainLayout } from './shell/MainLayout'
 
 // 各页面均为 default 导出的 React 组件（原 React 岛页），路由契约（路径/meta/守卫）与 vue-router 逐条对照。
 const Login = lazy(() => import('../pages/Login'))
+const Help = lazy(() => import('../pages/Help'))
 const Dashboard = lazy(() => import('../pages/Dashboard'))
 const Website = lazy(() => import('../pages/Website'))
 const Dns = lazy(() => import('../pages/Dns'))
@@ -148,6 +149,7 @@ export function AppRoutes() {
       <Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/login" element={<RoutedPage page={Login} />} />
+          <Route path="/help" element={<RoutedPage page={Help} />} />
           {Hello && DevKit ? (
             <>
               <Route path="/dev/hello" element={<RoutedPage page={Hello} />} />

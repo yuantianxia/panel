@@ -10,6 +10,7 @@ export interface PageMeta {
 
 export const PAGE_META: Record<string, PageMeta> = {
   '/login': { title: '登录' },
+  '/help': { title: '使用文档', public: true },
   '/dashboard': { title: '仪表盘', group: '概览', desc: '实时资源指标、运行概览与健康状态，每 3 秒自动刷新。' },
   '/website': { title: '网站', group: '站点与服务', desc: '管理 Nginx 站点、域名绑定、SSL 与访问日志。' },
   '/dns': { title: '域名解析', group: '站点与服务', desc: '多云服务商解析账户与解析记录管理，支持建站自动解析 A 记录。' },
