@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
+import { safeGetItem, safeSetItem } from '../../utils/safe-storage'
 
 export interface CertRow {
   domain: string
@@ -40,9 +41,28 @@ export interface IssueForm {
   dns_fields: Record<string, string>
 }
 
-const initialIssue: IssueForm = {
-  domains: '', email: '', staging: true, ca: 'letsencrypt', ca_dir: '', eab_kid: '', eab_hmac: '',
-  challenge: 'http01', dns_mode: 'account', dns_account_id: '', dns_provider: 'alidns', dns_fields: {}
+// ---- 自定义 ACME 目录记忆（WEB-06 口径：safe-storage 失败退内存 Map，不引入持久化框架）----
+// wm_acme_custom_dirs：签发成功的自定义目录自动收录为可复用列表（去重、上限 10 条，可手动删除）；
+// wm_acme_email / wm_acme_ca / wm_acme_cadir：记住上次签发用的邮箱、CA 与目录 URL，重开抽屉免重填。
+const CUSTOM_DIRS_KEY = 'wm_acme_custom_dirs'
+const MAX_CUSTOM_DIRS = 10
+
+function loadCustomDirs(): string[] {
+  try {
+    const arr = JSON.parse(safeGetItem(CUSTOM_DIRS_KEY, '[]'))
+    return Array.isArray(arr)
+      ? arr.filter((item): item is string => typeof item === 'string' && !!item.trim()).map((item) => item.trim())
+      : []
+  } catch { return [] }
+}
+
+function initialIssue(): IssueForm {
+  return {
+    domains: '', email: safeGetItem('wm_acme_email'), staging: true,
+    ca: safeGetItem('wm_acme_ca') || 'letsencrypt', ca_dir: safeGetItem('wm_acme_cadir'),
+    eab_kid: '', eab_hmac: '',
+    challenge: 'http01', dns_mode: 'account', dns_account_id: '', dns_provider: 'alidns', dns_fields: {}
+  }
 }
 
 export function isIPStr(value: string): boolean {
@@ -102,7 +122,8 @@ export function useCertsModel() {
   const [issuing, setIssuing] = useState(false)
   const [upDlg, setUpDlg] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [issue, setIssue] = useState<IssueForm>({ ...initialIssue })
+  const [issue, setIssue] = useState<IssueForm>(initialIssue)
+  const [customDirs, setCustomDirs] = useState<string[]>(loadCustomDirs)
   const [dnsProviders, setDnsProviders] = useState<CertDNSProvider[]>([])
   const [dnsAccounts, setDNSAccounts] = useState<DnsAccountRef[]>([])
   const [dnsAccountProviders, setDNSAccountProviders] = useState<Array<{ id: string; name: string }>>([])
@@ -165,6 +186,13 @@ export function useCertsModel() {
     return () => window.clearTimeout(timer)
   }, [issue.ca, cas])
 
+  // 记忆的 CA id 在 CA 清单里已不存在（下架/改名）时回退默认，避免下拉显示裸 id
+  useEffect(() => {
+    if (!cas.length) return
+    const timer = window.setTimeout(() => setIssue((current) => (cas.some((ca) => ca.id === current.ca) ? current : { ...current, ca: 'letsencrypt' })), 0)
+    return () => window.clearTimeout(timer)
+  }, [cas])
+
   useEffect(() => {
     const timer = window.setTimeout(() => setIssue((current) => ({ ...current, dns_fields: {} })), 0)
     return () => window.clearTimeout(timer)
@@ -206,6 +234,13 @@ export function useCertsModel() {
   }
   const updateIssue = <K extends keyof IssueForm>(key: K, value: IssueForm[K]) => setIssue((current) => ({ ...current, [key]: value }))
   const updateDNSField = (key: string, value: string) => setIssue((current) => ({ ...current, dns_fields: { ...current.dns_fields, [key]: value } }))
+
+  // removeCustomDir 删除一条已保存的自定义目录（仅本地列表，不影响已签发证书的续期）
+  const removeCustomDir = (dir: string) => setCustomDirs((current) => {
+    const next = current.filter((item) => item !== dir)
+    safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
+    return next
+  })
 
   const openDeploy = async (row: CertRow) => {
     setDeployRow(row)
@@ -305,6 +340,18 @@ export function useCertsModel() {
           : {})
       }, { timeout: 200000 })
       toast.success('签发成功，证书已加入列表')
+      // 记住本次签发要素：邮箱/CA 恒久记忆；custom 目录 URL 同时收录进可复用列表
+      safeSetItem('wm_acme_email', issue.email)
+      safeSetItem('wm_acme_ca', issue.ca)
+      if (customCA) {
+        const dir = issue.ca_dir.trim()
+        safeSetItem('wm_acme_cadir', dir)
+        setCustomDirs((current) => {
+          const next = (current.includes(dir) ? current : [...current, dir]).slice(-MAX_CUSTOM_DIRS)
+          safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
+          return next
+        })
+      }
       setIssueDlg(false)
       void load()
       // 签发后直接进入部署弹窗（匹配站点已全选，一键铺开）；无匹配站点时弹窗会给出引导
@@ -388,6 +435,7 @@ export function useCertsModel() {
 
   return {
     certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, isDnsChallenge, challengeOptions, options,
+    customDirs, removeCustomDir,
     dnsAccounts, issueDlg, issuing, issueElapsed, upDlg, uploading, up,
     pf, pfLoading, runPreflight, fillPublicIP,
     deployDlg, deployRow, sites, deploySites, deployForceHTTPS, setDeployForceHTTPS, deploying, deployResults, redeploying,

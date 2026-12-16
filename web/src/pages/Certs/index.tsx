@@ -97,9 +97,23 @@ export default function CertsPage() {
             <SelectField options={model.options.ca} value={model.issue.ca} onChange={(value) => model.updateIssue('ca', String(value))} />
           </FormField>
           {model.issue.ca === 'custom' ? (
-            <FormField label="ACME 目录 URL" help="自建/私有 ACME 服务（step-ca、certify 等）的 directory 地址；服务使用私有 TLS 证书时自动跳过校验；测试环境开关对该目录无效。">
-              <Input value={model.issue.ca_dir} onChange={(value) => model.updateIssue('ca_dir', value)} className="font-mono text-xs" placeholder="https://acme.example.com/directory" />
-            </FormField>
+            <>
+              <FormField label="ACME 目录 URL" help="自建/私有 ACME 服务（step-ca、certify 等）的 directory 地址；服务使用私有 TLS 证书时自动跳过校验；测试环境开关对该目录无效。签发成功后自动保存，下次直接选用。">
+                <Input value={model.issue.ca_dir} onChange={(value) => model.updateIssue('ca_dir', value)} className="font-mono text-xs" placeholder="https://acme.example.com/directory" />
+              </FormField>
+              {!!model.customDirs.length ? (
+                <FormField label="已保存的自定义目录" help="点击填入；删除仅移除本地记忆，不影响已签发证书的自动续期。">
+                  <div className="flex flex-wrap gap-1.5">
+                    {model.customDirs.map((dir) => (
+                      <span key={dir} className="flex items-center gap-1 rounded-md bg-surface-tertiary px-1.5 py-0.5 font-mono text-xs">
+                        <button type="button" className="max-w-72 truncate" title={`填入 ${dir}`} onClick={() => model.updateIssue('ca_dir', dir)}>{dir}</button>
+                        <button type="button" className="text-muted hover:text-danger" title="删除这条记忆" onClick={() => model.removeCustomDir(dir)}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                </FormField>
+              ) : null}
+            </>
           ) : null}
           <FormField label="域名 / IP">
             <Input value={model.issue.domains} onChange={(value) => model.updateIssue('domains', value)} placeholder="example.com, www.example.com 或公网 IP（如 1.2.3.4）" className="font-mono text-xs" />
