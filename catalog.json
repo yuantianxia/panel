@@ -2564,6 +2564,248 @@
         }
       ],
       "compose": "services:\n  cyberchef:\n    image: gchq/cyberchef:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
+    },
+    {
+      "key": "immich",
+      "name": "Immich 照片备份",
+      "kind": "compose",
+      "version": "v3",
+      "category": "影视媒体",
+      "icon": "📸",
+      "desc": "Immich 自托管 Google 相册（手机自动备份/AI 人脸聚类/时间线搜索，官方 compose 结构：immich-server + 机器学习 + Valkey + 内置 VectorChord 数据库，v3 滚动标签）。首次访问注册管理员；照片存安装目录 library/；AI 特征需 2 核 6GB 以上内存。更新 = 先在管理界面停机再 Compose 更新拉新镜像；数据库放 HDD 时把 db_storage 参数选 HDD。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "2283",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_storage",
+          "label": "数据库存储类型",
+          "def": "SSD",
+          "options": [
+            {
+              "label": "SSD（默认）",
+              "value": "SSD"
+            },
+            {
+              "label": "HDD（库在机械盘时）",
+              "value": "HDD"
+            }
+          ]
+        }
+      ],
+      "compose": "services:\n  immich-server:\n    container_name: immich_server\n    image: ghcr.io/immich-app/immich-server:v3\n    ports:\n      - \"{{port}}:2283\"\n    volumes:\n      - ./library:/data\n      - /etc/localtime:/etc/localtime:ro\n    environment:\n      - TZ=Asia/Shanghai\n      - DB_HOSTNAME=database\n      - DB_USERNAME=postgres\n      - DB_PASSWORD={{db_pass}}\n      - DB_DATABASE_NAME=immich\n      - REDIS_HOSTNAME=redis\n    depends_on:\n      - redis\n      - database\n    restart: always\n  immich-machine-learning:\n    container_name: immich_machine_learning\n    image: ghcr.io/immich-app/immich-machine-learning:v3\n    volumes:\n      - model-cache:/cache\n    environment:\n      - TZ=Asia/Shanghai\n    restart: always\n  redis:\n    container_name: immich_redis\n    image: docker.io/valkey/valkey:9\n    restart: always\n  database:\n    container_name: immich_postgres\n    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0\n    environment:\n      - POSTGRES_PASSWORD={{db_pass}}\n      - POSTGRES_USER=postgres\n      - POSTGRES_DB=immich\n      - POSTGRES_INITDB_ARGS=--data-checksums\n      - DB_STORAGE_TYPE={{db_storage}}\n    volumes:\n      - postgres-data:/var/lib/postgresql/data\n    shm_size: 128mb\n    restart: always\nvolumes:\n  model-cache:\n  postgres-data:\n"
+    },
+    {
+      "key": "onlyoffice",
+      "name": "OnlyOffice 文档服务",
+      "kind": "compose",
+      "version": "latest",
+      "category": "文档",
+      "icon": "📘",
+      "desc": "OnlyOffice Document Server（Word/Excel/PPT 在线编辑，all-in-one 镜像内置 PostgreSQL/Redis/RabbitMQ）。secret 为 JWT 签名密钥（随机长串）；对接 Nextcloud/ownCloud 等填 http://IP:端口 与该密钥；文档数据存挂载 Data/ 目录。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8180",
+          "required": true
+        },
+        {
+          "key": "secret",
+          "label": "JWT Secret（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  onlyoffice:\n    image: onlyoffice/documentserver:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - JWT_ENABLED=true\n      - JWT_SECRET={{secret}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/var/www/onlyoffice/Data\n      - ./logs:/var/log/onlyoffice\n"
+    },
+    {
+      "key": "collabora",
+      "name": "Collabora 在线办公",
+      "kind": "compose",
+      "version": "latest",
+      "category": "文档",
+      "icon": "📗",
+      "desc": "Collabora Online（LibreOffice 在线版，WOPI 服务器，all-in-one 镜像内置服务）。对接 Nextcloud/WOPI 客户端：domain 参数填访问服务器的域名/IP（不带端口，多个逗号分隔）；管理台 http://IP:端口 的用户名 admin、密码经 admin_pass 参数预设。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "9980",
+          "required": true
+        },
+        {
+          "key": "domain",
+          "label": "服务器域名或 IP（不带端口）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理台 admin 密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  collabora:\n    image: collabora/code:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:9980\"\n    environment:\n      - extra_params=--o:server_name={{domain}} --o:ssl.enable=false --o:ssl.termination=true\n      - admin_username=admin\n      - admin_password={{admin_pass}}\n      - TZ=Asia/Shanghai\n    cap_add:\n      - MKNOD\n"
+    },
+    {
+      "key": "plex",
+      "name": "Plex 影音服务器",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "🎬",
+      "desc": "Plex Media Server 官方镜像（与商店 Jellyfin/Emby 三选一；移动端部分功能需 Plex Pass）。媒体放安装目录 data/；首次访问 http://IP:端口/claim 用 Plex 账号登录声明服务器（claim_token 参数可留空走本地声明）；元数据存 config/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "32400",
+          "required": true
+        },
+        {
+          "key": "claim_token",
+          "label": "PLEX Claim Token（可选，account.plex.tv 获取）",
+          "def": ""
+        }
+      ],
+      "compose": "services:\n  plex:\n    image: plexinc/pms-docker:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:32400\"\n    environment:\n      - TZ=Asia/Shanghai\n      - PLEX_CLAIM={{claim_token}}\n    volumes:\n      - ./config:/config\n      - ./transcode:/transcode\n      - ./data:/data\n"
+    },
+    {
+      "key": "keycloak",
+      "name": "Keycloak 统一登录",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🔑",
+      "desc": "Keycloak 开源身份认证与单点登录（OIDC/SAML，补齐商店 SSO 空位；start-dev 开发模式，正式生产需再配 HTTPS/hostname）。创建主管理员经 admin_user/admin_pass 参数预设；给各应用配 OIDC 客户端后实现一处登录处处通行。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8181",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "主管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "主管理员密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=keycloak\n      - POSTGRES_USER=keycloak\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - keycloak_db:/var/lib/postgresql/data\n  keycloak:\n    image: keycloak/keycloak:latest\n    restart: unless-stopped\n    command: [\"start-dev\"]\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - KEYCLOAK_ADMIN={{admin_user}}\n      - KEYCLOAK_ADMIN_PASSWORD={{admin_pass}}\n      - KC_DB=postgres\n      - KC_DB_URL=jdbc:postgresql://db:5432/keycloak\n      - KC_DB_USERNAME=keycloak\n      - KC_DB_PASSWORD={{db_pass}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\nvolumes:\n  keycloak_db:\n"
+    },
+    {
+      "key": "privatebin",
+      "name": "PrivateBin 阅后即焚",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🫥",
+      "desc": "PrivateBin 端到端加密粘贴/文件分享（服务端零知识：密钥在 URL 片段，服务器看不到内容；可设置有效期与阅后即焚）。粘贴数据存安装目录 data/；公网建议配合反代与访问控制。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8092",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  privatebin:\n    image: privatebin/nginx-fpm-alpine:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/srv/data\n      - ./conf:/srv/cfg\n    read_only: true\n    tmpfs:\n      - /run\n      - /var/run/php-fpm\n"
+    },
+    {
+      "key": "pingvin-share",
+      "name": "Pingvin 文件分享",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网盘存储",
+      "icon": "🐧",
+      "desc": "Pingvin Share 自托管文件分享（链接分享/密码保护/有效期/上传大文件，单容器内置 SQLite）。首次访问注册的账号即管理员；分享文件与配置存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3011",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  pingvin:\n    image: stonith404/pingvin-share:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/opt/app/backend/data\n"
+    },
+    {
+      "key": "grocy",
+      "name": "Grocy 家庭管理",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🛒",
+      "desc": "Grocy 家庭 ERP（食材库存保质期/购物清单/家务排班/电池管理等，linuxserver 镜像内置 SQLite）。初始账号 admin / admin，登录后立即修改；数据存安装目录 config/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "9283",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  grocy:\n    image: linuxserver/grocy:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n"
+    },
+    {
+      "key": "homebox",
+      "name": "Homebox 家庭资产",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "📦",
+      "desc": "Homebox 家庭资产/物品清单管理（物品卡片+附件+位置层级+标签，支持导入导出，单容器内置 SQLite）。首次访问注册的账号即管理员；数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "7745",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  homebox:\n    image: ghcr.io/sysadminsmedia/homebox:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:7745\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/data\n"
+    },
+    {
+      "key": "archivebox",
+      "name": "ArchiveBox 网页归档",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🗄️",
+      "desc": "ArchiveBox 自托管网页存档（网页快照+截图+正文+PDF+WARC，防链接失效；支持 URL 列表批量导入与定时抓取）。归档数据存安装目录 data/；首次需在「终端」创建管理员: docker exec <实例>-archivebox-1 archivebox manage createsuperuser；部分站点抓取需加 Playwright 插件镜像。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8001",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  archivebox:\n    image: archivebox/archivebox:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8000\"\n    environment:\n      - TZ=Asia/Shanghai\n      - MEDIA_MAX_SIZE=750m\n    volumes:\n      - ./data:/data\n"
     }
   ]
 }

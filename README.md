@@ -171,3 +171,18 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | gitlab-runner | GitLab Runner（非交互注册 + 常驻运行） | gitlab_url, token |
 | verdaccio | Verdaccio npm 私有代理仓库（npm set registry 即用） | port |
 | cyberchef | CyberChef 数据转换瑞士军刀（纯前端无状态） | port |
+
+**商店补全批次四（2026-12-16，10 个）**：
+
+| key | 功能 | 参数 |
+|---|---|---|
+| immich | Immich 照片备份（官方 v3 compose 结构，AI 特征，更新需先停机） | port, db_pass, db_storage |
+| onlyoffice | OnlyOffice 文档服务（JWT 预置，对接 Nextcloud 等 WOPI 客户端） | port, secret |
+| collabora | Collabora 在线办公（LibreOffice WOPI，对接 Nextcloud） | port, domain, admin_pass |
+| plex | Plex 影音服务器（官方镜像，claim 可走本地声明） | port, claim_token |
+| keycloak | Keycloak 统一登录（OIDC/SAML SSO，start-dev 模式，内置 PostgreSQL） | port, admin_user, admin_pass, db_pass |
+| privatebin | PrivateBin 阅后即焚粘贴（E2E 加密零知识，read_only 容器） | port |
+| pingvin-share | Pingvin 文件分享（链接/密码/有效期，内置 SQLite） | port |
+| grocy | Grocy 家庭 ERP（库存/购物/家务，初始 admin/admin） | port |
+| homebox | Homebox 家庭资产清单（内置 SQLite） | port |
+| archivebox | ArchiveBox 网页归档（快照/截图/正文，管理员需终端创建） | port |
