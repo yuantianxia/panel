@@ -2248,6 +2248,322 @@
           "required": true
         }
       ]
+    },
+    {
+      "key": "lsky-pro",
+      "name": "兰空图床",
+      "kind": "compose",
+      "version": "latest",
+      "category": "图床",
+      "icon": "🖼️",
+      "desc": "兰空图床 Lsky Pro+（官方 Docker 镜像 0xxb/lsky-pro：FrankenPHP 内置消息队列与计划任务，容器内监听 8000）。首次访问安装向导：可选 SQLite 或填 MySQL（连宿主机 172.17.0.1 的商店 MySQL）；上传图片与数据库存安装目录 data/（首次启动生成的空 .env 属正常，向导会写入）。更新 = Compose 更新拉新镜像，更新后自动迁移数据库。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8000",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  lsky-pro:\n    image: 0xxb/lsky-pro:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/app/storage/app\n      - ./themes:/app/themes\n"
+    },
+    {
+      "key": "easyimage",
+      "name": "简单图床 EasyImage",
+      "kind": "compose",
+      "version": "latest",
+      "category": "图床",
+      "icon": "🏞️",
+      "desc": "简单图床 EasyImages2.0（无数据库轻量图床：API 上传/水印/压缩/鉴黄/IP 黑白名单，官方社区镜像 ddsderek/easyimage）。首访 Web 安装向导（一键安装）；图片存安装目录 i/、配置存 config/；建议仅登录上传，公网使用配合反代与缓存刷新策略。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8097",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  easyimage:\n    image: ddsderek/easyimage:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - TZ=Asia/Shanghai\n      - PUID=0\n      - PGID=0\n      - DEBUG=false\n    volumes:\n      - ./config:/app/web/config\n      - ./i:/app/web/i\n"
+    },
+    {
+      "key": "zipline",
+      "name": "Zipline 图床/短链",
+      "kind": "compose",
+      "version": "latest",
+      "category": "图床",
+      "icon": "📎",
+      "desc": "Zipline 现代图床与短链服务（Next.js，支持图床/短链/粘贴分享/上传 API，官方镜像 + 内置 PostgreSQL）。SECRET 为会话签名密钥（随机长串）；文件存安装目录 uploads/；Web 注册首个账号即管理员；更多存储/域名配置见 zipline.diced.sh 文档。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3010",
+          "required": true
+        },
+        {
+          "key": "secret",
+          "label": "Secret（随机长串）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=zipline\n      - POSTGRES_USER=zipline\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - zipline_db:/var/lib/postgresql/data\n  zipline:\n    image: diced/zipline:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - DATABASE_URL=postgres://zipline:{{db_pass}}@db:5432/zipline\n      - SECRET={{secret}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./uploads:/uploads\n    depends_on:\n      - db\nvolumes:\n  zipline_db:\n"
+    },
+    {
+      "key": "emby",
+      "name": "Emby 影音服务器",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "🎞️",
+      "desc": "Emby 多媒体服务器（官方镜像，与商店 Jellyfin 互补：插件生态与硬件转码成熟）。媒体放安装目录 media/，首次访问 Web 向导创建管理员与媒体库；高级转码需自行加 GPU 设备映射；部分高级功能需 Emby Premiere。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8095",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  emby:\n    image: emby/embyserver:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8096\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n      - ./media:/media\n"
+    },
+    {
+      "key": "seerr",
+      "name": "Seerr 影视点播",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "🎟️",
+      "desc": "Seerr 影视点播/求片管理（Jellyseerr 后继官方镜像 seerr/seerr，Docker Hub 源国内友好）。对接商店 Jellyfin/Emby：向导里选服务器类型并填地址与管理员账号，家人用媒体服务器账号登录即可浏览/点播；可选对接 Sonarr/Radarr 自动下载（此类工具不在商店范围）。config 为 SQLite 数据与设置。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5055",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  seerr:\n    image: seerr/seerr:latest\n    restart: unless-stopped\n    init: true\n    ports:\n      - \"{{port}}:5055\"\n    environment:\n      - TZ=Asia/Shanghai\n      - LOG_LEVEL=info\n    volumes:\n      - ./config:/app/config\n"
+    },
+    {
+      "key": "libretv",
+      "name": "LibreTV 影视聚合",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "📺",
+      "desc": "LibreTV 聚合搜索播放站（飞牛社区流行方案，免刮削直开即用：多数据源搜索、浏览器直接播放，支持投屏）。PASSWORD 为普通用户密码、ADMINPASSWORD 为管理员密码，二者建议不同；内容来源由使用者在设置中自行配置，请确保符合所在地区法规与版权要求。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8899",
+          "required": true
+        },
+        {
+          "key": "password",
+          "label": "普通用户密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "admin_password",
+          "label": "管理员密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  libretv:\n    image: bestzwei/libretv:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - PASSWORD={{password}}\n      - ADMINPASSWORD={{admin_password}}\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "siyuan",
+      "name": "思源笔记",
+      "kind": "compose",
+      "version": "latest",
+      "category": "笔记知识",
+      "icon": "🧠",
+      "desc": "思源笔记自建服务器（块级双链笔记，官方镜像，容器以 UID 1000 运行）。authcode 为访问口令（客户端同步需一致）；数据存安装目录 workspace/。桌面端/手机端通过「同步设置 → 第三方同步服务」指向本地址。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "6806",
+          "required": true
+        },
+        {
+          "key": "authcode",
+          "label": "访问口令",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  siyuan:\n    image: b3log/siyuan:latest\n    restart: unless-stopped\n    user: 1000:1000\n    ports:\n      - \"{{port}}:6806\"\n    command: [\"--workspace=/workspace\", \"--accessAuthCode={{authcode}}\"]\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./workspace:/workspace\n"
+    },
+    {
+      "key": "trilium",
+      "name": "Trilium 笔记",
+      "kind": "compose",
+      "version": "latest",
+      "category": "笔记知识",
+      "icon": "🗂️",
+      "desc": "Trilium Notes 层级化知识笔记（树状结构/富文本/关系图，单容器内置 SQLite）。首次访问选择「服务器模式」可注册多账号并用桌面客户端同步；数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8080",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  trilium:\n    image: zadam/trilium:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/root/trilium-data\n"
+    },
+    {
+      "key": "joplin-server",
+      "name": "Joplin 同步服务",
+      "kind": "compose",
+      "version": "latest",
+      "category": "笔记知识",
+      "icon": "📓",
+      "desc": "Joplin 官方同步服务端（Joplin 桌面/手机客户端的多端同步 + 简版 Web 阅读器；Joplin + PostgreSQL 双容器，自动建库迁移）。baseurl 填外部访问地址（如 http://IP:端口，反代后填域名）；客户端同步选 Joplin Server 并填邮箱/密码（在 Web 注册）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8084",
+          "required": true
+        },
+        {
+          "key": "baseurl",
+          "label": "外部访问地址",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=joplin\n      - POSTGRES_USER=joplin\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - joplin_db:/var/lib/postgresql/data\n  joplin:\n    image: joplin/server:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - APP_BASE_URL={{baseurl}}\n      - APP_PORT=8080\n      - DB_CLIENT=pg\n      - POSTGRES_HOST=db\n      - POSTGRES_PORT=5432\n      - POSTGRES_DATABASE=joplin\n      - POSTGRES_USER=joplin\n      - POSTGRES_PASSWORD={{db_pass}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\nvolumes:\n  joplin_db:\n"
+    },
+    {
+      "key": "node-red",
+      "name": "Node-RED 流程自动化",
+      "kind": "compose",
+      "version": "latest",
+      "category": "自动化",
+      "icon": "🔗",
+      "desc": "Node-RED 拖拽式事件流自动化（MQTT/HTTP/定时流处理，与商店 Home Assistant/Mosquitto 常配对）。首次进入设置管理密码；数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "1880",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  node-red:\n    image: nodered/node-red:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:1880\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/data\n"
+    },
+    {
+      "key": "esphome",
+      "name": "ESPHome 固件平台",
+      "kind": "compose",
+      "version": "latest",
+      "category": "智能家居",
+      "icon": "🔌",
+      "desc": "ESPHome DIY 智能设备固件平台（可视化配置 ESP8266/ESP32 烧录至 Home Assistant 接管，官方镜像）。host 网络保证 mDNS 发现与局域网烧录，Dashboard 固定端口 6052；配置存安装目录 config/。首次访问注册 Web 密码。",
+      "compose": "services:\n  esphome:\n    image: esphome/esphome:latest\n    restart: unless-stopped\n    network_mode: host\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n"
+    },
+    {
+      "key": "gitea-runner",
+      "name": "Gitea Actions Runner",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🏃",
+      "desc": "Gitea 官方 Actions Runner（act-runner，docker 执行器，经环境变量自动注册）。注册令牌获取: 商店 Gitea → 管理后台 → 站点管理 → Actions → Runner → 创建注册令牌；容器挂 docker.sock 在宿主机执行构建。仅配合 Gitea 实例（商店 Forgejo 等不适用）。",
+      "params": [
+        {
+          "key": "gitea_url",
+          "label": "Gitea 实例地址（如 http://IP:3000）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "token",
+          "label": "Runner 注册令牌",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  gitea-runner:\n    image: gitea/act-runner:latest\n    restart: unless-stopped\n    environment:\n      - GITEA_INSTANCE_URL={{gitea_url}}\n      - GITEA_RUNNER_REGISTRATION_TOKEN={{token}}\n      - GITEA_RUNNER_LABELS=ubuntu-latest:docker://node:20-bookworm\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./data:/data\n"
+    },
+    {
+      "key": "gitlab-runner",
+      "name": "GitLab Runner",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🏃‍♂️",
+      "desc": "GitLab 官方 Runner（docker 执行器，容器内非交互注册后常驻运行）。token 获取: GitLab 管理后台 → CI/CD → Runner（新版本为 authentication token）；挂 docker.sock 以 docker 执行器构建。仅配合 GitLab 实例（商店 gitlab-ce 或外部 GitLab 均可）。",
+      "params": [
+        {
+          "key": "gitlab_url",
+          "label": "GitLab 实例地址（如 http://IP:端口）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "token",
+          "label": "Runner 注册 Token",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  gitlab-runner:\n    image: gitlab/gitlab-runner:latest\n    restart: unless-stopped\n    command: [\"sh\", \"-c\", \"gitlab-runner register --non-interactive --url {{gitlab_url}} --token {{token}} --executor docker --docker-image alpine:latest --docker-volumes /var/run/docker.sock:/var/run/docker.sock && exec gitlab-runner run\"]\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./config:/etc/gitlab-runner\n"
+    },
+    {
+      "key": "verdaccio",
+      "name": "Verdaccio npm 私仓",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "📦",
+      "desc": "Verdaccio 私有 npm 代理仓库（缓存上游 + 发布私有包，零配置即用）。客户端: npm set registry http://服务器IP:端口（或 npmrc）；首个注册账号即管理员，配置存安装目录 conf/（默认配置可改鉴权/上游）、包存 storage/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web/API 端口",
+          "def": "4873",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  verdaccio:\n    image: verdaccio/verdaccio:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:4873\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./conf:/verdaccio/conf\n      - ./storage:/verdaccio/storage\n"
+    },
+    {
+      "key": "cyberchef",
+      "name": "CyberChef 数据厨房",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🧑‍🍳",
+      "desc": "CyberChef 数据转换/解密瑞士军刀（Base64/Hex/URL/加密/正则等 300+ 算子拖拽编排，纯前端本地处理，官方镜像无状态）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8093",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  cyberchef:\n    image: gchq/cyberchef:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
     }
   ]
 }

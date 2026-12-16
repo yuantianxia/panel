@@ -151,3 +151,23 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | bbr | TCP BBR + fq 一键开启（内核不支持时明确报错不改配置） | — |
 | k3s | K3s 轻量 Kubernetes 单节点（官方安装器，kubeconfig 见 /etc/rancher/k3s） | channel |
 | zerotier | ZeroTier 异地组网（官方脚本 + join 指定网络） | network_id |
+
+**商店补全批次三（2026-12-16，15 个）**：
+
+| key | 功能 | 参数 |
+|---|---|---|
+| lsky-pro | 兰空图床 Lsky Pro+（官方镜像，内置队列/计划任务，向导选 SQLite 或连宿主机 MySQL） | port |
+| easyimage | 简单图床 EasyImage（无数据库轻量图床，首访一键安装） | port |
+| zipline | Zipline 图床/短链（内置 PostgreSQL，首账号即管理员） | port, secret, db_pass |
+| emby | Emby 影音服务器（官方镜像，与 Jellyfin 互补） | port |
+| seerr | Seerr 影视点播（Jellyseerr 后继官方镜像，对接 Jellyfin/Emby） | port |
+| libretv | LibreTV 影视聚合（免刮削直开即用，内容来源合规自负） | port, password, admin_password |
+| siyuan | 思源笔记自建服务器（块级双链，authcode 访问口令） | port, authcode |
+| trilium | Trilium 层级知识笔记（内置 SQLite，首访选服务器模式） | port |
+| joplin-server | Joplin 同步服务端（内置 PostgreSQL，baseurl 必填） | port, baseurl, db_pass |
+| node-red | Node-RED 流程自动化（配 Home Assistant/Mosquitto） | port |
+| esphome | ESPHome DIY 固件平台（host 网络，:6052，配 Home Assistant） | — |
+| gitea-runner | Gitea Actions Runner（环境变量自动注册，docker 执行器） | gitea_url, token |
+| gitlab-runner | GitLab Runner（非交互注册 + 常驻运行） | gitlab_url, token |
+| verdaccio | Verdaccio npm 私有代理仓库（npm set registry 即用） | port |
+| cyberchef | CyberChef 数据转换瑞士军刀（纯前端无状态） | port |
