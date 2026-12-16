@@ -3,8 +3,8 @@ import {
   Package, Plus, RefreshCw, Save, ScrollText, Search, Server, Settings, SquareTerminal, Store, Trash2
 } from 'lucide-react'
 import {
-  Alert, Button, DataTable, DropdownMenu, EmptyState, FormField, Input, PageHeader, Panel, PasswordInput,
-  Segmented, StatCard, StatusPill, TextAreaField, type DataTableColumn, type DropdownMenuItem
+  Alert, Button, CardPager, DataTable, DropdownMenu, EmptyState, FormField, Input, PageHeader, Panel, PasswordInput,
+  Segmented, StatCard, StatusPill, TextAreaField, useCardPager, type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
 import {
@@ -21,6 +21,8 @@ import {
 
 /* ================= 应用商店 ================= */
 function AppsTab({ model }: { model: DockerStoreModel }) {
+  // 卡片网格前端分页：一页 18 个；关键词/来源筛选变化时回第 1 页
+  const tplPager = useCardPager(model.filteredTemplates.length)
   return (
     <Panel
       title="容器模板"
@@ -32,7 +34,7 @@ function AppsTab({ model }: { model: DockerStoreModel }) {
           <div className="relative">
             <Input
               value={model.keyword}
-              onChange={model.setKeyword}
+              onChange={(value) => { model.setKeyword(value); tplPager.reset() }}
               placeholder="搜索容器模板"
               aria-label="搜索容器模板"
               className="w-[200px] ps-8"
@@ -41,7 +43,7 @@ function AppsTab({ model }: { model: DockerStoreModel }) {
           </div>
           <Segmented
             value={model.sourceFilter}
-            onChange={(value) => model.setSourceFilter(value as 'all' | 'builtin' | 'remote')}
+            onChange={(value) => { model.setSourceFilter(value as 'all' | 'builtin' | 'remote'); tplPager.reset() }}
             options={sourceOptions}
           />
           <Button size="sm" disabled={!model.docker.installed || !model.docker.compose} onClick={model.openCustom}>
@@ -51,8 +53,9 @@ function AppsTab({ model }: { model: DockerStoreModel }) {
       }
     >
       {model.filteredTemplates.length ? (
-        <div className="grid gap-4 p-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-          {model.filteredTemplates.map((t: any) => (
+        <>
+          <div className="grid gap-4 p-4 pb-0 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+            {tplPager.slice(model.filteredTemplates).map((t: any) => (
             <article key={t.key} className="flex min-w-0 flex-col rounded-2xl bg-surface shadow-[var(--card-shadow)]">
               <div className="flex min-w-0 flex-col gap-2 p-3">
                 <div className="flex items-center gap-2">
@@ -79,8 +82,12 @@ function AppsTab({ model }: { model: DockerStoreModel }) {
                 </div>
               </div>
             </article>
-          ))}
-        </div>
+            ))}
+          </div>
+          <div className="p-4 pt-0">
+            <CardPager pager={tplPager} />
+          </div>
+        </>
       ) : (
         <EmptyState compact title="没有匹配的模板" description="试试更换关键词，或把来源筛选切回「全部」。" />
       )}
