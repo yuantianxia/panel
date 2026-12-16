@@ -403,6 +403,34 @@ func splitScriptOutput(out []byte, info map[string]string, params map[string]str
 	return clean
 }
 
+// scriptUpgradeTemplate 脚本应用升级模板：取当前源的最新已验证快照字节，
+// 把快照选择写进 p（installScript 只认 p[scriptSnapshotParam]），并注入目标版本。
+// 远程源应用用 <key>@<digest> 快照 key；自定义脚本包走 customTemplate。
+func (m *Module) scriptUpgradeTemplate(row AppInst, tpl *Template, version string, p map[string]string) (*Template, bool) {
+	if strings.HasPrefix(row.AppKey, "custom:") {
+		name := strings.TrimPrefix(row.AppKey, "custom:")
+		cur := m.customTemplate(name)
+		if cur == nil {
+			return nil, false
+		}
+		for _, prm := range cur.Params {
+			if prm.Key == scriptSnapshotParam {
+				p[scriptSnapshotParam] = prm.Def
+			}
+		}
+		applyVersionParam(cur, version, p)
+		return cur, true
+	}
+	up := *tpl
+	for _, prm := range up.Params {
+		if prm.Key == scriptSnapshotParam {
+			p[scriptSnapshotParam] = prm.Def
+		}
+	}
+	applyVersionParam(&up, version, p)
+	return &up, true
+}
+
 // installScript executes verified bytes, never a URL or substituted source.
 func (m *Module) installScript(tpl *Template, name string, p map[string]string) (string, map[string]string, error) {
 	if !scriptNameRe.MatchString(name) {

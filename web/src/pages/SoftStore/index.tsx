@@ -138,7 +138,7 @@ export default function SoftStorePage() {
           {!row.app.tool ? (
             <DropdownMenu trigger={<>进程<ChevronDown className="size-3" /></>} items={procItems} onAction={(id) => void model.act(row, id)} />
           ) : null}
-          <Button type="text" size="sm" onClick={() => void model.openUpgrade(row)}>升级</Button>
+          <Button type="text" size="sm" onClick={() => void (row.app.kind === 'script' ? model.scriptUpgrade(row) : model.openUpgrade(row))}>升级</Button>
           <Button type="text" size="sm" onClick={() => void model.viewLogs(row)}>日志</Button>
           <Button type="danger-ghost" size="sm" onClick={() => void model.uninstall(row)}>卸载</Button>
         </div>
@@ -318,7 +318,7 @@ export default function SoftStorePage() {
           <CardPager pager={scriptsPager} />
 
           <Alert tone="neutral">
-            脚本以 bash 在面板服务器执行（限时 30 分钟，环境变量注入 PANEL_APP_NAME）；参数以「双花括号包裹参数名」占位符替换进脚本，安装时按声明生成表单。
+            脚本以 bash 在面板服务器执行（限时 30 分钟，环境变量注入 PANEL_APP_NAME）；参数以环境变量 PANEL_PARAM_<大写 KEY> 传入，不做文本替换，安装时按声明生成表单。
           </Alert>
         </Panel>
       ) : null}
@@ -631,7 +631,7 @@ export default function SoftStorePage() {
                 <Button type="danger-ghost" size="sm" onClick={() => model.removeScriptParam(idx)}>移除</Button>
               </div>
             ))}
-            <p className="text-xs leading-relaxed text-muted">安装时按声明生成表单；值以「双花括号包裹 key」占位符替换进脚本内容。</p>
+            <p className="text-xs leading-relaxed text-muted">安装时按声明生成表单；值以环境变量 PANEL_PARAM_<大写 key> 注入脚本进程，不在脚本内容里替换。</p>
           </Sec>
 
           <Sec title="脚本内容">
