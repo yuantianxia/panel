@@ -318,7 +318,7 @@ export default function SoftStorePage() {
           <CardPager pager={scriptsPager} />
 
           <Alert tone="neutral">
-            脚本以 bash 在面板服务器执行（限时 30 分钟，环境变量注入 PANEL_APP_NAME）；参数以环境变量 PANEL_PARAM_<大写 KEY> 传入，不做文本替换，安装时按声明生成表单。
+            脚本以 bash 在面板服务器执行（限时 30 分钟，环境变量注入 PANEL_APP_NAME）；参数以环境变量 PANEL_PARAM_&lt;大写 KEY&gt; 传入，不做文本替换，安装时按声明生成表单。
           </Alert>
         </Panel>
       ) : null}
@@ -631,7 +631,7 @@ export default function SoftStorePage() {
                 <Button type="danger-ghost" size="sm" onClick={() => model.removeScriptParam(idx)}>移除</Button>
               </div>
             ))}
-            <p className="text-xs leading-relaxed text-muted">安装时按声明生成表单；值以环境变量 PANEL_PARAM_<大写 key> 注入脚本进程，不在脚本内容里替换。</p>
+            <p className="text-xs leading-relaxed text-muted">安装时按声明生成表单；值以环境变量 PANEL_PARAM_&lt;大写 key&gt; 注入脚本进程，不在脚本内容里替换。</p>
           </Sec>
 
           <Sec title="脚本内容">
