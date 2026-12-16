@@ -372,6 +372,9 @@ func securityHeaders(tlsEnabled bool) gin.HandlerFunc {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		// 管理面板不参与搜索引擎收录：与 index.html 的 <meta name="robots"> 双保险，
+		// 响应头对爬虫优先级更高，且覆盖 API 等非 HTML 响应。
+		h.Set("X-Robots-Tag", "noindex, nofollow")
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob: https:; "+
 				"style-src 'self' 'unsafe-inline'; font-src 'self'; "+
