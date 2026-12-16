@@ -71,7 +71,7 @@ function EnginePanel({ model, selected }: { model: ReturnType<typeof useDatabase
   </Panel>
 
   return <>
-    <Panel title="连接配置" description="主机 / 端口 / 账号，保存后立即生效" icon={Settings} actions={<div className="flex items-center gap-2"><StatusPill label={model.svc.label} tone={model.svc.tone} /><Button size="sm" onClick={() => void model.saveCfg(selected)}>保存配置</Button><Button size="sm" type="primary" onClick={() => void model.testConn(selected)}>测试连接</Button></div>}>
+    <Panel title="连接配置" description="主机 / 端口 / 账号，保存后立即生效" icon={Settings} actions={<div className="flex items-center gap-2"><StatusPill label={model.svc.label} tone={model.svc.tone} />{isMySQL ? <Button size="sm" loading={model.repairing} onClick={() => void model.repairMysql()}>修复 root 认证</Button> : null}<Button size="sm" onClick={() => void model.saveCfg(selected)}>保存配置</Button><Button size="sm" type="primary" onClick={() => void model.testConn(selected)}>测试连接</Button></div>}>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <FormField label="主机"><Input className="w-36" value={config.host} onChange={(value) => update('host', value)} /></FormField>
         <FormField label="端口"><NumberField className="w-32" value={config.port} min={1} max={65535} onChange={(value) => update('port', value)} /></FormField>

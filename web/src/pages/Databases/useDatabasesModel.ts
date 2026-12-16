@@ -137,6 +137,20 @@ export function useDatabasesModel() {
       await loadData('mysql', status)
     } finally { setInstallingDb(false) }
   }
+
+  // repairMysql 一键修复 MySQL root 认证（Error 1045/1698）：经 unix socket 免密通道
+  // 设 root 密码并写入面板连接配置。适用软件商店/系统包安装的 MySQL 或密码被外部改动。
+  const [repairing, setRepairing] = useState(false)
+  const repairMysql = async () => {
+    setRepairing(true)
+    try {
+      const result = await api.post('/dbmgr/mysql-repair', {}) as { message?: string }
+      toast.success(result?.message || 'root 认证已修复')
+      const status = await loadStatus()
+      await loadCfg()
+      await loadData('mysql', status)
+    } finally { setRepairing(false) }
+  }
   const uninstallDb = async (selected: 'mysql' | 'postgresql') => {
     const label = selected === 'mysql' ? 'MySQL/MariaDB' : 'PostgreSQL'
     try { await confirmBox({ title: '卸载服务', content: `确认卸载 ${label} 服务？数据库管理功能将不可用。`, danger: true }) } catch { return }
@@ -234,6 +248,6 @@ export function useDatabasesModel() {
   return {
     engine, changeEngine, mysql, setMySQL, pg, setPG, mysqlData, pgData, dataLoading, svc, mysqlMissing, pgMissing, probeError, openConfig, installingDb,
     backupDb, setBackupDb, backupFiles, backupRunning, bkLoading, runBackup, loadBackups, downloadBackup, deleteBackup,
-    saveCfg, testConn, loadData, installDb, uninstallDb, createDb, dropDb, createUser, dropUser, grant
+    saveCfg, testConn, loadData, installDb, uninstallDb, createDb, dropDb, createUser, dropUser, grant, repairing, repairMysql
   }
 }

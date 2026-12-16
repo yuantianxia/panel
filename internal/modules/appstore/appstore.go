@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1515,7 +1516,14 @@ type Module struct {
 	// 清单刷新并发闸：定时/访问触发的后台刷新共用，TryLock 防止并发重复拉取
 	refreshMu   sync.Mutex
 	lastRefresh atomic.Int64 // 最近一次自动刷新开始时间（unix 秒，0=从未）
+	// mysqlSetup MySQL/MariaDB 系统包安装完成后的 root 认证引导回调（cmd/server 装配时
+	// 指向 dbmgr.ConfigureMysqlRoot）：发行版默认 root@localhost 走 auth_socket/unix_socket
+	// 免密认证，面板带密码走 TCP 必报 Error 1045——装完必须引导一次并保存连接配置。
+	mysqlSetup func() string
 }
+
+// SetMySQLSetupHook 注入 MySQL/MariaDB 包安装后的 root 认证引导回调。
+func (m *Module) SetMySQLSetupHook(fn func() string) { m.mysqlSetup = fn }
 
 func New(db *gorm.DB, dataDir string) *Module {
 	return &Module{db: db, dataDir: dataDir}
@@ -3316,6 +3324,19 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	msg := fmt.Sprintf("已安装并启动（%s，服务 %s）", strings.Join(pkgs, " "), unit)
 	if srcNote != "" {
 		msg += "，安装源: " + srcNote
+	}
+	// MySQL/MariaDB：装完引导 root 认证（auth_socket/unix_socket → TCP 密码可登录）并
+	// 保存面板连接配置；不做这步，数据库管理/备份/应用集成带密码连 TCP 必报
+	// Error 1045 Access denied for 'root'@'localhost'。服务刚启动，先等端口就绪（最多 15s）。
+	if (tpl.Key == "mysql" || tpl.Key == "mariadb") && m.mysqlSetup != nil {
+		for i := 0; i < 15; i++ {
+			if conn, err := net.DialTimeout("tcp", "127.0.0.1:3306", time.Second); err == nil {
+				_ = conn.Close()
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		msg += "。" + m.mysqlSetup()
 	}
 	return msg, pkgs, unit, nil
 }

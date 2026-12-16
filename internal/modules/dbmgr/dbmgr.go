@@ -156,6 +156,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/mysql-config", m.saveMysql)
 	g.POST("/pg-config", m.savePg)
 	g.POST("/test", m.test)
+	g.POST("/mysql-repair", m.mysqlRepair)
 	g.POST("/backup", m.backupCreate)
 	g.GET("/backup/list", m.backupList)
 	g.GET("/backup/download", m.backupDownload)
@@ -240,7 +241,7 @@ func (m *Module) installMariaDB(c *gin.Context) {
 		return
 	}
 	m.waitForPort(getMysql(m.db).Port)
-	msg := m.configureMysqlRoot(c)
+	msg := m.ConfigureMysqlRoot()
 	m.applyMySQLLightweight("mariadb")
 	slog.Info("MariaDB 安装完成")
 	core.OK(c, gin.H{"ok": true, "message": "MariaDB 已安装并启动。" + msg})
@@ -305,16 +306,27 @@ func (m *Module) installMySQL(c *gin.Context) {
 		return
 	}
 	m.waitForPort(getMysql(m.db).Port)
-	msg := m.configureMysqlRoot(c)
+	msg := m.ConfigureMysqlRoot()
 	m.applyMySQLLightweight("mysql")
 	slog.Info("MySQL 安装完成")
 	core.OK(c, gin.H{"ok": true, "message": "MySQL 已安装并启动。" + msg})
 }
 
-// configureMysqlRoot 修复 Error 1698：root@localhost 默认 unix_socket/caching_sha2 免密认证，
-// TCP(127.0.0.1) 无法匹配账号被拒。经 unix socket 免密通道：为 root@localhost 设密码（保留 socket 免密），
+// ConfigureMysqlRoot 修复 Error 1698/1045：root@localhost 默认 unix_socket/caching_sha2 免密认证，
+// TCP(127.0.0.1) 带密码登录必被拒（Error 1045 Access denied for 'root'@'localhost'）。
+// 经 unix socket 免密通道：为 root@localhost 设密码（保留 socket 免密），
 // 并创建 root@127.0.0.1（TCP 专用同密码），验证 TCP 登录后写入面板连接配置。
-func (m *Module) configureMysqlRoot(c *gin.Context) string {
+// 已有可用 TCP 凭据时跳过重置（软件商店重装/升级场景，避免悄悄改掉在用的 root 密码）。
+func (m *Module) ConfigureMysqlRoot() string {
+	if cfg := getMysql(m.db); cfg.Password != "" {
+		if d, err := mysqlDB(cfg); err == nil {
+			if pingErr := d.Ping(); pingErr == nil {
+				d.Close()
+				return "root 认证已可用（现有连接配置有效，未重置密码）"
+			}
+			d.Close()
+		}
+	}
 	pw := randHex(8) + "Mx" + randHex(8) // 十六进制随机串，长度足够且含字母数字
 	ver, _, _ := execx.Run("db", 15*time.Second, "sh", "-c", "mysql --version 2>/dev/null || mariadb --version 2>/dev/null")
 	var sql string
@@ -341,7 +353,7 @@ func (m *Module) configureMysqlRoot(c *gin.Context) string {
 	cfg := MysqlCfg{Host: "127.0.0.1", Port: 3306, User: "root", Password: pw}
 	data, _ := json.Marshal(cfg)
 	_ = core.SetSetting(m.db, core.KMysqlCfg, string(data))
-	return "root 认证已修复（Error 1698）：root@localhost 保留 socket 免密、root@127.0.0.1 走 TCP 密码登录，连接配置已保存到面板。"
+	return "root 认证已修复（Error 1698/1045）：root@localhost 保留 socket 免密、root@127.0.0.1 走 TCP 密码登录，连接配置已保存到面板。"
 }
 
 func (m *Module) waitForPort(port int) {
@@ -491,6 +503,24 @@ func (m *Module) test(c *gin.Context) {
 		return
 	}
 	core.OK(c, nil)
+}
+
+// mysqlRepair 一键修复 MySQL root 认证（Error 1045/1698）：经 unix socket 免密通道
+// 为 root@localhost 设密码并创建 root@127.0.0.1，凭据写入面板连接配置。
+// 适用：软件商店/系统包管理器装的 MySQL（root 仍是 auth_socket/unix_socket 免密），
+// 或 root 密码被外部改动后面板连不上。服务未运行时明确报错，不做盲修。
+func (m *Module) mysqlRepair(c *gin.Context) {
+	if !probeTCP(fmt.Sprintf("%s:%d", getMysql(m.db).Host, getMysql(m.db).Port)) {
+		core.Err(c, 400, "MySQL/MariaDB 未运行（无监听），请先安装或启动服务后再修复认证")
+		return
+	}
+	msg := m.ConfigureMysqlRoot()
+	if strings.Contains(msg, "失败") || strings.Contains(msg, "未通过") {
+		core.Err(c, 500, msg)
+		return
+	}
+	slog.Info("MySQL root 认证修复完成", "msg", msg)
+	core.OK(c, gin.H{"ok": true, "message": msg})
 }
 
 // ---- MySQL ----

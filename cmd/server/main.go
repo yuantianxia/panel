@@ -241,7 +241,8 @@ func main() {
 	trafficMod.Register(protected)
 	trafficMod.RegisterWrite(protectedRW)
 	certMod.Start()
-	dbmgr.New(db, cfg.DataDir).Register(protected)
+	dbmgrMod := dbmgr.New(db, cfg.DataDir)
+	dbmgrMod.Register(protected)
 
 	// 运行时版本管理器（宝塔式：多版本共存/设默认/卸载）
 	runtimeMod := rtm.New(db, cfg.DataDir)
@@ -267,6 +268,8 @@ func main() {
 	}
 	alertMod.Register(protected)
 	appstoreMod := appstore.New(db, cfg.DataDir)
+	// MySQL/MariaDB 包安装完成后引导 root 认证并保存连接配置（不引导则 TCP 带密码必报 1045）
+	appstoreMod.SetMySQLSetupHook(dbmgrMod.ConfigureMysqlRoot)
 	if err := appstoreMod.Start(); err != nil {
 		slog.Error("应用商店模块启动失败", "err", err)
 	}
