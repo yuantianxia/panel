@@ -69,3 +69,41 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | gogs | Gogs 轻量自托管 Git 服务（专用用户 git 运行、/etc/gogs/conf/app.ini 独立路径幂等改写） | domain, http_port |
 | forgejo | Forgejo 自托管 Git 服务（无国内镜像，直连官方 + 写死 SHA256 强校验；专用用户 git 运行，重跑按参数幂等改写 app.ini——四把预生成密钥原样保留并做改写前后自检，改端口先做占用预检，配置有变化才重启并放行新端口防火墙；账号已存在不重建，传 admin_pass 即重置管理员口令） | web_port, ssh_port, domain, admin_user, admin_pass |
 | onedev | OneDev 自托管 Git 服务（滚动 latest 无版本化 URL，直连 code.onedev.io + 同源 sidecar 摘要现取现比强校验；包内 vendor systemd 单元 onedev.server、专用用户 onedev 运行；不自动装 JVM（需 Java 17+）；幂等：同参二跑短路、改参只就地改写 conf 并按需重启；不预置管理员口令，首访向导创建） | web_port, ssh_port, max_memory_percent |
+
+**商店补全批次（2026-12-16，33 个）**：
+
+| key | 功能 | 参数 |
+|---|---|---|
+| openlist | OpenList 网盘聚合（原 Alist，容器） | port |
+| qbittorrent | qBittorrent 下载器（容器，初始密码见日志） | web_port, bt_port |
+| aria2 | Aria2 + AriaNg 双容器（RPC 密钥认证） | web_port, rpc_port, bt_port, rpc_secret |
+| jellyfin | Jellyfin 影音中心（容器） | port |
+| ollama | Ollama + Open WebUI 本地大模型（双容器，CPU 默认） | web_port, ollama_port |
+| memos | Memos 轻量笔记（容器） | port |
+| woodpecker | Woodpecker CI（server+agent 容器，挂 docker.sock 构建） | port, host, agent_secret |
+| nextcloud | Nextcloud 私有云盘（容器，内置 MariaDB，预置管理员） | port, admin_user, admin_pass, db_pass, domain |
+| cloudreve | Cloudreve 云盘（容器，初始密码见日志） | port |
+| typecho | Typecho 博客源码部署（官方 zip 固定 SHA256；需自备 PHP + MySQL，配合网站管理建 PHP 站点） | install_dir, typecho_version |
+| syncthing | Syncthing 文件同步 v2（native，GUI 默认无密码建议反代） | gui_port |
+| filebrowser | FileBrowser 文件管理（native，默认 admin 请立即改密；root 限定开放目录） | port, root |
+| navidrome | Navidrome 音乐流媒体（native，音乐放安装目录 music/） | port |
+| meilisearch | Meilisearch 全文搜索（native，master_key ≥16 位） | port, master_key |
+| tailscale | Tailscale 异地组网（官方安装器；装后终端执行 tailscale up 登录） | up_args |
+| headscale | Headscale 自建 Tailscale 控制面（v0.29.8，官方示例配置按参数改写，幂等） | server_url, port |
+| mosquitto | Mosquitto MQTT（容器，启动自动生成密码文件，密码仅字母数字） | mqtt_port, mqtt_user, mqtt_pass |
+| emqx | EMQX MQTT（容器 v5，Dashboard 密码经参数预设） | mqtt_port, dashboard_port, dashboard_pass |
+| registry | Docker 官方 registry:2 私有镜像仓库（HTTP，客户端配 insecure-registries） | port |
+| prometheus | Prometheus + Node Exporter（配置随启动自动生成，Grafana 数据源） | port |
+| loki | Loki 日志聚合（Grafana 数据源） | port |
+| n8n | n8n 自动化工作流（容器；HTTP 直连已放开 secure cookie，公网建议反代） | port, webhook_url |
+| homarr | Homarr 导航页（容器，首个注册账号即管理员） | port |
+| wikijs | Wiki.js v2 知识库（容器，内置 PostgreSQL，装后向导建管理员） | port, db_pass |
+| umami | Umami 网站统计（容器，内置 PostgreSQL，默认 admin/umami 请改密） | port, db_pass, app_secret |
+| stirling-pdf | Stirling PDF 工具箱（容器，无状态） | port |
+| it-tools | IT-Tools 开发工具箱（容器，无状态） | port |
+| qdrant | Qdrant 向量数据库（容器，默认无 API Key，公网需自行加） | http_port, grpc_port |
+| redis-commander | Redis Commander Web 管理台（默认连 172.17.0.1:6379，可配管理台账号） | port, redis_host, redis_port, redis_pass, web_user, web_pass |
+| mongo-express | Mongo Express MongoDB 管理台（默认连 172.17.0.1:27017） | port, mongo_url, mongo_user, mongo_pass, web_user, web_pass |
+| librespeed | LibreSpeed 自托管测速页（无认证，建议内网） | port |
+| netdata | Netdata 全栈监控（官方 kickstart，已装跳过；装后 :19999） | channel, claim_token |
+| restic | Restic 加密备份工具（官方 .bz2 二进制镜像轮试 + 版本校验，配合计划任务） | restic_version, install_path |

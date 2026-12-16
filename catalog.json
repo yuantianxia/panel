@@ -9,8 +9,17 @@
       "category": "网络",
       "icon": "🌐",
       "params": [
-        { "key": "web_port", "label": "配置界面端口", "def": "9876", "required": true },
-        { "key": "interval", "label": "同步检查间隔（秒）", "def": "300" }
+        {
+          "key": "web_port",
+          "label": "配置界面端口",
+          "def": "9876",
+          "required": true
+        },
+        {
+          "key": "interval",
+          "label": "同步检查间隔（秒）",
+          "def": "300"
+        }
       ],
       "native": {
         "urls": {
@@ -20,8 +29,15 @@
         "archive": true,
         "in_archive": "ddns-go",
         "binary": "ddns-go",
-        "args": ["-l", ":{{web_port}}", "-f", "{{interval}}"],
-        "env": { "HOME": "/root" }
+        "args": [
+          "-l",
+          ":{{web_port}}",
+          "-f",
+          "{{interval}}"
+        ],
+        "env": {
+          "HOME": "/root"
+        }
       }
     },
     {
@@ -35,17 +51,41 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/disk-mount.sh",
       "script_sha256": "dc65b5760f56198c2070369b4100260690cd85c41974e8be15f11d7b6a18976a",
       "params": [
-        { "key": "disk", "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）", "def": "", "required": true },
-        { "key": "mount_point", "label": "挂载点（如 /data）", "def": "/data", "required": true },
-        { "key": "fs_type", "label": "文件系统（ext4/xfs，仅格式化时生效）", "def": "ext4" },
-        { "key": "options", "label": "挂载参数（fstab 第 4 列）", "def": "defaults,nofail" },
+        {
+          "key": "disk",
+          "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "mount_point",
+          "label": "挂载点（如 /data）",
+          "def": "/data",
+          "required": true
+        },
+        {
+          "key": "fs_type",
+          "label": "文件系统（ext4/xfs，仅格式化时生效）",
+          "def": "ext4"
+        },
+        {
+          "key": "options",
+          "label": "挂载参数（fstab 第 4 列）",
+          "def": "defaults,nofail"
+        },
         {
           "key": "format",
           "label": "授权格式化（无已知文件系统的空盘才需要；数据不可恢复）",
           "def": "0",
           "options": [
-            { "label": "否（默认，安全）", "value": "0" },
-            { "label": "是，授权格式化空盘", "value": "1" }
+            {
+              "label": "否（默认，安全）",
+              "value": "0"
+            },
+            {
+              "label": "是，授权格式化空盘",
+              "value": "1"
+            }
           ]
         }
       ]
@@ -61,8 +101,17 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bind-dns-panel.sh",
       "script_sha256": "5d31aee8eac8158c99ad41f5bd5737231956bc91b299636f2d01ae87da77ec04",
       "params": [
-        { "key": "port", "label": "面板端口", "def": "16723", "required": true },
-        { "key": "admin_pass", "label": "管理员密码（留空自动生成）", "def": "" }
+        {
+          "key": "port",
+          "label": "面板端口",
+          "def": "16723",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（留空自动生成）",
+          "def": ""
+        }
       ]
     },
     {
@@ -84,14 +133,38 @@
           "def": "21",
           "required": true,
           "options": [
-            { "label": "8（LTS）", "value": "8" },
-            { "label": "11（LTS）", "value": "11" },
-            { "label": "17（LTS）", "value": "17" },
-            { "label": "21（LTS，推荐）", "value": "21" },
-            { "label": "22", "value": "22" },
-            { "label": "23", "value": "23" },
-            { "label": "24", "value": "24" },
-            { "label": "25（LTS）", "value": "25" }
+            {
+              "label": "8（LTS）",
+              "value": "8"
+            },
+            {
+              "label": "11（LTS）",
+              "value": "11"
+            },
+            {
+              "label": "17（LTS）",
+              "value": "17"
+            },
+            {
+              "label": "21（LTS，推荐）",
+              "value": "21"
+            },
+            {
+              "label": "22",
+              "value": "22"
+            },
+            {
+              "label": "23",
+              "value": "23"
+            },
+            {
+              "label": "24",
+              "value": "24"
+            },
+            {
+              "label": "25（LTS）",
+              "value": "25"
+            }
           ]
         },
         {
@@ -99,8 +172,14 @@
           "label": "设为系统默认 java",
           "def": "1",
           "options": [
-            { "label": "是", "value": "1" },
-            { "label": "否", "value": "0" }
+            {
+              "label": "是",
+              "value": "1"
+            },
+            {
+              "label": "否",
+              "value": "0"
+            }
           ]
         }
       ]
@@ -122,12 +201,25 @@
           "def": "list",
           "required": true,
           "options": [
-            { "label": "列出已安装版本与当前默认", "value": "list" },
-            { "label": "切换系统默认到指定大版本", "value": "set-default" },
-            { "label": "卸载指定大版本", "value": "remove" }
+            {
+              "label": "列出已安装版本与当前默认",
+              "value": "list"
+            },
+            {
+              "label": "切换系统默认到指定大版本",
+              "value": "set-default"
+            },
+            {
+              "label": "卸载指定大版本",
+              "value": "remove"
+            }
           ]
         },
-        { "key": "java_major", "label": "目标 Java 大版本（切换默认/卸载时必填，如 21）", "def": "" }
+        {
+          "key": "java_major",
+          "label": "目标 Java 大版本（切换默认/卸载时必填，如 21）",
+          "def": ""
+        }
       ]
     },
     {
@@ -141,7 +233,12 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/pmail.sh",
       "script_sha256": "15dfdf9e33007589e1044f8b96f5a3268a18696d84354a8aba2444fbe3f035fb",
       "params": [
-        { "key": "web_port", "label": "Web 引导配置端口（引导完成后可在配置文件修改）", "def": "80", "required": true }
+        {
+          "key": "web_port",
+          "label": "Web 引导配置端口（引导完成后可在配置文件修改）",
+          "def": "80",
+          "required": true
+        }
       ]
     },
     {
@@ -155,15 +252,30 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/iredmail.sh",
       "script_sha256": "2953aa1389aadd9bf347fa98f9a21af52c489161881a3c460146f397047ab8d7",
       "params": [
-        { "key": "mail_domain", "label": "首个邮件域名（如 example.com，不能与主机名相同）", "def": "", "required": true },
-        { "key": "admin_pass", "label": "管理员密码（postmaster@邮件域名，留空自动生成；仅字母/数字/_.@+*-）", "def": "" },
+        {
+          "key": "mail_domain",
+          "label": "首个邮件域名（如 example.com，不能与主机名相同）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（postmaster@邮件域名，留空自动生成；仅字母/数字/_.@+*-）",
+          "def": ""
+        },
         {
           "key": "webmail",
           "label": "Webmail 组件",
           "def": "roundcube",
           "options": [
-            { "label": "Roundcube（轻量推荐）", "value": "roundcube" },
-            { "label": "Roundcube + SOGo（日历/联系人，需 3GB 以上内存）", "value": "sogo" }
+            {
+              "label": "Roundcube（轻量推荐）",
+              "value": "roundcube"
+            },
+            {
+              "label": "Roundcube + SOGo（日历/联系人，需 3GB 以上内存）",
+              "value": "sogo"
+            }
           ]
         }
       ]
@@ -179,7 +291,12 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitlab-ce.sh",
       "script_sha256": "b0b4282ccd847773f4e70da4bb75bf70a02cb2471ffde7848856cc192060e121",
       "params": [
-        { "key": "external_url", "label": "访问地址 external_url（如 http://gitlab.example.com）", "def": "", "required": true }
+        {
+          "key": "external_url",
+          "label": "访问地址 external_url（如 http://gitlab.example.com）",
+          "def": "",
+          "required": true
+        }
       ]
     },
     {
@@ -193,8 +310,18 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitbucket.sh",
       "script_sha256": "ac99340f4157835378da2a2ae091f669061988c229a1c1a217c138c23c5dc8db",
       "params": [
-        { "key": "port", "label": "服务端口（1024-65535，非 root 服务无法绑定 1023 及以下；安装前做占用检测）", "def": "8080", "required": true },
-        { "key": "java_xmx", "label": "JVM 堆上限（如 512m / 1g / 2g）", "def": "768m", "required": false }
+        {
+          "key": "port",
+          "label": "服务端口（1024-65535，非 root 服务无法绑定 1023 及以下；安装前做占用检测）",
+          "def": "8080",
+          "required": true
+        },
+        {
+          "key": "java_xmx",
+          "label": "JVM 堆上限（如 512m / 1g / 2g）",
+          "def": "768m",
+          "required": false
+        }
       ]
     },
     {
@@ -208,9 +335,24 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
       "script_sha256": "04a2bcb6a6643bb114e5222f8e2b8a76a6c2880e5ffd6827b05b7735469b76b0",
       "params": [
-        { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
-        { "key": "http_port", "label": "HTTP 端口", "def": "3000", "required": true },
-        { "key": "ssh_port", "label": "SSH 端口（不能与 HTTP 端口相同）", "def": "222", "required": true }
+        {
+          "key": "domain",
+          "label": "服务器 IP 或域名（用于生成访问地址）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "http_port",
+          "label": "HTTP 端口",
+          "def": "3000",
+          "required": true
+        },
+        {
+          "key": "ssh_port",
+          "label": "SSH 端口（不能与 HTTP 端口相同）",
+          "def": "222",
+          "required": true
+        }
       ]
     },
     {
@@ -224,8 +366,18 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
       "script_sha256": "a3ca3d87728530e368afc867e4d6e61ec57303de95c29669808b9c341b5b55c4",
       "params": [
-        { "key": "domain", "label": "服务器 IP 或域名（用于生成访问地址）", "def": "", "required": true },
-        { "key": "http_port", "label": "HTTP 端口", "def": "3001", "required": true }
+        {
+          "key": "domain",
+          "label": "服务器 IP 或域名（用于生成访问地址）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "http_port",
+          "label": "HTTP 端口",
+          "def": "3001",
+          "required": true
+        }
       ]
     },
     {
@@ -239,11 +391,33 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/forgejo.sh",
       "script_sha256": "f3cddabc102e9ef745b0ad650e18f8351042076b2451c7ccc915696964bb4002",
       "params": [
-        { "key": "web_port", "label": "Web 端口（1-65535）", "def": "3000", "required": true },
-        { "key": "ssh_port", "label": "内建 SSH 克隆端口（不能与 Web 端口相同）", "def": "2222" },
-        { "key": "domain", "label": "服务器 IP 或域名（生成访问地址与提交邮箱）", "def": "", "required": true },
-        { "key": "admin_user", "label": "管理员用户名（1-40 位字母数字 _.-，禁用保留名）", "def": "gitadmin" },
-        { "key": "admin_pass", "label": "管理员密码（8-64 位，留空自动生成随机串）", "def": "" }
+        {
+          "key": "web_port",
+          "label": "Web 端口（1-65535）",
+          "def": "3000",
+          "required": true
+        },
+        {
+          "key": "ssh_port",
+          "label": "内建 SSH 克隆端口（不能与 Web 端口相同）",
+          "def": "2222"
+        },
+        {
+          "key": "domain",
+          "label": "服务器 IP 或域名（生成访问地址与提交邮箱）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名（1-40 位字母数字 _.-，禁用保留名）",
+          "def": "gitadmin"
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码（8-64 位，留空自动生成随机串）",
+          "def": ""
+        }
       ]
     },
     {
@@ -257,10 +431,923 @@
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/onedev.sh",
       "script_sha256": "81d0add449d520ca27849b28d7958bd97a7c4abc12c836f2867f2bfdcb50a07d",
       "params": [
-        { "key": "web_port", "label": "Web 端口（1-65535，不能与 ssh_port 相同，也不能是 5710）", "def": "6610", "required": true },
-        { "key": "ssh_port", "label": "内建 SSH 克隆端口（1-65535）", "def": "6611" },
-        { "key": "max_memory_percent", "label": "JVM 堆上限（占物理内存百分比，10-90）", "def": "50" }
+        {
+          "key": "web_port",
+          "label": "Web 端口（1-65535，不能与 ssh_port 相同，也不能是 5710）",
+          "def": "6610",
+          "required": true
+        },
+        {
+          "key": "ssh_port",
+          "label": "内建 SSH 克隆端口（1-65535）",
+          "def": "6611"
+        },
+        {
+          "key": "max_memory_percent",
+          "label": "JVM 堆上限（占物理内存百分比，10-90）",
+          "def": "50"
+        }
       ]
+    },
+    {
+      "key": "openlist",
+      "name": "OpenList 网盘聚合",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网盘存储",
+      "icon": "📂",
+      "desc": "OpenList（原 Alist）聚合网盘/对象存储挂载与分享，单容器（Docker Hub 官方镜像）。装后浏览器进入安装页；初始管理员密码随机，见容器日志，或 docker exec openlist ./openlist admin set 新密码。配合「Docker 管理」一键反代可上 HTTPS。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5244",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  openlist:\n    image: openlistteam/openlist:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5244\"\n    environment:\n      - TZ=Asia/Shanghai\n      - UMASK=022\n    volumes:\n      - ./data:/opt/openlist/data\n"
+    },
+    {
+      "key": "qbittorrent",
+      "name": "qBittorrent 下载器",
+      "kind": "compose",
+      "version": "latest",
+      "category": "下载工具",
+      "icon": "🧲",
+      "desc": "qBittorrent WebUI 下载器（linuxserver 镜像，BT/磁力/种子）。WebUI 初始密码随机，见容器日志，登录后请立即修改；下载目录为安装目录下 downloads/。",
+      "params": [
+        {
+          "key": "web_port",
+          "label": "WebUI 端口",
+          "def": "8080",
+          "required": true
+        },
+        {
+          "key": "bt_port",
+          "label": "BT 传输端口",
+          "def": "6881",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  qbittorrent:\n    image: linuxserver/qbittorrent:latest\n    restart: unless-stopped\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n      - WEBUI_PORT=8080\n    ports:\n      - \"{{web_port}}:8080\"\n      - \"{{bt_port}}:6881\"\n      - \"{{bt_port}}:6881/udp\"\n    volumes:\n      - ./config:/config\n      - ./downloads:/downloads\n"
+    },
+    {
+      "key": "aria2",
+      "name": "Aria2 + AriaNg",
+      "kind": "compose",
+      "version": "latest",
+      "category": "下载工具",
+      "icon": "⬇️",
+      "desc": "Aria2（aria2-pro，RPC 带密钥）+ AriaNg 前端双容器。装后打开 http://服务器IP:Web端口，AriaNg 设置→RPC 填服务器 IP、RPC 端口与密钥即可连接；下载目录为安装目录下 downloads/。",
+      "params": [
+        {
+          "key": "web_port",
+          "label": "AriaNg 前端端口",
+          "def": "6880",
+          "required": true
+        },
+        {
+          "key": "rpc_port",
+          "label": "Aria2 RPC 端口",
+          "def": "6800",
+          "required": true
+        },
+        {
+          "key": "bt_port",
+          "label": "BT 传输端口",
+          "def": "6881",
+          "required": true
+        },
+        {
+          "key": "rpc_secret",
+          "label": "RPC 密钥",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  aria2:\n    image: p3terx/aria2-pro:latest\n    restart: unless-stopped\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n      - RPC_SECRET={{rpc_secret}}\n    ports:\n      - \"{{rpc_port}}:6800\"\n      - \"{{bt_port}}:6881\"\n      - \"{{bt_port}}:6881/udp\"\n    volumes:\n      - ./config:/config\n      - ./downloads:/downloads\n  ariang:\n    image: p3terx/ariang:latest\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:80\"\n"
+    },
+    {
+      "key": "jellyfin",
+      "name": "Jellyfin 影音中心",
+      "kind": "compose",
+      "version": "latest",
+      "category": "影视媒体",
+      "icon": "🎬",
+      "desc": "Jellyfin 免费开源家庭影音服务器（官方镜像）。媒体文件放入安装目录下 media/（或改 compose 挂载点），Web 向导创建媒体库；GPU 硬解转码需自行在 compose 添加设备映射。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8096",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  jellyfin:\n    image: jellyfin/jellyfin:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8096\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./config:/config\n      - ./cache:/cache\n      - ./media:/media\n"
+    },
+    {
+      "key": "ollama",
+      "name": "Ollama + Open WebUI",
+      "kind": "compose",
+      "version": "latest",
+      "category": "AI",
+      "icon": "🤖",
+      "desc": "本地大模型运行时 Ollama + 对话前端 Open WebUI 双容器。WebUI 首次注册的账号即管理员；模型在 WebUI 里直接拉取，或 docker exec ollama ollama pull 模型名。GPU 运行需自行在 compose 给 ollama 加 GPU 设备映射（默认 CPU 模式）。",
+      "params": [
+        {
+          "key": "web_port",
+          "label": "Open WebUI 端口",
+          "def": "3080",
+          "required": true
+        },
+        {
+          "key": "ollama_port",
+          "label": "Ollama API 端口",
+          "def": "11434",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  ollama:\n    image: ollama/ollama:latest\n    restart: unless-stopped\n    ports:\n      - \"{{ollama_port}}:11434\"\n    volumes:\n      - ./ollama:/root/.ollama\n    environment:\n      - TZ=Asia/Shanghai\n  open-webui:\n    image: ghcr.io/open-webui/open-webui:main\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:8080\"\n    environment:\n      - OLLAMA_BASE_URL=http://ollama:11434\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./webui:/app/backend/data\n    depends_on:\n      - ollama\n"
+    },
+    {
+      "key": "memos",
+      "name": "Memos 轻量笔记",
+      "kind": "compose",
+      "version": "stable",
+      "category": "笔记知识",
+      "icon": "📔",
+      "desc": "Memos 开源轻量笔记/碎片记录（单容器，内置 SQLite）。首次访问注册的账号即管理员，数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5230",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  memos:\n    image: neosmemo/memos:stable\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5230\"\n    volumes:\n      - ./data:/var/opt/memos\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "woodpecker",
+      "name": "Woodpecker CI",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🐦",
+      "desc": "Woodpecker CI 持续集成（server+agent 双容器，agent 挂宿主机 docker.sock 构建本机容器）。首个登录用户即管理员；Gitea/Forgejo/GitHub 等 Forge 对接在管理后台配置 OAuth；host 参数填外部访问地址（与端口一致）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8079",
+          "required": true
+        },
+        {
+          "key": "host",
+          "label": "外部访问地址（如 http://ci.example.com:8079）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "agent_secret",
+          "label": "Agent 共享密钥（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  server:\n    image: woodpeckerci/woodpecker-server:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8000\"\n    environment:\n      - WOODPECKER_OPEN=true\n      - WOODPECKER_HOST={{host}}\n      - WOODPECKER_AGENT_SECRET={{agent_secret}}\n    volumes:\n      - ./data:/var/lib/woodpecker\n  agent:\n    image: woodpeckerci/woodpecker-agent:latest\n    restart: unless-stopped\n    environment:\n      - WOODPECKER_SERVER=server:9000\n      - WOODPECKER_AGENT_SECRET={{agent_secret}}\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    depends_on:\n      - server\n"
+    },
+    {
+      "key": "nextcloud",
+      "name": "Nextcloud 私有云盘",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网盘存储",
+      "icon": "☁️",
+      "desc": "Nextcloud 私有云盘全家桶（官方 apache 镜像 + 内置 MariaDB 11，预置管理员，装完直接登录）。domain 参数填访问域名/IP:端口（反代域名务必填写，逗号分隔多个）；文件在容器 nc_data 卷，数据库在 db_data 卷。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8680",
+          "required": true
+        },
+        {
+          "key": "admin_user",
+          "label": "管理员用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "admin_pass",
+          "label": "管理员密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "domain",
+          "label": "访问域名/IP:端口（可选，逗号分隔）",
+          "def": ""
+        }
+      ],
+      "compose": "services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      - MYSQL_ROOT_PASSWORD={{db_pass}}\n      - MYSQL_DATABASE=nextcloud\n      - MYSQL_USER=nextcloud\n      - MYSQL_PASSWORD={{db_pass}}\n    volumes:\n      - db_data:/var/lib/mysql\n  app:\n    image: nextcloud:apache\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - MYSQL_HOST=db\n      - MYSQL_DATABASE=nextcloud\n      - MYSQL_USER=nextcloud\n      - MYSQL_PASSWORD={{db_pass}}\n      - NEXTCLOUD_ADMIN_USER={{admin_user}}\n      - NEXTCLOUD_ADMIN_PASSWORD={{admin_pass}}\n      - NEXTCLOUD_TRUSTED_DOMAINS={{domain}}\n      - TZ=Asia/Shanghai\n    volumes:\n      - nc_data:/var/www/html\n    depends_on:\n      - db\nvolumes:\n  db_data:\n  nc_data:\n"
+    },
+    {
+      "key": "cloudreve",
+      "name": "Cloudreve 云盘",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网盘存储",
+      "icon": "🗂️",
+      "desc": "Cloudreve 国内云盘程序（官方镜像 v4，单容器，内置数据库）。初始管理员密码见容器日志，数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5212",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  cloudreve:\n    image: cloudreve/cloudreve:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5212\"\n    volumes:\n      - ./data:/cloudreve/data\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "typecho",
+      "name": "Typecho 博客",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "建站",
+      "icon": "📝",
+      "desc": "Typecho v1.3.0 轻量博客源码部署到指定目录（幂等）：官方 Release zip（镜像轮试 + 固定 SHA256）解压落位。不含 PHP/数据库——请先「运行环境」装 PHP（≥7.4）、「数据库」装 MySQL/MariaDB 并建库，再在「网站管理」创建 PHP 站点指向部署目录进入安装向导。卸载应用不删除部署目录。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/typecho.sh",
+      "script_sha256": "f30f187a1c72436e78216cb835310ec88f6634c1eb93806cbc5c0f44aec4245a",
+      "params": [
+        {
+          "key": "install_dir",
+          "label": "部署目录",
+          "def": "/var/www/typecho",
+          "required": true
+        },
+        {
+          "key": "typecho_version",
+          "label": "Typecho 版本",
+          "def": "1.3.0",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "tailscale",
+      "name": "Tailscale 异地组网",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🧩",
+      "desc": "官方安装器安装 Tailscale（apt/dnf 官方仓库）并启用 tailscaled（幂等）。登录组网需装后在「终端」执行 tailscale up（浏览器授权完成），可用 up_args 传追加参数（如 --advertise-routes=10.0.0.0/24）。隧道穿透页可扫描接管已装实例。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/tailscale.sh",
+      "script_sha256": "cfa1b81b736c487659de2a8d1d517a092c3c1fe3cc93e2e1fa90fd327aae145d",
+      "params": [
+        {
+          "key": "up_args",
+          "label": "tailscale up 追加参数（可选）",
+          "def": ""
+        }
+      ]
+    },
+    {
+      "key": "headscale",
+      "name": "Headscale 控制服务器",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "网络",
+      "icon": "🛰️",
+      "desc": "Headscale v0.29.8 自建 Tailscale 控制面（官方单二进制 + 官方示例配置按参数改写，systemd 托管，幂等：重跑就地改写 server_url/端口并按需重启）。客户端接入: tailscale up --login-server=<server_url>；管理: headscale nodes list。server_url 须为客户端可达地址；云安全组自行放行端口。卸载应用不清理，彻底清理见安装日志。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/headscale.sh",
+      "script_sha256": "bc8bef4d89043539b183be26ee8e9f2d15a6d2246228e467e960554bd0fab19d",
+      "params": [
+        {
+          "key": "server_url",
+          "label": "服务地址（客户端可达，如 http://vpn.example.com）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "port",
+          "label": "监听端口",
+          "def": "8080",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "mosquitto",
+      "name": "Mosquitto MQTT",
+      "kind": "compose",
+      "version": "2",
+      "category": "网络",
+      "icon": "📡",
+      "desc": "Eclipse Mosquitto 轻量 MQTT 消息中间件（单容器，账号密码认证，启动时自动生成密码文件）。mqtt_pass 仅支持字母数字；persistence 已开启，数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "mqtt_port",
+          "label": "MQTT 端口",
+          "def": "1883",
+          "required": true
+        },
+        {
+          "key": "mqtt_user",
+          "label": "MQTT 用户名",
+          "def": "mqtt",
+          "required": true
+        },
+        {
+          "key": "mqtt_pass",
+          "label": "MQTT 密码（仅字母数字）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  mosquitto:\n    image: eclipse-mosquitto:2\n    restart: unless-stopped\n    ports:\n      - \"{{mqtt_port}}:1883\"\n    command: [\"sh\", \"-c\", \"printf 'listener 1883\\nallow_anonymous false\\npersistence true\\npersistence_location /mosquitto/data/\\n' > /mosquitto/config/mosquitto.conf && mosquitto_passwd -b -c /mosquitto/config/pwfile '{{mqtt_user}}' '{{mqtt_pass}}' && exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf\"]\n    volumes:\n      - ./data:/mosquitto/data\n      - ./config:/mosquitto/config\n"
+    },
+    {
+      "key": "emqx",
+      "name": "EMQX MQTT",
+      "kind": "compose",
+      "version": "latest",
+      "category": "网络",
+      "icon": "📶",
+      "desc": "EMQX 大规模分布式 MQTT 消息中间件（官方镜像 v5，Dashboard 管理台 + MQTT 端口）。Dashboard http://服务器IP:Dashboard端口 账号 admin，密码经 dashboard_pass 参数预设；TCP 端口数据存安装目录 data/。",
+      "params": [
+        {
+          "key": "mqtt_port",
+          "label": "MQTT 端口",
+          "def": "1883",
+          "required": true
+        },
+        {
+          "key": "dashboard_port",
+          "label": "Dashboard 端口",
+          "def": "18083",
+          "required": true
+        },
+        {
+          "key": "dashboard_pass",
+          "label": "Dashboard admin 密码（≥8 位）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  emqx:\n    image: emqx/emqx:latest\n    restart: unless-stopped\n    ports:\n      - \"{{mqtt_port}}:1883\"\n      - \"{{dashboard_port}}:18083\"\n    environment:\n      - TZ=Asia/Shanghai\n      - EMQX_DASHBOARD__DEFAULT_PASSWORD={{dashboard_pass}}\n    volumes:\n      - ./data:/opt/emqx/data\n"
+    },
+    {
+      "key": "registry",
+      "name": "Docker 私有镜像仓库",
+      "kind": "compose",
+      "version": "2",
+      "category": "开发工具",
+      "icon": "📦",
+      "desc": "Docker Distribution 官方 registry:2 私有镜像仓库（HTTP 明文）。用法: docker tag nginx <IP>:端口/nginx && docker push；客户端需在 Docker daemon 的 insecure-registries 加入 <IP>:端口。已开启删除 API（REGISTRY_STORAGE_DELETE_ENABLED）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "仓库端口",
+          "def": "5000",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  registry:\n    image: registry:2\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5000\"\n    environment:\n      - REGISTRY_STORAGE_DELETE_ENABLED=true\n    volumes:\n      - ./data:/var/lib/registry\n"
+    },
+    {
+      "key": "meilisearch",
+      "name": "Meilisearch 全文搜索",
+      "kind": "native",
+      "version": "1.60.1",
+      "category": "开发工具",
+      "icon": "🔎",
+      "desc": "Meilisearch 轻量全文搜索引擎（官方单二进制，systemd 托管，amd64/arm64 自适配，版本经二进制自校验）。REST API: http://服务器IP:端口，请求带 Authorization: Bearer <master_key>；Dashboard 即根路径 Web 页。master_key 需 ≥16 位。卸载应用不删除数据目录。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "7700",
+          "required": true
+        },
+        {
+          "key": "master_key",
+          "label": "Master Key（≥16 位）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/meilisearch/meilisearch/releases/download/v1.60.1/meilisearch-linux-amd64",
+          "arm64": "https://github.com/meilisearch/meilisearch/releases/download/v1.60.1/meilisearch-linux-aarch64"
+        },
+        "archive": false,
+        "binary": "meilisearch",
+        "dirs": [
+          "data.ms"
+        ],
+        "args": [
+          "--http-addr",
+          "0.0.0.0:{{port}}",
+          "--db-path",
+          "./data.ms",
+          "--master-key",
+          "{{master_key}}"
+        ]
+      }
+    },
+    {
+      "key": "syncthing",
+      "name": "Syncthing 文件同步",
+      "kind": "native",
+      "version": "2.2.0",
+      "category": "网盘存储",
+      "icon": "🔄",
+      "desc": "Syncthing v2 持续文件同步（官方二进制 + systemd 托管，Web GUI 管理，禁用自动升级由面板管理版本）。GUI 默认无密码，建议装后编辑配置设置 GUI 用户或仅经反代访问；同步数据存安装目录 home/。卸载应用不删除 home/。",
+      "params": [
+        {
+          "key": "gui_port",
+          "label": "Web GUI 端口",
+          "def": "8384",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/syncthing/syncthing/releases/download/v2.2.0/syncthing-linux-amd64-v2.2.0.tar.gz",
+          "arm64": "https://github.com/syncthing/syncthing/releases/download/v2.2.0/syncthing-linux-arm64-v2.2.0.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "syncthing-linux-{arch}-v2.2.0",
+        "binary": "syncthing",
+        "dirs": [
+          "home"
+        ],
+        "args": [
+          "serve",
+          "--no-browser",
+          "--no-restart",
+          "--home",
+          "./home",
+          "--gui-address",
+          "0.0.0.0:{{gui_port}}"
+        ],
+        "env": {
+          "HOME": "/root",
+          "STNOUPGRADE": "1"
+        }
+      }
+    },
+    {
+      "key": "navidrome",
+      "name": "Navidrome 音乐流媒体",
+      "kind": "native",
+      "version": "0.65.0",
+      "category": "影视媒体",
+      "icon": "🎵",
+      "desc": "Navidrome 音乐流媒体服务器（官方单二进制 + systemd 托管，Subsonic API 兼容，资源占用极低）。音乐文件放入安装目录 music/，首次访问 Web 页创建管理员；数据存安装目录 data/。卸载应用不删除数据。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "4533",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/navidrome/navidrome/releases/download/v0.65.0/navidrome_0.65.0_linux_amd64.tar.gz",
+          "arm64": "https://github.com/navidrome/navidrome/releases/download/v0.65.0/navidrome_0.65.0_linux_arm64.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "navidrome",
+        "binary": "navidrome",
+        "dirs": [
+          "data",
+          "music"
+        ],
+        "args": [
+          "--musicfolder",
+          "./music",
+          "--datafolder",
+          "./data",
+          "--port",
+          "{{port}}"
+        ]
+      }
+    },
+    {
+      "key": "filebrowser",
+      "name": "FileBrowser 文件管理",
+      "kind": "native",
+      "version": "2",
+      "category": "网盘存储",
+      "icon": "📁",
+      "desc": "FileBrowser Web 文件管理器（官方单二进制 + systemd 托管，滚动 latest，与面板「文件管理」互补——面向长期授权的独立访问入口）。root 参数限定可访问目录（务必不要长期开放根目录）；默认账号 admin（部分版本初始密码随机，见安装日志），登录后请立即修改。卸载应用不删除数据库。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "8095",
+          "required": true
+        },
+        {
+          "key": "root",
+          "label": "开放目录（绝对路径）",
+          "def": "/",
+          "required": true
+        }
+      ],
+      "native": {
+        "urls": {
+          "amd64": "https://github.com/filebrowser/filebrowser/releases/latest/download/linux-amd64-filebrowser.tar.gz",
+          "arm64": "https://github.com/filebrowser/filebrowser/releases/latest/download/linux-arm64-filebrowser.tar.gz"
+        },
+        "archive": true,
+        "in_archive": "filebrowser",
+        "binary": "filebrowser",
+        "dirs": [
+          "data"
+        ],
+        "args": [
+          "-a",
+          "0.0.0.0",
+          "-p",
+          "{{port}}",
+          "-d",
+          "./data/filebrowser.db",
+          "-r",
+          "{{root}}"
+        ]
+      }
+    },
+    {
+      "key": "netdata",
+      "name": "Netdata 全栈监控",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "📈",
+      "desc": "官方 kickstart 一键安装 Netdata 实时监控（秒级指标、数千项自动采集，幂等：已装且在运行即跳过）。装后 http://服务器IP:19999；可选填 claim_token 绑定 Netdata Cloud；与商店 Grafana 模板互补。卸载应用不删除，彻底清理: /usr/libexec/netdata/netdata-uninstaller.sh --yes",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/netdata.sh",
+      "script_sha256": "ce9f5743b86a3d797902785f3b42a33943cd624073118a1c2b7d605e492051b3",
+      "params": [
+        {
+          "key": "channel",
+          "label": "更新通道",
+          "def": "stable",
+          "options": [
+            {
+              "label": "stable（稳定）",
+              "value": "stable"
+            },
+            {
+              "label": "nightly（每日构建）",
+              "value": "nightly"
+            }
+          ]
+        },
+        {
+          "key": "claim_token",
+          "label": "Netdata Cloud claim token（可选）",
+          "def": ""
+        }
+      ]
+    },
+    {
+      "key": "restic",
+      "name": "Restic 加密备份",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "运维工具",
+      "icon": "🧰",
+      "desc": "安装 restic 加密增量备份工具（官方 Release .bz2 单二进制，镜像轮试 + 版本校验，幂等）。用法: restic init -r /backup/repo && restic backup /data -r /backup/repo；可配合「计划任务」定时执行。升级 = 重跑脚本改版本号。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/restic.sh",
+      "script_sha256": "f78d118c9adffa7c604554c01a3dd1a7edf42cd94568674e63e89b17361a23cb",
+      "params": [
+        {
+          "key": "restic_version",
+          "label": "版本",
+          "def": "0.20.0",
+          "required": true
+        },
+        {
+          "key": "install_path",
+          "label": "安装路径",
+          "def": "/usr/local/bin",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "prometheus",
+      "name": "Prometheus 监控采集",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🔥",
+      "desc": "Prometheus + Node Exporter 双容器（配置随容器启动自动生成：采集自身与宿主机 node-exporter，数据保留 15 天）。作为商店 Grafana 模板的数据源（数据源地址 http://服务器IP:Prometheus端口）；与面板「告警策略」互补，面向进阶用户。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "9090",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  prometheus:\n    image: prom/prometheus:latest\n    restart: unless-stopped\n    entrypoint:\n      - sh\n      - \"-c\"\n      - >-\n        printf \"global:\\n  scrape_interval: 15s\\nscrape_configs:\\n  - job_name: prometheus\\n    static_configs:\\n      - targets:\\n          - localhost:9090\\n  - job_name: node\\n    static_configs:\\n      - targets:\\n          - node-exporter:9100\\n\" > /tmp/prometheus.yml && exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d\n    ports:\n      - \"{{port}}:9090\"\n    volumes:\n      - prom_data:/prometheus\n  node-exporter:\n    image: prom/node-exporter:latest\n    restart: unless-stopped\n    command:\n      - --path.rootfs=/host\n    pid: host\n    volumes:\n      - /:/host:ro\nvolumes:\n  prom_data:\n"
+    },
+    {
+      "key": "loki",
+      "name": "Loki 日志聚合",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🪵",
+      "desc": "Grafana Loki 日志聚合（官方镜像，默认单机配置）。作为商店 Grafana 模板的数据源（http://服务器IP:端口）；配合 Promtail/Docker Driver 采集容器日志，配置方法见 Grafana 官方文档。",
+      "params": [
+        {
+          "key": "port",
+          "label": "HTTP 端口",
+          "def": "3100",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  loki:\n    image: grafana/loki:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3100\"\n    command: -config.file=/etc/loki/local-config.yaml\n    volumes:\n      - ./data:/loki\n"
+    },
+    {
+      "key": "n8n",
+      "name": "n8n 自动化工作流",
+      "kind": "compose",
+      "version": "latest",
+      "category": "自动化",
+      "icon": "🔗",
+      "desc": "n8n 开源自动化工作流平台（官方镜像，单容器，内置 SQLite）。首次访问注册的账号即管理员；N8N_SECURE_COOKIE=false 允许 HTTP 直连，公网建议经「网站管理」反代 + HTTPS 后在 compose 移除该项；webhook_url 填外部回调地址（可选）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "5678",
+          "required": true
+        },
+        {
+          "key": "webhook_url",
+          "label": "Webhook 回调地址（可选）",
+          "def": ""
+        }
+      ],
+      "compose": "services:\n  n8n:\n    image: n8nio/n8n:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5678\"\n    environment:\n      - GENERIC_TIMEZONE=Asia/Shanghai\n      - TZ=Asia/Shanghai\n      - N8N_SECURE_COOKIE=false\n      - WEBHOOK_URL={{webhook_url}}\n    volumes:\n      - ./data:/home/node/.n8n\n"
+    },
+    {
+      "key": "homarr",
+      "name": "Homarr 导航页",
+      "kind": "compose",
+      "version": "latest",
+      "category": "建站",
+      "icon": "🏠",
+      "desc": "Homarr 应用导航/仪表盘（官方镜像，Web 向导配置，首个注册账号即管理员）。把商店里装的应用逐个加进面板做统一入口；配置存安装目录 configs/、data/。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "7575",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  homarr:\n    image: ghcr.io/homarr-labs/homarr:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:7575\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./configs:/app/data/configs\n      - ./icons:/app/public/icons\n      - ./data:/data\n"
+    },
+    {
+      "key": "wikijs",
+      "name": "Wiki.js 知识库",
+      "kind": "compose",
+      "version": "2",
+      "category": "建站",
+      "icon": "📖",
+      "desc": "Wiki.js v2 知识库（官方镜像 + 内置 PostgreSQL 16，装后浏览器完成安装向导：管理员邮箱在向导里设置）。与商店 6 个代码托管平台配合做项目文档；数据存 wiki_db 卷。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3080",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=wiki\n      - POSTGRES_USER=wiki\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - wiki_db:/var/lib/postgresql/data\n  wiki:\n    image: requarks/wiki:2\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - DB_TYPE=postgres\n      - DB_HOST=db\n      - DB_PORT=5432\n      - DB_USER=wiki\n      - DB_PASS={{db_pass}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\nvolumes:\n  wiki_db:\n"
+    },
+    {
+      "key": "umami",
+      "name": "Umami 网站统计",
+      "kind": "compose",
+      "version": "latest",
+      "category": "建站",
+      "icon": "📊",
+      "desc": "Umami 开源网站统计（JS 埋点口径，与面板「流量统计」的 Nginx 日志口径互补；官方镜像 + 内置 PostgreSQL 15）。默认账号 admin / umami，登录后请立即修改；db_pass 建议仅字母数字（拼进连接串）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "3000",
+          "required": true
+        },
+        {
+          "key": "db_pass",
+          "label": "数据库密码（建议字母数字）",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "app_secret",
+          "label": "APP_SECRET（随机长串）",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  db:\n    image: postgres:15-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=umami\n      - POSTGRES_USER=umami\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - umami_db:/var/lib/postgresql/data\n  umami:\n    image: ghcr.io/umami-software/umami:postgresql\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - DATABASE_URL=postgresql://umami:{{db_pass}}@db:5432/umami\n      - APP_SECRET={{app_secret}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\n    init: true\nvolumes:\n  umami_db:\n"
+    },
+    {
+      "key": "stirling-pdf",
+      "name": "Stirling PDF 工具箱",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "📄",
+      "desc": "Stirling PDF 自托管 PDF 全能工具箱（合并/拆分/转换/OCR 等 50+ 功能，官方镜像，无状态，数据不落盘）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8088",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  stirling-pdf:\n    image: stirlingtools/stirling-pdf:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    volumes:\n      - ./configs:/configs\n      - ./logs:/logs/\n    environment:\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "it-tools",
+      "name": "IT-Tools 开发工具箱",
+      "kind": "compose",
+      "version": "latest",
+      "category": "工具",
+      "icon": "🧪",
+      "desc": "IT-Tools 开发者在线工具箱（JSON/编解码/哈希/转换等 100+ 小工具，单容器无状态）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8099",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  it-tools:\n    image: ghcr.io/corentin-th/it-tools:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
+    },
+    {
+      "key": "qdrant",
+      "name": "Qdrant 向量数据库",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🔮",
+      "desc": "Qdrant 高性能向量数据库（官方镜像，REST :6333 / gRPC :6334，数据存安装目录 storage/）。默认未启用 API Key，公网使用请在 compose 加 QDRANT__SERVICE__API__KEY 环境变量；配合 AI/RAG 场景。",
+      "params": [
+        {
+          "key": "http_port",
+          "label": "REST 端口",
+          "def": "6333",
+          "required": true
+        },
+        {
+          "key": "grpc_port",
+          "label": "gRPC 端口",
+          "def": "6334",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  qdrant:\n    image: qdrant/qdrant:latest\n    restart: unless-stopped\n    ports:\n      - \"{{http_port}}:6333\"\n      - \"{{grpc_port}}:6334\"\n    volumes:\n      - ./storage:/qdrant/storage\n"
+    },
+    {
+      "key": "redis-commander",
+      "name": "Redis Commander",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🗄️",
+      "desc": "Redis Web 管理台（phpMyAdmin 的 Redis 对位）。默认连宿主机 docker0 网关 172.17.0.1:6379——商店 Redis 模板（容器映射到宿主机端口）或原生安装均适用；redis_pass 留空=无密码实例；web_user/web_pass 建议设置以保护管理台。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8081",
+          "required": true
+        },
+        {
+          "key": "redis_host",
+          "label": "Redis 地址",
+          "def": "172.17.0.1",
+          "required": true
+        },
+        {
+          "key": "redis_port",
+          "label": "Redis 端口",
+          "def": "6379",
+          "required": true
+        },
+        {
+          "key": "redis_pass",
+          "label": "Redis 密码（无密码留空）",
+          "def": ""
+        },
+        {
+          "key": "web_user",
+          "label": "管理台用户名（可选）",
+          "def": "admin"
+        },
+        {
+          "key": "web_pass",
+          "label": "管理台密码（可选）",
+          "def": ""
+        }
+      ],
+      "compose": "services:\n  redis-commander:\n    image: rediscommander/redis-commander:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8081\"\n    environment:\n      - REDIS_HOSTS=local:{{redis_host}}:{{redis_port}}\n      - REDIS_PASSWORD={{redis_pass}}\n      - HTTP_USER={{web_user}}\n      - HTTP_PASSWORD={{web_pass}}\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "mongo-express",
+      "name": "Mongo Express",
+      "kind": "compose",
+      "version": "latest",
+      "category": "开发工具",
+      "icon": "🍃",
+      "desc": "MongoDB Web 管理台（phpMyAdmin 的 MongoDB 对位）。默认连宿主机 docker0 网关 172.17.0.1:27017——商店 MongoDB 模板映射到宿主机端口后适用；mongo_user/mongo_pass 填 MongoDB root 账号，web_pass 保护管理台。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8082",
+          "required": true
+        },
+        {
+          "key": "mongo_url",
+          "label": "MongoDB 地址",
+          "def": "mongodb://172.17.0.1:27017",
+          "required": true
+        },
+        {
+          "key": "mongo_user",
+          "label": "MongoDB 管理账号",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "mongo_pass",
+          "label": "MongoDB 管理密码",
+          "def": "",
+          "required": true
+        },
+        {
+          "key": "web_user",
+          "label": "管理台用户名",
+          "def": "admin",
+          "required": true
+        },
+        {
+          "key": "web_pass",
+          "label": "管理台密码",
+          "def": "",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  mongo-express:\n    image: mongo-express:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8081\"\n    environment:\n      - ME_CONFIG_MONGODB_URL={{mongo_url}}\n      - ME_CONFIG_MONGODB_ADMINUSERNAME={{mongo_user}}\n      - ME_CONFIG_MONGODB_ADMINPASSWORD={{mongo_pass}}\n      - ME_CONFIG_BASICAUTH_USERNAME={{web_user}}\n      - ME_CONFIG_BASICAUTH_PASSWORD={{web_pass}}\n      - TZ=Asia/Shanghai\n"
+    },
+    {
+      "key": "librespeed",
+      "name": "LibreSpeed 测速",
+      "kind": "compose",
+      "version": "latest",
+      "category": "运维工具",
+      "icon": "🚀",
+      "desc": "LibreSpeed 自托管 HTML5 测速页（无认证，建议仅内网使用或经反代加访问控制）。",
+      "params": [
+        {
+          "key": "port",
+          "label": "Web 端口",
+          "def": "8091",
+          "required": true
+        }
+      ],
+      "compose": "services:\n  librespeed:\n    image: ghcr.io/librespeed/librespeed:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - TZ=Asia/Shanghai\n"
     }
   ]
 }
