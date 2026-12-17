@@ -151,7 +151,17 @@ export function useDashboardModel() {
     }
   }, [trafficNode])
 
-  useEffect(() => { void refreshTraffic() }, [refreshTraffic])
+  // 首次与切换监控对象立即拉取一次（setState 仅在响应回调中，effect 内不得同步 setState）；
+  // 后续低频增量刷新走下方定时器
+  useEffect(() => {
+    let cancelled = false
+    api.get(`/dashboard/traffic?node=${trafficNode}`).then((res) => {
+      if (!cancelled) setTraffic(res as unknown as TrafficResult)
+    }).catch(() => {
+      if (!cancelled) setTraffic(null)
+    })
+    return () => { cancelled = true }
+  }, [trafficNode])
   useEffect(() => {
     const timer = window.setInterval(() => void refreshTraffic(), 60000)
     return () => window.clearInterval(timer)
