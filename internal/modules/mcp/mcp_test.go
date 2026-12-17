@@ -139,3 +139,90 @@ func TestJSONRPCAndMCPVersionContract(t *testing.T) {
 		t.Fatalf("notification: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestDNSToolMapping(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&core.Setting{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Server.Secret = strings.Repeat("ab", 32)
+	cfg.Server.Listen = ":27958"
+	m := New(db, cfg, auth.New(db, cfg))
+
+	for _, n := range []string{"list_dns_accounts", "list_dns_zones", "list_dns_records", "create_dns_record", "update_dns_record", "delete_dns_record", "import_dns_records"} {
+		found := false
+		for _, tl := range tools {
+			if tl.Name == n {
+				found = true
+				if tl.Scope != "dns" {
+					t.Fatalf("tool %s scope = %q", n, tl.Scope)
+				}
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing DNS tool: %s", n)
+		}
+	}
+
+	var reqs []string
+	m.hc = &http.Client{Transport: mcpTransport(func(r *http.Request) (*http.Response, error) {
+		line := r.Method + " " + r.URL.RequestURI()
+		if r.Body != nil {
+			if b, rerr := io.ReadAll(r.Body); rerr == nil && len(b) > 0 {
+				line += " " + string(b)
+			}
+		}
+		reqs = append(reqs, line)
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":[]}`)), Request: r}, nil
+	})}
+
+	cases := []struct {
+		name, tool, args, want string
+		wantErr                string
+	}{
+		{"accounts", "list_dns_accounts", `{}`, "GET /api/dns/accounts", ""},
+		{"zones", "list_dns_zones", `{"account_id":3}`, "GET /api/dns/accounts/3/zones", ""},
+		{"records", "list_dns_records", `{"account_id":3,"zone":"example.com"}`, "GET /api/dns/accounts/3/records?zone=example.com", ""},
+		{"create-mx", "create_dns_record", `{"account_id":1,"zone":"example.com","sub":"@","type":"MX","value":"mail.example.com","ttl":600,"priority":10}`,
+			`POST /api/dns/accounts/1/records {"priority":10,"sub":"@","ttl":600,"type":"MX","value":"mail.example.com","zone":"example.com"}`, ""},
+		{"create-srv-full-value", "create_dns_record", `{"account_id":2,"zone":"example.com","sub":"_sip._tcp","type":"SRV","value":"10 60 5060 sip.example.com"}`,
+			`POST /api/dns/accounts/2/records {"sub":"_sip._tcp","type":"SRV","value":"10 60 5060 sip.example.com","zone":"example.com"}`, ""},
+		{"update", "update_dns_record", `{"account_id":1,"record_id":"rec1","zone":"example.com","type":"A","value":"1.2.3.4","ttl":300}`,
+			`PUT /api/dns/accounts/1/records/rec1 {"sub":"","ttl":300,"type":"A","value":"1.2.3.4","zone":"example.com"}`, ""},
+		{"delete", "delete_dns_record", `{"account_id":1,"record_id":"rec1","zone":"example.com"}`, "DELETE /api/dns/accounts/1/records/rec1?zone=example.com", ""},
+		{"import", "import_dns_records", `{"account_id":1,"zone":"example.com","text":"www A 1.2.3.4"}`,
+			`POST /api/dns/accounts/1/records/import {"text":"www A 1.2.3.4","zone":"example.com"}`, ""},
+		{"create-missing-value", "create_dns_record", `{"account_id":1,"zone":"example.com","type":"A"}`, "", "缺少参数 value"},
+		{"update-missing-id", "update_dns_record", `{"account_id":1,"zone":"example.com","type":"A","value":"1.2.3.4"}`, "", "缺少参数 record_id"},
+		{"delete-missing-zone", "delete_dns_record", `{"account_id":1,"record_id":"rec1"}`, "", "缺少参数 record_id / zone"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(reqs)
+			_, err := m.execTool("Bearer t", "", tc.tool, json.RawMessage(tc.args))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want error %q, got %v", tc.wantErr, err)
+				}
+				if len(reqs) != before {
+					t.Fatalf("invalid args must not reach loopback, got %d new calls", len(reqs)-before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("execTool: %v", err)
+			}
+			if len(reqs) != before+1 {
+				t.Fatalf("loopback calls: %d -> %d", before, len(reqs))
+			}
+			if reqs[before] != tc.want {
+				t.Fatalf("got  %s\nwant %s", reqs[before], tc.want)
+			}
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -384,6 +385,75 @@ var tools = []toolDef{
 		}),
 	},
 	{
+		Name: "list_dns_accounts", Scope: "dns",
+		Description: "域名解析账户列表（名称/服务商），返回的 ID 供其余 DNS 工具使用",
+		Schema:      obj(map[string]any{}),
+	},
+	{
+		Name: "list_dns_zones", Scope: "dns",
+		Description: "指定解析账户在服务商侧已添加的主域名列表",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID（先 list_dns_accounts 获取）"},
+		}),
+	},
+	{
+		Name: "list_dns_records", Scope: "dns",
+		Description: "指定解析账户与主域名下的解析记录列表（主机记录/类型/记录值/TTL/线路），record_id 供更新/删除使用",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID"},
+			"zone":       map[string]any{"type": "string", "description": "主域名，如 example.com（先 list_dns_zones 获取）"},
+		}),
+	},
+	{
+		Name: "create_dns_record", Scope: "dns",
+		Description: "创建解析记录。type 按服务商能力校验：A/AAAA/CNAME/TXT/MX/NS 全支持，SRV/CAA/PTR/HTTPS/SVCB/显性URL/隐性URL 视服务商（不支持返回明确报错）。MX 可只填 value=邮件服务器域名（优先级默认 10）或加 priority；SRV 可填完整值 \"10 60 5060 目标域名\" 或拆 priority/weight/port + value=目标域名；CAA 值如 0 issue \"letsencrypt.org\"",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID"},
+			"zone":       map[string]any{"type": "string", "description": "主域名，如 example.com"},
+			"type":       map[string]any{"type": "string", "description": "记录类型，如 A、CNAME、MX、SRV"},
+			"value":      map[string]any{"type": "string", "description": "记录值（IPv4/IPv6/目标域名/文本/完整跳转 URL）"},
+			"sub":        map[string]any{"type": "string", "description": "主机记录：@ 或留空=根域名，如 www、_sip._tcp"},
+			"ttl":        map[string]any{"type": "number", "description": "TTL 秒数，默认 600"},
+			"priority":   map[string]any{"type": "number", "description": "MX/SRV 优先级（MX 缺省 10）"},
+			"weight":     map[string]any{"type": "number", "description": "SRV 权重"},
+			"port":       map[string]any{"type": "number", "description": "SRV 端口"},
+		}),
+	},
+	{
+		Name: "update_dns_record", Scope: "dns",
+		Description: "更新解析记录（整条覆盖，字段含义同 create_dns_record）",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID"},
+			"record_id":  map[string]any{"type": "string", "description": "记录 ID（先 list_dns_records 获取）"},
+			"zone":       map[string]any{"type": "string", "description": "主域名"},
+			"type":       map[string]any{"type": "string", "description": "记录类型"},
+			"value":      map[string]any{"type": "string", "description": "记录值"},
+			"sub":        map[string]any{"type": "string", "description": "主机记录：@ 或留空=根域名"},
+			"ttl":        map[string]any{"type": "number", "description": "TTL 秒数，默认 600"},
+			"priority":   map[string]any{"type": "number", "description": "MX/SRV 优先级"},
+			"weight":     map[string]any{"type": "number", "description": "SRV 权重"},
+			"port":       map[string]any{"type": "number", "description": "SRV 端口"},
+		}),
+	},
+	{
+		Name: "delete_dns_record", Scope: "dns",
+		Description: "删除解析记录（不影响服务商侧其他记录）",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID"},
+			"record_id":  map[string]any{"type": "string", "description": "记录 ID（先 list_dns_records 获取）"},
+			"zone":       map[string]any{"type": "string", "description": "主域名"},
+		}),
+	},
+	{
+		Name: "import_dns_records", Scope: "dns",
+		Description: "批量导入解析记录：zone 文件风格多行文本（每行 \"名称 类型 记录值 [TTL]\"，支持 @ 根域、SRV/CAA 结构化值、显性URL/隐性URL 别名、# 或 ; 开头注释），逐行创建并返回逐行成败明细",
+		Schema: obj(map[string]any{
+			"account_id": map[string]any{"type": "number", "description": "解析账户 ID"},
+			"zone":       map[string]any{"type": "string", "description": "主域名，如 example.com"},
+			"text":       map[string]any{"type": "string", "description": "多行记录文本，每行一条"},
+		}),
+	},
+	{
 		Name: "api_request", Scope: "", // 按实际 method/path 判定
 		Description: "万能工具：直接调用面板任意 REST API（路径以 /api 开头），适合上述工具未覆盖的操作",
 		Schema: obj(map[string]any{
@@ -586,6 +656,64 @@ func (m *Module) execTool(authHdr, cookie, name string, raw json.RawMessage) (st
 		}
 		method, path = "POST", "/api/runtimes/"+lang+"/install"
 		body = gin.H{"version": ver}
+	case "list_dns_accounts":
+		method, path = "GET", "/api/dns/accounts"
+	case "list_dns_zones":
+		id, err := num("account_id")
+		if err != nil {
+			return "", err
+		}
+		method, path = "GET", fmt.Sprintf("/api/dns/accounts/%d/zones", id)
+	case "list_dns_records":
+		id, err := num("account_id")
+		if err != nil {
+			return "", err
+		}
+		zone := str("zone")
+		if zone == "" {
+			return "", fmt.Errorf("缺少参数 zone")
+		}
+		method, path = "GET", fmt.Sprintf("/api/dns/accounts/%d/records?zone=%s", id, url.QueryEscape(zone))
+	case "create_dns_record", "update_dns_record":
+		id, err := num("account_id")
+		if err != nil {
+			return "", err
+		}
+		rec, err := dnsRecordPayload(args)
+		if err != nil {
+			return "", err
+		}
+		if name == "update_dns_record" {
+			rid := str("record_id")
+			if rid == "" {
+				return "", fmt.Errorf("缺少参数 record_id")
+			}
+			method, path = "PUT", fmt.Sprintf("/api/dns/accounts/%d/records/%s", id, url.PathEscape(rid))
+		} else {
+			method, path = "POST", fmt.Sprintf("/api/dns/accounts/%d/records", id)
+		}
+		body = rec
+	case "delete_dns_record":
+		id, err := num("account_id")
+		if err != nil {
+			return "", err
+		}
+		rid, zone := str("record_id"), str("zone")
+		if rid == "" || zone == "" {
+			return "", fmt.Errorf("缺少参数 record_id / zone")
+		}
+		method, path = "DELETE", fmt.Sprintf("/api/dns/accounts/%d/records/%s?zone=%s", id, url.PathEscape(rid), url.QueryEscape(zone))
+	case "import_dns_records":
+		id, err := num("account_id")
+		if err != nil {
+			return "", err
+		}
+		zone, text := str("zone"), str("text")
+		if zone == "" || text == "" {
+			return "", fmt.Errorf("缺少参数 zone / text")
+		}
+		method, path = "POST", fmt.Sprintf("/api/dns/accounts/%d/records/import", id)
+		body = gin.H{"zone": zone, "text": text}
 	case "api_request":
 		method, path = str("method"), str("path")
 		if method == "" {
@@ -617,6 +745,37 @@ func num2(args map[string]any, k string, def float64) float64 {
 		return v
 	}
 	return def
+}
+
+// dnsRecordPayload 组装 DNS 记录创建/更新请求体（zone/type/value 必填；TTL 与
+// priority/weight/port 省略时交由后端取默认值）。
+func dnsRecordPayload(args map[string]any) (gin.H, error) {
+	str := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
+	numf := func(k string) float64 { v, _ := args[k].(float64); return v }
+	zone, rtype, value := str("zone"), str("type"), str("value")
+	if zone == "" {
+		return nil, fmt.Errorf("缺少参数 zone")
+	}
+	if rtype == "" {
+		return nil, fmt.Errorf("缺少参数 type")
+	}
+	if value == "" {
+		return nil, fmt.Errorf("缺少参数 value")
+	}
+	rec := gin.H{"zone": zone, "sub": str("sub"), "type": rtype, "value": value}
+	if ttl := numf("ttl"); ttl > 0 {
+		rec["ttl"] = int(ttl)
+	}
+	if p := numf("priority"); p > 0 {
+		rec["priority"] = int(p)
+	}
+	if w := numf("weight"); w > 0 {
+		rec["weight"] = int(w)
+	}
+	if p := numf("port"); p > 0 {
+		rec["port"] = int(p)
+	}
+	return rec, nil
 }
 
 // loop 内部回环调用面板自身 API（携带请求方 Token/Cookie）。
