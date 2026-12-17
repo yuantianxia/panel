@@ -61,8 +61,10 @@ const (
 )
 
 // TrafficCloudCfg 流量包查询的云凭据配置（按监控对象，node_id=0 表示本机面板服务器）。
+// NodeID 显式声明非自增主键：否则 GORM 会把 0 值主键视为"待自增"而从 INSERT 中省略，
+// 本机（node=0）的配置会被错误写到自增出的 node_id=1 行上（v0.42.224 修复）。
 type TrafficCloudCfg struct {
-	NodeID     uint      `gorm:"primaryKey" json:"node_id"`
+	NodeID     uint      `gorm:"primaryKey;autoIncrement:false" json:"node_id"`
 	Provider   string    `gorm:"size:16" json:"provider"`  // tencent | aliyun | huawei
 	AccessKey  string    `gorm:"size:512" json:"-"`        // AK 密文（AES-GCM hex）
 	SecretKey  string    `gorm:"size:512" json:"-"`        // SK 密文（AES-GCM hex）
@@ -319,11 +321,13 @@ func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
 	}
 	ak, sk := trafficDecrypt(cfg.AccessKey), trafficDecrypt(cfg.SecretKey)
 	if ak == "" || sk == "" {
+		res.Configured = true
 		res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
 		res.Error = "凭据解密失败，请重新保存配置"
 		return res
 	}
 	region, instance := strings.TrimSpace(cfg.Region), strings.TrimSpace(cfg.InstanceID)
+	res.Configured = true
 	res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
 	// 本机且未填地域/实例时走元数据自动探测
 	if nodeID == 0 && (region == "" || instance == "") {
@@ -341,26 +345,30 @@ func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
 		res.Error = "缺少地域或实例 ID：本机请在配置中点「自动探测」，远程节点请手动填写"
 		return res
 	}
-	var (
-		pkgs []TrafficPackage
-		err  error
-	)
-	switch cfg.Provider {
-	case trafficProviderTencent:
-		pkgs, err = tencentTrafficPackages(ak, sk, region, instance)
-	case trafficProviderAliyun:
-		pkgs, err = aliyunTrafficPackages(ak, sk, region, instance)
-	case trafficProviderHuawei:
-		pkgs, err = huaweiTrafficPackages(ak, sk, region, instance)
-	default:
-		err = fmt.Errorf("不支持的服务商 %s", cfg.Provider)
-	}
+	pkgs, err := fetchTrafficPackages(cfg.Provider, ak, sk, region, instance)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	res.Packages = pkgs
 	return res
+}
+
+// trafficFetcher 各云服务商流量包查询函数签名（包级变量便于测试打桩）。
+type trafficFetcher func(ak, sk, region, instance string) ([]TrafficPackage, error)
+
+var trafficFetchers = map[string]trafficFetcher{
+	trafficProviderTencent: tencentTrafficPackages,
+	trafficProviderAliyun:  aliyunTrafficPackages,
+	trafficProviderHuawei:  huaweiTrafficPackages,
+}
+
+func fetchTrafficPackages(provider, ak, sk, region, instance string) ([]TrafficPackage, error) {
+	fetch, ok := trafficFetchers[provider]
+	if !ok {
+		return nil, fmt.Errorf("不支持的服务商 %s", provider)
+	}
+	return fetch(ak, sk, region, instance)
 }
 
 // ---- 本机云环境探测 ----
