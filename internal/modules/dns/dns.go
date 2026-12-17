@@ -42,7 +42,7 @@ type ResolveLog struct {
 	Site       string    `gorm:"size:64" json:"site"`        // 来源站点（手动为空）
 	Domain     string    `gorm:"size:256" json:"domain"`     // 完整域名（如 www.example.com）
 	Provider   string    `gorm:"size:32" json:"provider"`    // 服务商
-	RecordType string    `gorm:"size:8" json:"record_type"`  // A/AAAA/CNAME/TXT...
+	RecordType string    `gorm:"size:16" json:"record_type"`  // A/AAAA/CNAME/TXT/MX/SRV/CAA...
 	Value      string    `gorm:"size:256" json:"value"`      // 记录值
 	Action     string    `gorm:"size:16" json:"action"`      // create | update | skip | delete
 	Status     string    `gorm:"size:16" json:"status"`      // success | failed
@@ -147,6 +147,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/accounts/:id/zones", m.listZones)
 	g.GET("/accounts/:id/records", m.listRecords)
 	g.POST("/accounts/:id/records", m.createRecord)
+	g.POST("/accounts/:id/records/import", m.importRecords)
 	g.PUT("/accounts/:id/records/:rid", m.updateRecord)
 	g.DELETE("/accounts/:id/records/:rid", m.deleteRecord)
 	g.POST("/resolve", m.manualResolve)
@@ -454,17 +455,20 @@ func (m *Module) listRecords(c *gin.Context) {
 }
 
 type recordReq struct {
-	Zone string `binding:"required"`
-	Sub  string `json:"sub"`
-	Type string `binding:"required"`
-	Value string `binding:"required"`
-	TTL  int    `json:"ttl"`
+	Zone     string `binding:"required"`
+	Sub      string `json:"sub"`
+	Type     string `binding:"required"`
+	Value    string `binding:"required"`
+	TTL      int    `json:"ttl"`
+	Priority int    `json:"priority"` // MX 优先级 / SRV 优先级（分离输入）
+	Weight   int    `json:"weight"`   // SRV 权重
+	Port     int    `json:"port"`     // SRV 端口
 }
 
 func (r *recordReq) norm() {
 	r.Zone = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(r.Zone), "."))
 	r.Sub = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(r.Sub, ".")))
-	r.Type = strings.ToUpper(strings.TrimSpace(r.Type))
+	r.Type = canonicalType(r.Type)
 	r.Value = strings.TrimSpace(r.Value)
 	if r.Sub == "@" {
 		r.Sub = ""
@@ -472,6 +476,22 @@ func (r *recordReq) norm() {
 	if r.TTL <= 0 || r.TTL > 86400*7 {
 		r.TTL = 600
 	}
+	if r.Type == "MX" && r.Priority <= 0 {
+		r.Priority = 10 // MX 优先级缺省 10
+	}
+}
+
+// compose 组装规范记录值（MX/SRV 优先级等分离输入并入值字符串）并校验。
+func (r *recordReq) compose() (string, error) {
+	return normalizeValue(r.Type, r.Value, r.Priority, r.Weight, r.Port)
+}
+
+// checkType 校验服务商是否支持该规范记录类型（未知服务商如测试替身跳过）。
+func (m *Module) checkType(a *DnsAccount, rtype string) error {
+	if spec := FindProvider(a.Provider); spec != nil && !supportedType(a.Provider, rtype) {
+		return fmt.Errorf("%s 不支持 %s 记录", spec.Name, TYPE_META[rtype].Label)
+	}
+	return nil
 }
 
 func (m *Module) createRecord(c *gin.Context) {
@@ -487,17 +507,27 @@ func (m *Module) createRecord(c *gin.Context) {
 		core.Err(c, 404, err.Error())
 		return
 	}
+	if err := m.checkType(a, req.Type); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	value, err := req.compose()
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 	p, err := m.providerFor(a)
 	if err != nil {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	recID, err := p.CreateRecord(req.Zone, req.Sub, req.Type, req.Value, req.TTL)
+	recID, err := p.CreateRecord(req.Zone, req.Sub, req.Type, value, req.TTL)
 	if err != nil {
+		m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, value, "create", "failed", err.Error())
 		core.Err(c, 500, "创建记录失败: "+err.Error())
 		return
 	}
-	m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, req.Value, "create", "success", "")
+	m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, value, "create", "success", "")
 	core.OK(c, gin.H{"id": recID})
 }
 
@@ -515,16 +545,26 @@ func (m *Module) updateRecord(c *gin.Context) {
 		core.Err(c, 404, err.Error())
 		return
 	}
+	if err := m.checkType(a, req.Type); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	value, err := req.compose()
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
 	p, err := m.providerFor(a)
 	if err != nil {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	if err := p.UpdateRecord(req.Zone, rid, req.Sub, req.Type, req.Value, req.TTL); err != nil {
+	if err := p.UpdateRecord(req.Zone, rid, req.Sub, req.Type, value, req.TTL); err != nil {
+		m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, value, "update", "failed", err.Error())
 		core.Err(c, 500, "更新记录失败: "+err.Error())
 		return
 	}
-	m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, req.Value, "update", "success", "")
+	m.log(a.Provider, "", fullName(req.Sub, req.Zone), req.Type, value, "update", "success", "")
 	core.OK(c, nil)
 }
 
@@ -552,6 +592,70 @@ func (m *Module) deleteRecord(c *gin.Context) {
 	}
 	m.log(a.Provider, "", zone, "", "", "delete", "success", "")
 	core.OK(c, nil)
+}
+
+// ---- 批量导入 ----
+
+// importItem 单条导入结果。
+type importItem struct {
+	Line    int    `json:"line"`
+	Domain  string `json:"domain"`
+	Type    string `json:"type"`
+	Value   string `json:"value"`
+	TTL     int    `json:"ttl"`
+	Status  string `json:"status"` // success | failed
+	Message string `json:"message,omitempty"`
+}
+
+// importRecords 批量导入解析记录（zone 文件风格逐行解析，逐条创建并留痕）：
+// POST /accounts/:id/records/import {zone, text}。
+func (m *Module) importRecords(c *gin.Context) {
+	var req struct {
+		Zone string `binding:"required"`
+		Text string `binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	id, _ := strconv.Atoi(c.Param("id"))
+	a, err := m.loadAccount(id)
+	if err != nil {
+		core.Err(c, 404, err.Error())
+		return
+	}
+	zone := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Zone), "."))
+	recs, parseErrs := parseRecordText(req.Text, zone, 600)
+	p, err := m.providerFor(a)
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	items := make([]importItem, 0, len(recs)+len(parseErrs))
+	for _, e := range parseErrs {
+		items = append(items, importItem{Status: "failed", Message: e.Error()})
+	}
+	success := 0
+	for _, rec := range recs {
+		item := importItem{Line: rec.Line, Domain: fullName(rec.Sub, zone), Type: rec.Type, Value: rec.Value, TTL: rec.TTL}
+		if err := m.checkType(a, rec.Type); err != nil {
+			item.Status, item.Message = "failed", err.Error()
+			items = append(items, item)
+			continue
+		}
+		recID, err := p.CreateRecord(zone, rec.Sub, rec.Type, rec.Value, rec.TTL)
+		if err != nil {
+			item.Status, item.Message = "failed", err.Error()
+			m.log(a.Provider, "", item.Domain, rec.Type, rec.Value, "create", "failed", "批量导入: "+err.Error())
+		} else {
+			item.Status = "success"
+			success++
+			m.log(a.Provider, "", item.Domain, rec.Type, rec.Value, "create", "success", "批量导入")
+			_ = recID
+		}
+		items = append(items, item)
+	}
+	core.OK(c, gin.H{"total": len(items), "success": success, "failed": len(items) - success, "items": items})
 }
 
 // ---- 手动解析 ----

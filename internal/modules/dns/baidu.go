@@ -59,11 +59,15 @@ func (p *baiduProvider) ListRecords(zone string) ([]Record, error) {
 			return nil, bdErr("查询解析记录", err)
 		}
 		for _, r := range resp.Records {
+			value := strings.TrimSpace(r.Value)
+			if strings.EqualFold(r.Type, "MX") {
+				value = canonicalMX(value, int(r.Priority))
+			}
 			out = append(out, Record{
 				ID:    r.Id,
 				Name:  fullName(cleanName(r.Rr), z),
 				Type:  r.Type,
-				Value: strings.TrimSpace(r.Value),
+				Value: value,
 				TTL:   int(r.Ttl),
 				Line:  r.Line,
 			})
@@ -84,10 +88,19 @@ func (p *baiduProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (s
 	}
 	ttl32 := int32(ttl)
 	line := "default"
+	tr, err := translateOut("baiducloud", rtype, value)
+	if err != nil {
+		return "", err
+	}
 	// CreateRecord 无返回 ID，创建后按 rr+type 检索获取
-	if err := p.c.CreateRecord(z, &dns.CreateRecordRequest{
-		Rr: rr, Type: rtype, Value: value, Ttl: &ttl32, Line: &line,
-	}, ""); err != nil {
+	req := &dns.CreateRecordRequest{
+		Rr: rr, Type: tr.Type, Value: tr.Value, Ttl: &ttl32, Line: &line,
+	}
+	if tr.Priority > 0 {
+		prio := int32(tr.Priority)
+		req.Priority = &prio
+	}
+	if err := p.c.CreateRecord(z, req, ""); err != nil {
 		return "", bdErr("创建解析记录", err)
 	}
 	resp, err := p.c.ListRecord(z, &dns.ListRecordRequest{Rr: rr, MaxKeys: 100})
@@ -95,7 +108,7 @@ func (p *baiduProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (s
 		return "", nil // 记录已创建，仅 ID 回查失败，不阻断
 	}
 	for _, r := range resp.Records {
-		if strings.EqualFold(r.Type, rtype) && strings.TrimSpace(r.Value) == value {
+		if strings.EqualFold(r.Type, rtype) && strings.TrimSpace(r.Value) == tr.Value {
 			return r.Id, nil
 		}
 	}
@@ -108,9 +121,18 @@ func (p *baiduProvider) UpdateRecord(zone, recordID, sub, rtype, value string, t
 		rr = ""
 	}
 	ttl32 := int32(ttl)
-	if err := p.c.UpdateRecord(cleanName(zone), recordID, &dns.UpdateRecordRequest{
-		Rr: rr, Type: rtype, Value: value, Ttl: &ttl32,
-	}, ""); err != nil {
+	tr, err := translateOut("baiducloud", rtype, value)
+	if err != nil {
+		return err
+	}
+	req := &dns.UpdateRecordRequest{
+		Rr: rr, Type: tr.Type, Value: tr.Value, Ttl: &ttl32,
+	}
+	if tr.Priority > 0 {
+		prio := int32(tr.Priority)
+		req.Priority = &prio
+	}
+	if err := p.c.UpdateRecord(cleanName(zone), recordID, req, ""); err != nil {
 		return bdErr("更新解析记录", err)
 	}
 	return nil

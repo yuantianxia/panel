@@ -1,6 +1,6 @@
-import { Crosshair, FileText, RefreshCw } from 'lucide-react'
-import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
-import { fmtTime, CDN_CRED_GROUPS, useDnsModel, type CdnCredStatus, type DNSAccount, type DNSLog, type DNSRecord } from './useDnsModel'
+import { Crosshair, FileText, RefreshCw, Upload } from 'lucide-react'
+import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { fmtTime, CDN_CRED_GROUPS, IMPORT_PLACEHOLDER, TYPE_META, useDnsModel, type CdnCredStatus, type DNSAccount, type DNSLog, type DNSRecord, type ImportItem } from './useDnsModel'
 
 const tabs = [{ label: '解析账户', value: 'accounts' as const }, { label: '解析记录', value: 'records' as const }, { label: '解析日志', value: 'logs' as const }]
 const actionNames: Record<string, string> = { create: '新建', update: '更新', skip: '已一致', delete: '删除' }
@@ -35,6 +35,15 @@ export default function DnsPage() {
     { key: 'status', header: '状态', width: 100, cell: (row) => <StatusPill label={row.status === 'success' ? '成功' : '失败'} tone={row.status === 'success' ? 'ok' : 'danger'} /> },
     { key: 'message', header: '说明', width: 180, cell: (row) => <span className="text-muted">{row.message}</span> }
   ]
+  const importColumns: DataTableColumn<ImportItem>[] = [
+    { key: 'line', header: '行', width: 60, cell: (row) => <span className="font-mono text-muted">{row.line ?? '—'}</span> },
+    { key: 'domain', header: '记录', width: 220, cell: (row) => <b className="font-mono">{row.domain || '—'}</b> },
+    { key: 'type', header: '类型', width: 110, cell: (row) => <span className="font-mono">{row.type || '—'}</span> },
+    { key: 'value', header: '值', width: 220, cell: (row) => <span className="font-mono">{row.value || '—'}</span> },
+    { key: 'ttl', header: 'TTL', width: 80, align: 'end', cell: (row) => <span className="font-mono">{row.ttl || '—'}</span> },
+    { key: 'status', header: '结果', width: 90, cell: (row) => <StatusPill label={row.status === 'success' ? '成功' : '失败'} tone={row.status === 'success' ? 'ok' : 'danger'} /> },
+    { key: 'message', header: '说明', cell: (row) => <span className="text-muted">{row.message}</span> }
+  ]
   const groupStatus = (id: string): CdnCredStatus => (model.cdnStatus as Record<string, CdnCredStatus>)[id] || {}
 
   return (
@@ -53,11 +62,12 @@ export default function DnsPage() {
           <SelectField filterable className="w-[220px]" options={model.options.accounts} value={model.recAccountId} onChange={(value) => { model.setRecAccountId(String(value)); void model.loadZones(String(value)) }} placeholder="选择解析账户" />
           <SelectField filterable className="w-[220px]" options={model.options.zones} value={model.recZone} disabled={!model.recAccountId} onChange={(value) => model.setRecZone(String(value))} placeholder="选择主域名" />
           <Button size="sm" type="primary" disabled={!model.recAccountId || !model.recZone} onClick={model.openAddRecord}>添加记录</Button>
+          <Button size="sm" icon={Upload} disabled={!model.recAccountId || !model.recZone} onClick={model.openImport}>批量导入</Button>
           <Button size="sm" icon={RefreshCw} disabled={!model.recAccountId || !model.recZone} onClick={() => void model.loadRecords()}>刷新</Button>
         </div>}>
           <DataTable columns={recordColumns} rows={model.records} rowKey={(row) => row.id} loading={model.recLoading || model.zoneLoading} emptyTitle="暂无解析记录" emptyDescription="选择账户与主域名后查看记录，或直接添加。" ariaLabel="解析记录" />
         </Panel>
-        <p className="text-xs text-muted">支持 A / AAAA / CNAME / TXT / MX / NS；服务商侧需已添加主域名。</p>
+        <p className="text-xs text-muted">支持 {model.curTypes.map((type) => TYPE_META[type]?.label || type).join(' / ')}（随服务商能力动态展示）；服务商侧需已添加主域名。</p>
       </> : null}
 
       {model.tab === 'logs' ? <>
@@ -82,10 +92,27 @@ export default function DnsPage() {
       </Drawer>
 
       <Dialog open={model.recDlg} title={model.recForm.id ? '编辑记录' : '添加记录'} width={520} okText="保存" confirmLoading={model.recSaving} onOpenChange={model.setRecDlg} onOk={() => void model.saveRecord()}>
-        <FormField label="主机记录" help={`完整记录名：${model.recFullName}`}><Input value={model.recForm.sub} onChange={(value) => model.updateRecord('sub', value)} className="font-mono" placeholder="留空或 @ 表示根域名；如 www、api" /></FormField>
-        <FormField label="类型"><SelectField className="w-40" options={model.options.types} value={model.recForm.type} onChange={(value) => model.updateRecord('type', String(value))} /></FormField>
+        <FormField label="主机记录" help={`完整记录名：${model.recFullName}`}><Input value={model.recForm.sub} onChange={(value) => model.updateRecord('sub', value)} className="font-mono" placeholder={model.recSubPlaceholder} /></FormField>
+        <FormField label="类型"><SelectField className="w-44" options={model.options.types} value={model.recForm.type} onChange={(value) => model.updateRecord('type', String(value))} /></FormField>
+        {TYPE_META[model.recForm.type]?.priority ? <FormField label="优先级" help="0-65535，数值越小越优先"><NumberField className="w-44" value={model.recForm.priority} min={0} max={65535} onChange={(value) => model.updateRecord('priority', value)} /></FormField> : null}
+        {TYPE_META[model.recForm.type]?.weight ? <FormField label="权重" help="0-65535，相同优先级时的流量比重"><NumberField className="w-44" value={model.recForm.weight} min={0} max={65535} onChange={(value) => model.updateRecord('weight', value)} /></FormField> : null}
+        {TYPE_META[model.recForm.type]?.port ? <FormField label="端口" help="服务提供者实际使用的 TCP/UDP 端口（1-65535）"><NumberField className="w-44" value={model.recForm.port} min={1} max={65535} onChange={(value) => model.updateRecord('port', value)} /></FormField> : null}
         <FormField label="记录值"><Input value={model.recForm.value} onChange={(value) => model.updateRecord('value', value)} className="font-mono" placeholder={model.recValueHint} /></FormField>
         <FormField label="TTL"><NumberField className="w-44" value={model.recForm.ttl} min={60} max={604800} onChange={(value) => model.updateRecord('ttl', value)} /></FormField>
+      </Dialog>
+
+      <Dialog open={model.impDlg} title="批量导入解析记录" width={680} showFooter={false} onOpenChange={model.setImpDlg}>
+        <Alert tone="neutral">向 {model.recZone || '所选主域名'} 逐条创建记录，每行一条、逐行反馈结果；已存在同名同值记录会由服务商按重复处理并计入失败。</Alert>
+        <FormField label="记录文本"><TextAreaField rows={10} className="font-mono text-sm" value={model.impText} onChange={model.setImpText} placeholder={IMPORT_PLACEHOLDER} /></FormField>
+        <div className="flex items-center gap-2">
+          <Button type="primary" loading={model.impBusy} disabled={!model.impText.trim()} onClick={() => void model.runImport()}>开始导入</Button>
+          {model.impResult ? <span className="text-sm text-muted">共 {model.impResult.total} 条：成功 <b className="text-ok">{model.impResult.success}</b>，失败 <b className="text-danger">{model.impResult.failed}</b></span> : null}
+        </div>
+        {model.impResult?.items?.length ? <Panel title="导入明细" dense flush>
+          <div className="max-h-72 overflow-auto">
+            <DataTable columns={importColumns} rows={model.impResult.items} rowKey={(row, index) => `imp-${index}`} ariaLabel="导入明细" />
+          </div>
+        </Panel> : null}
       </Dialog>
 
       <Dialog open={model.cdnDlg} title="CDN 接入凭据" width={640} showFooter={false} onOpenChange={model.setCdnDlg}>

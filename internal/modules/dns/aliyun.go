@@ -83,11 +83,16 @@ func (p *aliyunProvider) ListRecords(zone string) ([]Record, error) {
 			} else {
 				name = sub + "." + z
 			}
+			rtype := tea.StringValue(r.Type)
+			value := strings.TrimSpace(tea.StringValue(r.Value))
+			if rtype == "MX" {
+				value = canonicalMX(value, int(tea.Int64Value(r.Priority)))
+			}
 			out = append(out, Record{
 				ID:    tea.StringValue(r.RecordId),
 				Name:  name,
-				Type:  tea.StringValue(r.Type),
-				Value: strings.TrimSpace(tea.StringValue(r.Value)),
+				Type:  rtype,
+				Value: value,
 				TTL:   int(tea.Int64Value(r.TTL)),
 				Line:  tea.StringValue(r.Line),
 			})
@@ -100,14 +105,25 @@ func (p *aliyunProvider) ListRecords(zone string) ([]Record, error) {
 }
 
 func (p *aliyunProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (string, error) {
-	resp, err := p.c.AddDomainRecord(&client.AddDomainRecordRequest{
+	tr, err := translateOut("aliyun", rtype, value)
+	if err != nil {
+		return "", err
+	}
+	req := &client.AddDomainRecordRequest{
 		DomainName: tea.String(cleanName(zone)),
 		RR:         tea.String(cleanName(sub)),
-		Type:       tea.String(rtype),
-		Value:      tea.String(value),
+		Type:       tea.String(tr.Type),
+		Value:      tea.String(tr.Value),
 		TTL:        tea.Int64(int64(ttl)),
 		Line:       tea.String("default"),
-	})
+	}
+	if tr.Priority > 0 {
+		if tr.Priority > 50 {
+			return "", fmt.Errorf("阿里云 MX 优先级取值范围 1-50，当前 %d", tr.Priority)
+		}
+		req.Priority = tea.Int64(int64(tr.Priority))
+	}
+	resp, err := p.c.AddDomainRecord(req)
 	if err != nil {
 		return "", teaErr("创建解析记录", err)
 	}
@@ -118,14 +134,25 @@ func (p *aliyunProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (
 }
 
 func (p *aliyunProvider) UpdateRecord(zone, recordID, sub, rtype, value string, ttl int) error {
-	_, err := p.c.UpdateDomainRecord(&client.UpdateDomainRecordRequest{
+	tr, err := translateOut("aliyun", rtype, value)
+	if err != nil {
+		return err
+	}
+	req := &client.UpdateDomainRecordRequest{
 		RecordId: tea.String(recordID),
 		RR:       tea.String(cleanName(sub)),
-		Type:     tea.String(rtype),
-		Value:    tea.String(value),
+		Type:     tea.String(tr.Type),
+		Value:    tea.String(tr.Value),
 		TTL:      tea.Int64(int64(ttl)),
 		Line:     tea.String("default"),
-	})
+	}
+	if tr.Priority > 0 {
+		if tr.Priority > 50 {
+			return fmt.Errorf("阿里云 MX 优先级取值范围 1-50，当前 %d", tr.Priority)
+		}
+		req.Priority = tea.Int64(int64(tr.Priority))
+	}
+	_, err = p.c.UpdateDomainRecord(req)
 	return teaErr("更新解析记录", err)
 }
 

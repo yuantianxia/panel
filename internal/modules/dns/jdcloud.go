@@ -88,11 +88,15 @@ func (p *jdProvider) ListRecords(zone string) ([]Record, error) {
 			return nil, jdErr("查询解析记录", err)
 		}
 		for _, r := range resp.Result.DataList {
+			value := strings.TrimSpace(r.HostValue)
+			if strings.EqualFold(r.Type, "MX") {
+				value = canonicalMX(value, r.MxPriority)
+			}
 			out = append(out, Record{
 				ID:    fmt.Sprintf("%d", r.Id),
 				Name:  fullName(cleanName(r.HostRecord), z),
 				Type:  r.Type,
-				Value: strings.TrimSpace(r.HostValue),
+				Value: value,
 				TTL:   r.Ttl,
 			})
 		}
@@ -108,11 +112,19 @@ func (p *jdProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (stri
 	if err != nil {
 		return "", err
 	}
+	tr, err := translateOut("jdcloud", rtype, value)
+	if err != nil {
+		return "", err
+	}
 	rr := models.AddRR{
 		HostRecord: cleanName(sub),
-		HostValue:  value,
+		HostValue:  tr.Value,
 		Ttl:        ttl,
 		Type:       rtype,
+	}
+	if tr.Priority > 0 {
+		prio := tr.Priority
+		rr.MxPriority = &prio
 	}
 	resp, err := p.c.AddRR(apis.NewAddRRRequest(jdDNSRegion, fmt.Sprintf("%d", did), &rr))
 	if err != nil {
@@ -129,6 +141,10 @@ func (p *jdProvider) UpdateRecord(zone, recordID, sub, rtype, value string, ttl 
 	if err != nil {
 		return err
 	}
+	tr, err := translateOut("jdcloud", rtype, value)
+	if err != nil {
+		return err
+	}
 	var rid int
 	if _, err := fmt.Sscanf(recordID, "%d", &rid); err != nil {
 		return fmt.Errorf("记录 ID 非法: %s", recordID)
@@ -137,9 +153,13 @@ func (p *jdProvider) UpdateRecord(zone, recordID, sub, rtype, value string, ttl 
 		DomainName: cleanName(zone),
 		Id:         rid,
 		HostRecord: cleanName(sub),
-		HostValue:  value,
+		HostValue:  tr.Value,
 		Ttl:        ttl,
 		Type:       rtype,
+	}
+	if tr.Priority > 0 {
+		prio := tr.Priority
+		rr.MxPriority = &prio
 	}
 	if _, err := p.c.UpdateRR(apis.NewUpdateRRRequest(jdDNSRegion, fmt.Sprintf("%d", did), &rr)); err != nil {
 		return jdErr("更新解析记录", err)

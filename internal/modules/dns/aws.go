@@ -136,6 +136,18 @@ func rrTypeOf(rtype string) (rtypes.RRType, error) {
 		return rtypes.RRTypeTxt, nil
 	case "MX":
 		return rtypes.RRTypeMx, nil
+	case "NS":
+		return rtypes.RRTypeNs, nil
+	case "SRV":
+		return rtypes.RRTypeSrv, nil
+	case "PTR":
+		return rtypes.RRTypePtr, nil
+	case "CAA":
+		return rtypes.RRTypeCaa, nil
+	case "HTTPS":
+		return rtypes.RRTypeHttps, nil
+	case "SVCB":
+		return rtypes.RRTypeSvcb, nil
 	}
 	return "", fmt.Errorf("Route 53 不支持的记录类型: %s", rtype)
 }

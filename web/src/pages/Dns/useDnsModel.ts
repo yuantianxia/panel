@@ -4,7 +4,7 @@ import { confirmBox, toast } from '../../feedback'
 
 export type DnsTab = 'accounts' | 'records' | 'logs'
 export interface DNSProviderField { key: string; label: string; required?: boolean; secret?: boolean; placeholder?: string }
-export interface DNSProvider { id: string; name: string; supported: boolean; sdk?: string; doc?: string; fields: DNSProviderField[] }
+export interface DNSProvider { id: string; name: string; supported: boolean; sdk?: string; doc?: string; fields: DNSProviderField[]; types?: string[] }
 export interface DNSAccount { id: number; name: string; provider: string; created_at?: string }
 export interface DNSZone { id: string; name: string }
 export interface DNSRecord { id: string; name: string; type: string; value: string; ttl: number; line?: string }
@@ -12,6 +12,25 @@ export interface DNSLog { created_at?: string; site?: string; domain: string; re
 export interface CdnCredStatus { configured?: boolean; valid?: boolean; username?: string; error?: string }
 export interface CDNStatus { configured?: boolean; valid?: boolean; username?: string; error?: string; server_ip?: string; hscdn?: CdnCredStatus; aliyun?: CdnCredStatus; tencent?: CdnCredStatus }
 export interface CdnCredGroup { id: string; name: string; hint?: string; fields: Array<{ key: string; label: string; secret?: boolean }> }
+export interface ImportItem { line?: number; domain?: string; type?: string; value?: string; ttl?: number; status: string; message?: string }
+export interface ImportResult { total: number; success: number; failed: number; items: ImportItem[] }
+
+// 类型元数据：展示名 / 记录值提示 / 需要的附加字段（与后端 TYPE_META 对应）
+export const TYPE_META: Record<string, { label: string; hint: string; priority?: boolean; weight?: boolean; port?: boolean; sub?: string }> = {
+  A: { label: 'A', hint: '服务器 IPv4 地址，如 1.2.3.4' },
+  AAAA: { label: 'AAAA', hint: '服务器 IPv6 地址，如 2001:db8::1' },
+  CNAME: { label: 'CNAME', hint: '目标域名，如 example.com' },
+  TXT: { label: 'TXT', hint: '文本内容，如 v=spf1 ~all' },
+  MX: { label: 'MX', hint: '邮件服务器域名，如 mail.example.com', priority: true },
+  NS: { label: 'NS', hint: '域名服务器，如 ns1.example.com' },
+  SRV: { label: 'SRV', hint: '目标域名，如 sip.example.com', priority: true, weight: true, port: true, sub: '服务定位，如 _sip._tcp' },
+  CAA: { label: 'CAA', hint: '如 0 issue "letsencrypt.org"' },
+  PTR: { label: 'PTR', hint: '指向的主机名，如 host.example.com' },
+  REDIRECT_URL: { label: '显性URL', hint: '完整跳转地址，如 https://example.com' },
+  FORWARD_URL: { label: '隐性URL', hint: '完整目标地址，如 https://example.com' },
+  HTTPS: { label: 'HTTPS', hint: 'RFC 9460，如 1 example.com alpn=h2' },
+  SVCB: { label: 'SVCB', hint: 'RFC 9460，如 1 example.com alpn=h2' },
+}
 
 // CDN 凭据组（与后端 credGroups 对应）：一家云账户可服务多个厂商（阿里云 ESA/CDN 共用 AK）
 export const CDN_CRED_GROUPS: CdnCredGroup[] = [
@@ -21,9 +40,17 @@ export const CDN_CRED_GROUPS: CdnCredGroup[] = [
 ]
 
 export const REC_TYPES = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS']
+// 批量导入文本格式说明（zone 文件风格，与后端 parseRecordText 对应）
+export const IMPORT_PLACEHOLDER = `每行一条，格式：名称 类型 记录值 [TTL]
+www A 1.2.3.4
+@ MX 10 mail.example.com
+_sip._tcp SRV 10 60 5060 sip.example.com
+@ CAA 0 issue "letsencrypt.org"
+www 600 IN CNAME cdn.example.com
+# 或 ; 开头为注释；TTL 可省略默认 600；显性URL/隐性URL 仅阿里云、腾讯云支持`
 export const fmtTime = (value?: string) => value ? String(value).replace('T', ' ').slice(0, 19) : ''
 const emptyAccount = () => ({ id: 0, name: '', provider: 'aliyun', fields: {} as Record<string, string> })
-const emptyRecord = () => ({ id: '', sub: '', type: 'A', value: '', ttl: 600 })
+const emptyRecord = () => ({ id: '', sub: '', type: 'A', value: '', ttl: 600, priority: 10, weight: 0, port: 0 })
 
 export function useDnsModel() {
   const [tab, setTab] = useState<DnsTab>('accounts')
@@ -47,13 +74,22 @@ export function useDnsModel() {
   const [recDlg, setRecDlg] = useState(false)
   const [recSaving, setRecSaving] = useState(false)
   const [recForm, setRecForm] = useState(emptyRecord)
+  const [impDlg, setImpDlg] = useState(false)
+  const [impText, setImpText] = useState('')
+  const [impBusy, setImpBusy] = useState(false)
+  const [impResult, setImpResult] = useState<ImportResult | null>(null)
   const [logs, setLogs] = useState<DNSLog[]>([])
   const [logLoading, setLogLoading] = useState(false)
 
   const providerName = (id: string) => providers.find((provider) => provider.id === id)?.name || id
   const curProvider = providers.find((provider) => provider.id === accForm.provider)
+  // 记录页当前账户的服务商（决定可选记录类型）
+  const recProviderId = accounts.find((account) => String(account.id) === recAccountId)?.provider || ''
+  const recProvider = providers.find((provider) => provider.id === recProviderId)
+  const curTypes = recProvider?.types?.length ? recProvider.types : REC_TYPES
   const recFullName = !recZone ? '—' : !recForm.sub.trim().replace(/\.$/, '') || recForm.sub.trim() === '@' ? recZone : `${recForm.sub.trim().replace(/\.$/, '')}.${recZone}`
-  const recValueHint = ({ A: '如 1.2.3.4', AAAA: '如 2001:db8::1', CNAME: '目标域名，如 example.com', TXT: '文本内容', MX: '邮件服务器域名', NS: '域名服务器' } as Record<string, string>)[recForm.type] || '记录值'
+  const recValueHint = TYPE_META[recForm.type]?.hint || '记录值'
+  const recSubPlaceholder = TYPE_META[recForm.type]?.sub || '留空或 @ 表示根域名；如 www、api'
 
   const loadCdnStatus = async () => {
     try { setCdnStatus(await api.get('/cdn/status') as CDNStatus) } catch { setCdnStatus({}) }
@@ -137,6 +173,9 @@ export function useDnsModel() {
   const recSeq = useRef(0)
   const recDlgCtx = useRef<{ accountId: string; zone: string } | null>(null)
 
+  // 批量导入：弹框目标上下文（打开时捕获，确认期间切换不影响）
+  const impCtx = useRef<{ accountId: string; zone: string } | null>(null)
+
   const loadRecords = async () => {
     if (!recAccountId || !recZone) return
     const seq = ++recSeq.current
@@ -157,7 +196,21 @@ export function useDnsModel() {
   const openEditRecord = (row: DNSRecord) => {
     recDlgCtx.current = { accountId: recAccountId, zone: recZone } // WEB-13：捕获弹框目标上下文
     const suffix = new RegExp(`\\.${recZone.replace(/\./g, '\\.')}$`)
-    setRecForm({ id: row.id, sub: row.name === recZone ? '@' : row.name.replace(suffix, ''), type: row.type, value: row.value, ttl: row.ttl || 600 })
+    let sub = row.name === recZone ? '@' : row.name.replace(suffix, '')
+    let value = row.value
+    let priority = 0, weight = 0, port = 0
+    if (row.type === 'MX') {
+      const m = value.match(/^(\d+)\s+(.+)$/)
+      priority = m ? Number(m[1]) : 10
+      value = m ? m[2] : value
+    } else if (row.type === 'SRV') {
+      const parts = value.trim().split(/\s+/)
+      if (parts.length === 4) {
+        priority = Number(parts[0]); weight = Number(parts[1]); port = Number(parts[2]); value = parts[3]
+      }
+    }
+    if (!sub) sub = '@'
+    setRecForm({ id: row.id, sub, type: row.type, value, ttl: row.ttl || 600, priority, weight, port })
     setRecDlg(true)
   }
   const updateRecord = <K extends keyof ReturnType<typeof emptyRecord>>(key: K, value: ReturnType<typeof emptyRecord>[K]) => setRecForm((current) => ({ ...current, [key]: value }))
@@ -167,7 +220,7 @@ export function useDnsModel() {
     if (!ctx) return toast.warning('弹框上下文丢失，请重新打开')
     setRecSaving(true)
     try {
-      const body = { zone: ctx.zone, sub: recForm.sub, type: recForm.type, value: recForm.value, ttl: recForm.ttl }
+      const body = { zone: ctx.zone, sub: recForm.sub, type: recForm.type, value: recForm.value, ttl: recForm.ttl, priority: recForm.priority, weight: recForm.weight, port: recForm.port }
       if (recForm.id) await api.put(`/dns/accounts/${ctx.accountId}/records/${encodeURIComponent(recForm.id)}`, body, { timeout: 60000 })
       else await api.post(`/dns/accounts/${ctx.accountId}/records`, body, { timeout: 60000 })
       toast.success(recForm.id ? '已更新' : '已创建')
@@ -182,6 +235,22 @@ export function useDnsModel() {
     try { await confirmBox({ title: '删除记录', content: `确认删除记录 ${row.name}（${row.type} → ${row.value}）？`, danger: true }) } catch { return }
     await api.delete(`/dns/accounts/${accountId}/records/${encodeURIComponent(row.id)}`, { params: { zone }, timeout: 60000 })
     void loadRecords()
+  }
+
+  const openImport = () => { impCtx.current = { accountId: recAccountId, zone: recZone }; setImpText(''); setImpResult(null); setImpDlg(true) }
+  const runImport = async () => {
+    const ctx = impCtx.current
+    if (!ctx) return toast.warning('弹框上下文丢失，请重新打开')
+    if (!impText.trim()) return toast.warning('请粘贴要导入的记录')
+    setImpBusy(true)
+    try {
+      const result = await api.post(`/dns/accounts/${ctx.accountId}/records/import`, { zone: ctx.zone, text: impText }, { timeout: 120000 }) as ImportResult
+      setImpResult(result)
+      void loadRecords()
+      void loadLogs()
+      if (result.failed === 0) toast.success(`导入完成：成功 ${result.success} 条`)
+      else toast.warning(`导入完成：成功 ${result.success} 条，失败 ${result.failed} 条（明细见下方）`)
+    } catch { /* 拦截器已提示 */ } finally { setImpBusy(false) }
   }
 
   const loadLogs = async () => {
@@ -207,15 +276,16 @@ export function useDnsModel() {
     providers: providers.map((provider) => ({ value: provider.id, label: provider.name + (provider.supported ? '' : '（暂不支持）'), disabled: !provider.supported })),
     accounts: accounts.map((account) => ({ value: String(account.id), label: `${account.name}（${providers.find((provider) => provider.id === account.provider)?.name || account.provider}）` })),
     zones: zones.map((zone) => ({ value: zone.name, label: zone.name })),
-    types: REC_TYPES.map((type) => ({ value: type, label: type }))
-  }), [providers, accounts, zones])
+    types: curTypes.map((type) => ({ value: type, label: TYPE_META[type]?.label || type }))
+  }), [providers, accounts, zones, curTypes])
 
   return {
     tab, setTab, cdnDlg, setCdnDlg, cdnStatus, cdnForm, updateCdnField, cdnKeySaving, openCdnCfg, saveCdnKey, clearCdnKey,
     providers, providerName, accounts, accLoading, loadAccounts, testing, accDlg, setAccDlg, accSaving, accForm, curProvider,
     openAddAccount, openEditAccount, updateAccount, updateAccountField, saveAccount, testAccount, delAccount,
     recAccountId, setRecAccountId, recZone, setRecZone, zones, zoneLoading, records, recLoading, loadZones, loadRecords,
-    recDlg, setRecDlg, recSaving, recForm, recFullName, recValueHint, openAddRecord, openEditRecord, updateRecord, saveRecord, delRecord,
+    recDlg, setRecDlg, recSaving, recForm, recFullName, recValueHint, recSubPlaceholder, curTypes, openAddRecord, openEditRecord, updateRecord, saveRecord, delRecord,
+    impDlg, setImpDlg, impText, setImpText, impBusy, impResult, openImport, runImport,
     logs, logLoading, loadLogs, clearLogs, options
   }
 }

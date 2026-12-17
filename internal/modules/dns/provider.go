@@ -69,6 +69,7 @@ type providerSpec struct {
 	Supported bool        `json:"supported"`
 	Doc       string      `json:"doc,omitempty"` // 暂不支持时的说明
 	Fields    []fieldSpec `json:"fields"`
+	Types     []string    `json:"types,omitempty"` // 支持的规范记录类型（前端过滤下拉）
 	Build     func(map[string]string) (Provider, error) `json:"-"`
 }
 
@@ -123,6 +124,44 @@ func FindProvider(id string) *providerSpec {
 		}
 	}
 	return nil
+}
+
+// PROVIDER_TYPES 各服务商支持的规范记录类型（canonical，见 recordtype.go）。
+// SRV/CAA/PTR/URL/HTTPS/SVCB 各家 API 能力差异大，按 SDK 实测能力启用：
+// 百度/京东/火山的 SRV 与 CAA 记录值格式无法从官方文档稳定确认，保守不启用。
+var PROVIDER_TYPES = map[string][]string{
+	"aliyun":       {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "REDIRECT_URL", "FORWARD_URL"},
+	"tencentcloud": {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "REDIRECT_URL", "FORWARD_URL"},
+	"huaweicloud":  {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA"},
+	"azure":        {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR"},
+	"route53":      {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB"},
+	"cloudflare":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB"},
+	"baiducloud":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
+	"volcengine":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
+	"jdcloud":      {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
+}
+
+// supportedType 服务商是否支持该规范记录类型。
+func supportedType(providerID, rtype string) bool {
+	for _, t := range PROVIDER_TYPES[providerID] {
+		if strings.EqualFold(t, rtype) {
+			return true
+		}
+	}
+	return false
+}
+
+// providerType 规范类型 → 服务商侧类型字符串（仅命名不同的服务商做映射）。
+func providerType(providerID, rtype string) string {
+	if providerID == "tencentcloud" {
+		switch rtype {
+		case "REDIRECT_URL":
+			return "URL"
+		case "FORWARD_URL":
+			return "URL1"
+		}
+	}
+	return rtype
 }
 
 func buildUnsupported(id string) (Provider, error) {

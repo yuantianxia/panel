@@ -96,11 +96,16 @@ func (p *tencentProvider) ListRecords(zone string) ([]Record, error) {
 	for _, r := range resp.Response.RecordList {
 		sub := cleanName(sval(r.Name))
 		name := fullName(sub, z)
+		rtype := sval(r.Type)
+		value := strings.TrimSpace(sval(r.Value))
+		if rtype == "MX" {
+			value = canonicalMX(value, int(u64val(r.MX)))
+		}
 		out = append(out, Record{
 			ID:    strconv.FormatUint(u64val(r.RecordId), 10),
 			Name:  name,
-			Type:  sval(r.Type),
-			Value: strings.TrimSpace(sval(r.Value)),
+			Type:  rtype,
+			Value: value,
 			TTL:   int(u64val(r.TTL)),
 			Line:  sval(r.Line),
 		})
@@ -109,14 +114,22 @@ func (p *tencentProvider) ListRecords(zone string) ([]Record, error) {
 }
 
 func (p *tencentProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (string, error) {
-	resp, err := p.c.CreateRecord(&dnspod.CreateRecordRequest{
+	tr, err := translateOut("tencentcloud", rtype, value)
+	if err != nil {
+		return "", err
+	}
+	req := &dnspod.CreateRecordRequest{
 		Domain:     common.StringPtr(cleanName(zone)),
 		SubDomain:  common.StringPtr(cleanName(sub)),
-		RecordType: common.StringPtr(rtype),
+		RecordType: common.StringPtr(tr.Type),
 		RecordLine: common.StringPtr("默认"),
-		Value:      common.StringPtr(value),
+		Value:      common.StringPtr(tr.Value),
 		TTL:        common.Uint64Ptr(uint64(ttl)),
-	})
+	}
+	if tr.Priority > 0 {
+		req.MX = common.Uint64Ptr(uint64(tr.Priority))
+	}
+	resp, err := p.c.CreateRecord(req)
 	if err != nil {
 		return "", fmt.Errorf("创建解析记录: %v", err)
 	}
@@ -131,15 +144,23 @@ func (p *tencentProvider) UpdateRecord(zone, recordID, sub, rtype, value string,
 	if err != nil {
 		return fmt.Errorf("记录 ID 非法: %s", recordID)
 	}
-	_, err = p.c.ModifyRecord(&dnspod.ModifyRecordRequest{
+	tr, err := translateOut("tencentcloud", rtype, value)
+	if err != nil {
+		return err
+	}
+	req := &dnspod.ModifyRecordRequest{
 		Domain:     common.StringPtr(cleanName(zone)),
 		RecordId:   common.Uint64Ptr(rid),
 		SubDomain:  common.StringPtr(cleanName(sub)),
-		RecordType: common.StringPtr(rtype),
+		RecordType: common.StringPtr(tr.Type),
 		RecordLine: common.StringPtr("默认"),
-		Value:      common.StringPtr(value),
+		Value:      common.StringPtr(tr.Value),
 		TTL:        common.Uint64Ptr(uint64(ttl)),
-	})
+	}
+	if tr.Priority > 0 {
+		req.MX = common.Uint64Ptr(uint64(tr.Priority))
+	}
+	_, err = p.c.ModifyRecord(req)
 	if err != nil {
 		return fmt.Errorf("更新解析记录: %v", err)
 	}

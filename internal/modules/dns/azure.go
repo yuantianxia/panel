@@ -5,6 +5,7 @@ package dns
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,11 +97,19 @@ func azType(rtype string) (armdns.RecordType, error) {
 		return armdns.RecordTypeTXT, nil
 	case "MX":
 		return armdns.RecordTypeMX, nil
+	case "NS":
+		return armdns.RecordTypeNS, nil
+	case "SRV":
+		return armdns.RecordTypeSRV, nil
+	case "CAA":
+		return armdns.RecordTypeCAA, nil
+	case "PTR":
+		return armdns.RecordTypePTR, nil
 	}
 	return "", fmt.Errorf("Azure DNS 不支持的记录类型: %s", rtype)
 }
 
-// azProps 构造记录集属性。
+// azProps 构造记录集属性（value 为规范格式，内部拆分结构化字段）。
 func azProps(rtype, value string, ttl int) *armdns.RecordSetProperties {
 	t := int64(ttl)
 	props := &armdns.RecordSetProperties{TTL: &t}
@@ -114,15 +123,48 @@ func azProps(rtype, value string, ttl int) *armdns.RecordSetProperties {
 	case "TXT":
 		v := value
 		props.TxtRecords = []*armdns.TxtRecord{{Value: []*string{&v}}}
+	case "NS":
+		props.NsRecords = []*armdns.NsRecord{{Nsdname: &value}}
+	case "PTR":
+		props.PtrRecords = []*armdns.PtrRecord{{Ptrdname: &value}}
 	case "MX":
-		props.MxRecords = []*armdns.MxRecord{{Exchange: &value, Preference: int32Ptr(10)}}
+		parts := strings.Fields(value)
+		exchange, pref := value, int32(10)
+		if len(parts) == 2 {
+			if p, ok := validUint(parts[0], 65535); ok {
+				exchange, pref = parts[1], int32(p)
+			}
+		}
+		props.MxRecords = []*armdns.MxRecord{{Exchange: &exchange, Preference: &pref}}
+	case "SRV":
+		parts := strings.Fields(value)
+		if len(parts) == 4 {
+			p := int32(atoiSafe(parts[0]))
+			w := int32(atoiSafe(parts[1]))
+			pt := int32(atoiSafe(parts[2]))
+			target := parts[3]
+			props.SrvRecords = []*armdns.SrvRecord{{Priority: &p, Weight: &w, Port: &pt, Target: &target}}
+		}
+	case "CAA":
+		parts := splitQuoted(value)
+		if len(parts) == 3 {
+			fl := int32(atoiSafe(parts[0]))
+			tag := parts[1]
+			v := strings.Trim(parts[2], `"`)
+			props.CaaRecords = []*armdns.CaaRecord{{Flags: &fl, Tag: &tag, Value: &v}}
+		}
 	}
 	return props
 }
 
+func atoiSafe(s string) int {
+	n, _ := strconv.Atoi(strings.TrimSpace(s))
+	return n
+}
+
 func int32Ptr(v int32) *int32 { return &v }
 
-// azRecordValue 从记录集属性中取展示值。
+// azRecordValue 从记录集属性中取展示值（规范格式：MX/SRV/CAA 组装规范串）。
 func azRecordValue(rtype string, props *armdns.RecordSetProperties) string {
 	if props == nil {
 		return ""
@@ -144,9 +186,51 @@ func azRecordValue(rtype string, props *armdns.RecordSetProperties) string {
 		if len(props.TxtRecords) > 0 && len(props.TxtRecords[0].Value) > 0 && props.TxtRecords[0].Value[0] != nil {
 			return *props.TxtRecords[0].Value[0]
 		}
+	case "NS":
+		if len(props.NsRecords) > 0 && props.NsRecords[0].Nsdname != nil {
+			return *props.NsRecords[0].Nsdname
+		}
+	case "PTR":
+		if len(props.PtrRecords) > 0 && props.PtrRecords[0].Ptrdname != nil {
+			return *props.PtrRecords[0].Ptrdname
+		}
 	case "MX":
 		if len(props.MxRecords) > 0 && props.MxRecords[0].Exchange != nil {
-			return *props.MxRecords[0].Exchange
+			return canonicalMX(*props.MxRecords[0].Exchange, int(*props.MxRecords[0].Preference))
+		}
+	case "SRV":
+		if len(props.SrvRecords) > 0 {
+			r := props.SrvRecords[0]
+			p, w, pt := int32(0), int32(0), int32(0)
+			if r.Priority != nil {
+				p = *r.Priority
+			}
+			if r.Weight != nil {
+				w = *r.Weight
+			}
+			if r.Port != nil {
+				pt = *r.Port
+			}
+			target := ""
+			if r.Target != nil {
+				target = *r.Target
+			}
+			return canonicalSRV(int(p), int(w), int(pt), target)
+		}
+	case "CAA":
+		if len(props.CaaRecords) > 0 {
+			r := props.CaaRecords[0]
+			fl, tag, v := int32(0), "", ""
+			if r.Flags != nil {
+				fl = *r.Flags
+			}
+			if r.Tag != nil {
+				tag = *r.Tag
+			}
+			if r.Value != nil {
+				v = *r.Value
+			}
+			return canonicalCAA(int(fl), tag, v)
 		}
 	}
 	return ""

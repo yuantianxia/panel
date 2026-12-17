@@ -70,6 +70,7 @@ func (p *cloudflareProvider) ListZones() ([]Zone, error) {
 }
 
 // cfRecord 提取记录统一字段（v4 响应为联合类型，逐成员断言）。
+// MX/SRV/CAA 等规范化为面板规范格式（如 MX "10 mail"、CAA '0 issue "ca.com"'）。
 func cfRecord(v dns.RecordResponse) (id, name, rtype, content string, ttl float64, ok bool) {
 	switch r := v.AsUnion().(type) {
 	case dns.RecordResponseARecord:
@@ -81,11 +82,49 @@ func cfRecord(v dns.RecordResponse) (id, name, rtype, content string, ttl float6
 	case dns.RecordResponseTXTRecord:
 		return r.ID, r.Name, "TXT", r.Content, float64(r.TTL), true
 	case dns.RecordResponseMXRecord:
-		return r.ID, r.Name, "MX", r.Content, float64(r.TTL), true
+		return r.ID, r.Name, "MX", canonicalMX(r.Content, int(r.Priority)), float64(r.TTL), true
 	case dns.RecordResponseNSRecord:
 		return r.ID, r.Name, "NS", r.Content, float64(r.TTL), true
+	case dns.RecordResponsePTRRecord:
+		return r.ID, r.Name, "PTR", r.Content, float64(r.TTL), true
+	case dns.RecordResponseSRVRecord:
+		content = r.Content
+		if r.Data.Port > 0 || r.Data.Priority > 0 {
+			content = canonicalSRV(int(r.Data.Priority), int(r.Data.Weight), int(r.Data.Port), r.Data.Target)
+		}
+		return r.ID, r.Name, "SRV", content, float64(r.TTL), true
+	case dns.RecordResponseCAARecord:
+		content = r.Content
+		if r.Data.Tag != "" {
+			content = canonicalCAA(int(r.Data.Flags), r.Data.Tag, r.Data.Value)
+		}
+		return r.ID, r.Name, "CAA", content, float64(r.TTL), true
+	case dns.RecordResponseHTTPSRecord:
+		content = cfSvcContent(int(r.Data.Priority), r.Data.Target, r.Data.Value)
+		if content == "" {
+			content = r.Content
+		}
+		return r.ID, r.Name, "HTTPS", content, float64(r.TTL), true
+	case dns.RecordResponseSVCBRecord:
+		content = cfSvcContent(int(r.Data.Priority), r.Data.Target, r.Data.Value)
+		if content == "" {
+			content = r.Content
+		}
+		return r.ID, r.Name, "SVCB", content, float64(r.TTL), true
 	}
 	return "", "", "", "", 0, false
+}
+
+// cfSvcContent HTTPS/SVCB 结构化 Data → 规范 "priority target [params]"。
+func cfSvcContent(priority int, target, params string) string {
+	if target == "" {
+		return ""
+	}
+	s := fmt.Sprintf("%d %s", priority, target)
+	if params != "" {
+		s += " " + params
+	}
+	return s
 }
 
 func (p *cloudflareProvider) ListRecords(zone string) ([]Record, error) {
@@ -114,6 +153,8 @@ func (p *cloudflareProvider) ListRecords(zone string) ([]Record, error) {
 }
 
 // cfNewParam 按类型构造创建参数（v4 各类型独立 Body 结构，直接实现联合接口）。
+// 规范值转译：MX "10 mail" → Priority+Content；SRV "10 60 5060 t" → Data 结构；
+// CAA '0 issue "ca"' → Data 结构；HTTPS/SVCB "1 t [params]" → Data 结构。
 func cfNewParam(name, rtype, value string, ttl int) dns.RecordNewParamsBodyUnion {
 	t := cf.F(dns.TTL(ttl))
 	switch strings.ToUpper(rtype) {
@@ -126,9 +167,56 @@ func cfNewParam(name, rtype, value string, ttl int) dns.RecordNewParamsBodyUnion
 	case "TXT":
 		return dns.TXTRecordParam{Name: cf.F(name), Type: cf.F(dns.TXTRecordTypeTXT), Content: cf.F(value), TTL: t}
 	case "MX":
-		return dns.MXRecordParam{Name: cf.F(name), Type: cf.F(dns.MXRecordTypeMX), Content: cf.F(value), Priority: cf.F(float64(10)), TTL: t}
+		priority := 10
+		content := value
+		if parts := strings.Fields(value); len(parts) == 2 {
+			if p, ok := validUint(parts[0], 65535); ok && validDomain(parts[1]) {
+				priority, content = p, parts[1]
+			}
+		}
+		return dns.MXRecordParam{Name: cf.F(name), Type: cf.F(dns.MXRecordTypeMX), Content: cf.F(content), Priority: cf.F(float64(priority)), TTL: t}
 	case "NS":
 		return dns.NSRecordParam{Name: cf.F(name), Type: cf.F(dns.NSRecordTypeNS), Content: cf.F(value), TTL: t}
+	case "PTR":
+		return dns.PTRRecordParam{Name: cf.F(name), Type: cf.F(dns.PTRRecordTypePTR), Content: cf.F(value), TTL: t}
+	case "SRV":
+		parts := strings.Fields(value)
+		if len(parts) != 4 {
+			return nil
+		}
+		return dns.SRVRecordParam{Name: cf.F(name), Type: cf.F(dns.SRVRecordTypeSRV), TTL: t,
+			Data: cf.F(dns.SRVRecordDataParam{
+				Priority: cf.F(float64(atoiSafe(parts[0]))), Weight: cf.F(float64(atoiSafe(parts[1]))),
+				Port: cf.F(float64(atoiSafe(parts[2]))), Target: cf.F(parts[3]),
+			})}
+	case "CAA":
+		parts := splitQuoted(value)
+		if len(parts) != 3 {
+			return nil
+		}
+		return dns.CAARecordParam{Name: cf.F(name), Type: cf.F(dns.CAARecordTypeCAA), TTL: t,
+			Data: cf.F(dns.CAARecordDataParam{
+				Flags: cf.F(float64(atoiSafe(parts[0]))), Tag: cf.F(parts[1]), Value: cf.F(strings.Trim(parts[2], `"`)),
+			})}
+	case "HTTPS", "SVCB":
+		parts := strings.Fields(value)
+		if len(parts) < 2 {
+			return nil
+		}
+		target := parts[1]
+		params := strings.Join(parts[2:], " ")
+		if strings.ToUpper(rtype) == "HTTPS" {
+			data := dns.HTTPSRecordDataParam{Priority: cf.F(float64(atoiSafe(parts[0]))), Target: cf.F(target)}
+			if params != "" {
+				data.Value = cf.F(params)
+			}
+			return dns.HTTPSRecordParam{Name: cf.F(name), Type: cf.F(dns.HTTPSRecordTypeHTTPS), TTL: t, Data: cf.F(data)}
+		}
+		data := dns.SVCBRecordDataParam{Priority: cf.F(float64(atoiSafe(parts[0]))), Target: cf.F(target)}
+		if params != "" {
+			data.Value = cf.F(params)
+		}
+		return dns.SVCBRecordParam{Name: cf.F(name), Type: cf.F(dns.SVCBRecordTypeSVCB), TTL: t, Data: cf.F(data)}
 	}
 	return nil
 }
