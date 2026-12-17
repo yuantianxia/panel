@@ -740,38 +740,36 @@ const (
 )
 
 // hwSigner 华为云 AK/SK 请求签名器（SDK-HMAC-SHA256）。
+// 规则逐条对齐官方 SDK core/auth/signer：canonical URI 强制补尾斜杠、
+// SignedHeaders 恒为 x-sdk-date（host/content-type 不参与签名，与 SDK 一致）、
+// RFC3986 转义（'_','-','~','.' 不转义）。
 type hwSigner struct{ ak, sk string }
 
+// hwSign 纯签名计算（不含网络），供官方测试向量回归对齐。
+func (s hwSigner) hwSign(method, canonicalQ, path, bodyHash, sdkDate string) string {
+	signedHeaders := "x-sdk-date"
+	canonicalHeaders := "x-sdk-date:" + sdkDate + "\n"
+	canonicalRequest := strings.Join([]string{method, canonicalURI(path), canonicalQ, canonicalHeaders, signedHeaders, bodyHash}, "\n")
+	stringToSign := "SDK-HMAC-SHA256\n" + sdkDate + "\n" + hex.EncodeToString(sha256Sum([]byte(canonicalRequest)))
+	mac := hmac.New(sha256.New, []byte(s.sk))
+	mac.Write([]byte(stringToSign))
+	return fmt.Sprintf("SDK-HMAC-SHA256 Access=%s, SignedHeaders=%s, Signature=%s",
+		s.ak, signedHeaders, hex.EncodeToString(mac.Sum(nil)))
+}
+
 // do 签名并执行一次华为云 API 请求。
-// 规范：Authorization: SDK-HMAC-SHA256 Access=AK, SignedHeaders=..., Signature=...；
-// 签名覆盖 content-type（有 body 时）、host、x-sdk-date 三个头。
 func (s hwSigner) do(method, endpoint, path string, query url.Values, body []byte) ([]byte, error) {
 	u := endpoint + path
-	if q := canonicalQuery(query); q != "" {
+	q := canonicalQuery(query)
+	if q != "" {
 		u += "?" + q
 	}
 	sdkDate := time.Now().UTC().Format("20060102T150405Z")
-	host := strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://"), "http://")
 	payload := body
 	if payload == nil {
 		payload = []byte{}
 	}
-	payloadHash := hex.EncodeToString(sha256Sum(payload))
-
-	var signedHeaders, canonicalHeaders string
-	if len(body) > 0 {
-		signedHeaders = "content-type;host;x-sdk-date"
-		canonicalHeaders = "content-type:application/json\nhost:" + host + "\nx-sdk-date:" + sdkDate + "\n"
-	} else {
-		signedHeaders = "host;x-sdk-date"
-		canonicalHeaders = "host:" + host + "\nx-sdk-date:" + sdkDate + "\n"
-	}
-	canonicalRequest := strings.Join([]string{method, canonicalURI(path), canonicalQuery(query), canonicalHeaders, signedHeaders, payloadHash}, "\n")
-	stringToSign := "SDK-HMAC-SHA256\n" + sdkDate + "\n" + hex.EncodeToString(sha256Sum([]byte(canonicalRequest)))
-	mac := hmac.New(sha256.New, []byte(s.sk))
-	mac.Write([]byte(stringToSign))
-	auth := fmt.Sprintf("SDK-HMAC-SHA256 Access=%s, SignedHeaders=%s, Signature=%s",
-		s.ak, signedHeaders, hex.EncodeToString(mac.Sum(nil)))
+	auth := s.hwSign(method, q, path, hex.EncodeToString(sha256Sum(payload)), sdkDate)
 
 	req, err := http.NewRequest(method, u, bytes.NewReader(payload))
 	if err != nil {
@@ -803,19 +801,25 @@ func sha256Sum(b []byte) []byte {
 	return h[:]
 }
 
-// canonicalURI 规范化 URI：按 RFC3986 编码（保留 /）。
+// canonicalURI 规范化 URI：逐段转义后强制补尾斜杠。
+// 官方 SDK 的 canonicalURI 会对不带尾斜杠的路径补 "/"，服务端按同一规则
+// 规范化收到的 URI 再验签——不补斜杠签名必不匹配（APIGW.0301）。
 func canonicalURI(path string) string {
 	if path == "" {
-		return "/"
+		path = "/"
 	}
 	segs := strings.Split(path, "/")
 	for i, seg := range segs {
-		segs[i] = url.PathEscape(seg)
+		segs[i] = hwEscape(seg)
 	}
-	return strings.Join(segs, "/")
+	p := strings.Join(segs, "/")
+	if p[len(p)-1] != '/' {
+		p += "/"
+	}
+	return p
 }
 
-// canonicalQuery 规范化查询串：键排序 + RFC3986 编码（与华为云签名规范一致）。
+// canonicalQuery 规范化查询串：键排序 + RFC3986 转义（与官方 SDK escape 一致）。
 func canonicalQuery(query url.Values) string {
 	if len(query) == 0 {
 		return ""
@@ -830,10 +834,25 @@ func canonicalQuery(query url.Values) string {
 		vs := append([]string{}, query[k]...)
 		sort.Strings(vs)
 		for _, v := range vs {
-			parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
+			parts = append(parts, hwEscape(k)+"="+hwEscape(v))
 		}
 	}
 	return strings.Join(parts, "&")
+}
+
+// hwEscape RFC3986 转义：仅 A-Za-z0-9 与 '_','-','~','.' 不转义（对齐 SDK escape）。
+func hwEscape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
+			c == '_' || c == '-' || c == '~' || c == '.' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 func truncateErr(b []byte) string {
