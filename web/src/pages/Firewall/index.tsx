@@ -1,8 +1,8 @@
 import { Switch } from '@heroui/react/switch'
 import { TextArea } from '@heroui/react/textarea'
-import { ChevronDown, Plus, RefreshCw, Shield } from '../../app/icons'
+import { ChevronDown, Cloud, Plus, RefreshCw, Shield } from '../../app/icons'
 import { Alert, Button, DataTable, Dialog, DropdownMenu, FormField, Input, PageHeader, Panel, Segmented, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
-import { actionOptions, directionOptions, protocolOptions, sourceModeOptions, useFirewallModel, type FirewallRule } from './useFirewallModel'
+import { actionOptions, cloudProtocolOptions, directionOptions, protocolOptions, sourceModeOptions, useFirewallModel, type CloudSGRule, type FirewallRule } from './useFirewallModel'
 
 export default function FirewallPage() {
   const model = useFirewallModel()
@@ -14,6 +14,14 @@ export default function FirewallPage() {
     { key: 'direction', header: '方向', width: 90, cell: (row) => row.direction === 'out' ? '出站' : '入站' },
     { key: 'remark', header: '备注', cell: (row) => <span className="text-muted">{row.remark || '-'}</span> },
     { key: 'actions', header: '操作', width: 80, align: 'end', cell: (row) => <Button type="text" size="sm" onClick={() => void model.delRule(row)}>删除</Button> }
+  ]
+  const sgColumns: DataTableColumn<CloudSGRule>[] = [
+    { key: 'protocol', header: '协议', width: 90, cell: (row) => <span className="font-mono">{row.protocol.toUpperCase()}</span> },
+    { key: 'port', header: '端口', cell: (row) => <b className="font-mono">{row.port || 'ALL'}</b> },
+    { key: 'source', header: '来源', cell: (row) => <span className="font-mono">{row.source || '所有IP'}</span> },
+    { key: 'action', header: '策略', width: 100, cell: (row) => <StatusPill label={row.action === 'drop' ? '阻止' : '放行'} tone={row.action === 'drop' ? 'danger' : 'ok'} /> },
+    { key: 'description', header: '备注', cell: (row) => <span className="text-muted">{row.description || '-'}</span> },
+    { key: 'actions', header: '操作', width: 80, align: 'end', cell: (row) => <Button type="text" size="sm" onClick={() => void model.delSGRule(row)}>删除</Button> }
   ]
 
   return (
@@ -95,6 +103,38 @@ export default function FirewallPage() {
         )}
       </Panel>
 
+      <Panel
+        title="云侧安全组（API 托管）"
+        description={model.cloudSG?.provider_label || '直接经云 API 管理安全组/实例防火墙入站放行规则（腾讯云轻量 / 阿里云轻量 / 华为云 Flexus L）'}
+        icon={Cloud}
+        actions={
+          <div className="flex items-center gap-2">
+            <Button size="sm" type="text" icon={RefreshCw} onClick={() => void model.loadCloudSG()} aria-label="刷新云侧规则">刷新</Button>
+            {model.cloudSG?.configured && !model.cloudSG?.error ? <Button size="sm" type="primary" icon={Plus} onClick={model.openSGAdd}>添加入站规则</Button> : null}
+          </div>
+        }
+      >
+        {!model.cloudSG ? (
+          <Alert tone="neutral">正在加载云侧安全组信息…</Alert>
+        ) : !model.cloudSG.configured ? (
+          <Alert tone="neutral">
+            {model.cloudSG.error || '未配置云凭据'}。先到「仪表盘 → 流量包详情 → 配置」填写本服务器所在云账号的 AccessKey/SecretKey（凭据加密存储，仅 admin/operator 可改），即可在此直接查看与增删入站放行规则。
+          </Alert>
+        ) : model.cloudSG.error ? (
+          <Alert tone="warn"><span className="whitespace-pre-wrap">{model.cloudSG.error}</span></Alert>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-muted">{model.cloudSG.provider_label} · {model.cloudSG.region || '-'} · 实例 {model.cloudSG.instance_id || '-'}{model.cloudSG.provider === 'aliyun' ? ' · 阿里云轻量防火墙来源固定所有IP' : ''}</p>
+            {model.cloudSG.groups.map((group) => (
+              <div key={group.id} className="flex min-w-0 flex-col gap-2">
+                {model.cloudSG!.groups.length > 1 ? <div className="text-sm font-medium text-foreground">{group.name || group.id}</div> : null}
+                <DataTable columns={sgColumns} rows={group.rules} rowKey={(row) => row.ref} emptyTitle="该安全组暂无入站放行规则" emptyDescription="外部访问端口不通时，先在此添加放行规则（等效于云控制台安全组放行）。" ariaLabel={`云侧安全组规则 ${group.name}`} />
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
       <Dialog open={model.addOpen} onOpenChange={model.setAddOpen} title="添加端口规则" width={680} okText="确定" onOk={() => void model.submitAdd()}>
         <div className="flex flex-col gap-4">
           <FormField label="协议"><Segmented options={protocolOptions} value={model.form.protocol} onChange={(value) => model.updateForm('protocol', value)} /></FormField>
@@ -112,6 +152,31 @@ export default function FirewallPage() {
             <p>默认配置下防火墙无法管理 Docker 容器端口</p>
             <p>此操作将重载防火墙，未持久化的 iptables 规则会清空，请先备份保存</p>
           </div>
+        </div>
+      </Dialog>
+
+      <Dialog open={model.sgDlgOpen} onOpenChange={model.setSgDlgOpen} title="添加云侧入站规则" width={560} okText="保存" confirmLoading={model.sgSaving} onOk={() => void model.submitSGAdd()}>
+        <div className="flex flex-col gap-3">
+          <Alert tone="neutral">直接在云侧安全组/实例防火墙添加入站放行规则，立即生效，无需登录云控制台。策略固定为放行（accept）。</Alert>
+          {model.cloudSG && model.cloudSG.groups.length > 1 ? (
+            <FormField label="安全组" required>
+              <SelectField ariaLabel="安全组" options={model.cloudSG.groups.map((g) => ({ value: g.id, label: g.name || g.id }))} value={model.sgForm.group_id} onChange={(value) => model.setSgForm((f) => ({ ...f, group_id: String(value) }))} />
+            </FormField>
+          ) : null}
+          <FormField label="协议" required>
+            <Segmented options={cloudProtocolOptions} value={model.sgForm.protocol} onChange={(value) => model.setSgForm((f) => ({ ...f, protocol: value }))} />
+          </FormField>
+          {model.sgForm.protocol !== 'all' ? (
+            <FormField label="端口" required help="单个端口如 80，或端口范围如 80-90；腾讯云轻量支持逗号分隔多端口">
+              <Input value={model.sgForm.port} onChange={(value) => model.setSgForm((f) => ({ ...f, port: value }))} placeholder="如 80 或 80-90" />
+            </FormField>
+          ) : null}
+          {model.cloudSG?.provider !== 'aliyun' && model.sgForm.protocol !== 'icmp' ? (
+            <FormField label="来源" help="留空表示所有 IP">
+              <Input value={model.sgForm.source} onChange={(value) => model.setSgForm((f) => ({ ...f, source: value }))} placeholder="如 10.0.0.1 或 192.168.1.0/24" />
+            </FormField>
+          ) : null}
+          <FormField label="备注"><Input value={model.sgForm.remark} onChange={(value) => model.setSgForm((f) => ({ ...f, remark: value }))} placeholder="可为空" /></FormField>
         </div>
       </Dialog>
 

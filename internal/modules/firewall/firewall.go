@@ -60,7 +60,7 @@ func (FirewallRule) TableName() string { return "firewall_rules" }
 
 var dbh *gorm.DB
 
-func Register(api gin.IRouter, listen string, gdb *gorm.DB) {
+func Register(api gin.IRouter, rw gin.IRouter, listen string, gdb *gorm.DB) {
 	panelListen = listen
 	dbh = gdb
 	if err := gdb.AutoMigrate(&FirewallRule{}); err != nil {
@@ -77,6 +77,8 @@ func Register(api gin.IRouter, listen string, gdb *gorm.DB) {
 	g.POST("/anti-scan", antiScan)
 	g.POST("/switch", switchFw)
 	g.POST("/install", install)
+	// 云侧安全组/防火墙 API 托管：查询登录可读，增删规则仅 admin/operator
+	registerCloudSG(g, rw.Group("/firewall"))
 }
 
 // detect 结果缓存：防火墙工具在面板运行期不变，缓存避免每次状态查询/规则操作

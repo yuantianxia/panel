@@ -54,6 +54,37 @@ export const directionOptions = [
   { label: '出站', value: 'out' }
 ]
 
+// ---- 云侧安全组/防火墙 API 托管（凭据复用仪表盘"流量包详情"配置） ----
+
+export interface CloudSGRule {
+  ref: string
+  protocol: string
+  port: string
+  source: string
+  action: string
+  description: string
+}
+export interface CloudSGGroup { id: string; name: string; rules: CloudSGRule[] }
+export interface CloudSGResult {
+  supported: boolean
+  configured: boolean
+  provider?: string
+  provider_label?: string
+  region?: string
+  instance_id?: string
+  groups: CloudSGGroup[]
+  checked_at: number
+  error?: string
+}
+export interface CloudSGForm { group_id: string; protocol: string; port: string; source: string; remark: string }
+
+export const cloudProtocolOptions = [
+  { label: 'TCP', value: 'tcp' },
+  { label: 'UDP', value: 'udp' },
+  { label: 'ICMP', value: 'icmp' },
+  { label: '全部', value: 'all' }
+]
+
 const emptyForm = (): FirewallForm => ({
   protocol: 'tcp', ports: '', sourceMode: 'all', source: '', action: 'accept', direction: 'in', remark: ''
 })
@@ -71,8 +102,23 @@ export function useFirewallModel() {
   const [importText, setImportText] = useState('')
   const [form, setForm] = useState<FirewallForm>(emptyForm)
   const [errors, setErrors] = useState({ ports: '', source: '' })
+  // ---- 云侧安全组托管 ----
+  const [cloudSG, setCloudSG] = useState<CloudSGResult | null>(null)
+  const [sgSaving, setSgSaving] = useState(false)
+  const [sgDlgOpen, setSgDlgOpen] = useState(false)
+  const [sgForm, setSgForm] = useState<CloudSGForm>({ group_id: '', protocol: 'tcp', port: '', source: '', remark: '' })
   // load 竞态保护：操作后快速连点/并发刷新时，仅允许最新一次请求回填状态
   const loadSeq = useRef(0)
+
+  // loadCloudSG 拉取云侧入站规则（后端 60s 缓存；失败静默置空由卡片展示提示）
+  const loadCloudSG = useCallback(async () => {
+    try {
+      const res = await api.get('/firewall/cloud-sg?node=0') as unknown as CloudSGResult
+      setCloudSG(res)
+    } catch {
+      setCloudSG(null)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -97,7 +143,8 @@ export function useFirewallModel() {
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [])
+    void loadCloudSG()
+  }, [loadCloudSG])
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0)
@@ -242,6 +289,54 @@ export function useFirewallModel() {
     }
   }
 
+  // ---- 云侧安全组规则操作 ----
+
+  const openSGAdd = () => {
+    const groups = cloudSG?.groups || []
+    setSgForm((f) => ({ ...f, group_id: f.group_id || (groups.length ? groups[0].id : ''), port: '', source: '', remark: '' }))
+    setSgDlgOpen(true)
+  }
+
+  const submitSGAdd = async () => {
+    if (sgForm.protocol !== 'all' && !sgForm.port.trim()) {
+      toast.warning('请填写端口')
+      return
+    }
+    setSgSaving(true)
+    try {
+      await api.post('/firewall/cloud-sg/rule', {
+        node: 0,
+        group_id: sgForm.group_id,
+        protocol: sgForm.protocol,
+        port: sgForm.port.trim(),
+        source: sgForm.source.trim(),
+        description: sgForm.remark.trim()
+      })
+      toast.success('云侧规则已添加并生效')
+      setSgDlgOpen(false)
+      void loadCloudSG()
+    } finally {
+      setSgSaving(false)
+    }
+  }
+
+  const delSGRule = async (row: CloudSGRule) => {
+    try {
+      await confirmBox({
+        title: '删除云侧规则',
+        content: `确认删除安全组规则「${row.protocol.toUpperCase()} ${row.port}（来源 ${row.source || '所有IP'}）」？`,
+        okText: '删除',
+        cancelText: '取消',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    await api.post('/firewall/cloud-sg/rule/delete', { node: 0, ref: row.ref })
+    toast.success('云侧规则已删除')
+    void loadCloudSG()
+  }
+
   // 云场景语义：云服务器的出入站由平台层安全组控制，本机没装 ufw/firewalld
   // 不等于"没有防火墙"——状态标签降级为 warn 并区分表述
   const onCloud = fw.tool === 'none' && !!fw.cloud
@@ -298,6 +393,16 @@ export function useFirewallModel() {
     toggleAntiScan,
     switchFw,
     installFw,
-    load
+    load,
+    cloudSG,
+    loadCloudSG,
+    sgSaving,
+    sgDlgOpen,
+    setSgDlgOpen,
+    sgForm,
+    setSgForm,
+    openSGAdd,
+    submitSGAdd,
+    delSGRule
   }
 }

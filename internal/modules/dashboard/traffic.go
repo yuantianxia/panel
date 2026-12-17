@@ -11,12 +11,9 @@
 package dashboard
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -24,7 +21,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,9 +32,11 @@ import (
 	swasclient "github.com/alibabacloud-go/swas-open-20200601/v2/client"
 	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	"github.com/alibabacloud-go/tea/tea"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/hwsign"
 )
 
 // 云服务商 ID（配置存储与前端下拉共用）
@@ -52,6 +50,18 @@ var trafficProviderLabels = map[string]string{
 	trafficProviderTencent: "腾讯云轻量应用服务器",
 	trafficProviderAliyun:  "阿里云轻量应用服务器",
 	trafficProviderHuawei:  "华为云 Flexus L 实例",
+}
+
+// 服务商 ID 导出常量（防火墙云安全组托管等跨模块复用）。
+const (
+	CloudProviderTencent = trafficProviderTencent
+	CloudProviderAliyun  = trafficProviderAliyun
+	CloudProviderHuawei  = trafficProviderHuawei
+)
+
+// CloudProviderLabel 服务商显示名（未知名返回空串）。
+func CloudProviderLabel(provider string) string {
+	return trafficProviderLabels[provider]
 }
 
 const (
@@ -324,24 +334,28 @@ func (m *Module) invalidateTraffic(nodeID uint) {
 
 // ---- 查询主流程 ----
 
-func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
-	res := TrafficResult{CheckedAt: time.Now().Unix(), Packages: []TrafficPackage{}}
+// CloudCreds 已解密的云凭据（供防火墙云安全组托管等其他模块复用同一套配置）。
+type CloudCreds struct {
+	Provider   string
+	AccessKey  string
+	SecretKey  string
+	Region     string
+	InstanceID string
+}
+
+// GetTrafficCloudCreds 读取某监控对象（node_id=0 表示本机）已保存的云凭据并解密；
+// 本机缺失地域/实例时经云元数据自动探测补齐。第二个返回值 false 表示未配置或凭据不可用。
+func GetTrafficCloudCreds(db *gorm.DB, nodeID uint) (CloudCreds, bool) {
 	var cfg TrafficCloudCfg
-	m.db.Where("node_id = ?", nodeID).First(&cfg)
+	db.Where("node_id = ?", nodeID).First(&cfg)
 	if cfg.Provider == "" || cfg.AccessKey == "" {
-		res.Error = "未配置：点击「配置」填写轻量服务器所在云账号的 AccessKey/SecretKey"
-		return res
+		return CloudCreds{}, false
 	}
 	ak, sk := trafficDecrypt(cfg.AccessKey), trafficDecrypt(cfg.SecretKey)
 	if ak == "" || sk == "" {
-		res.Configured = true
-		res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
-		res.Error = "凭据解密失败，请重新保存配置"
-		return res
+		return CloudCreds{}, false
 	}
 	region, instance := strings.TrimSpace(cfg.Region), strings.TrimSpace(cfg.InstanceID)
-	res.Configured = true
-	res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
 	// 本机且未填地域/实例时走元数据自动探测
 	if nodeID == 0 && (region == "" || instance == "") {
 		if p := detectLocalCloud(); p.Provider == cfg.Provider {
@@ -353,12 +367,30 @@ func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
 			}
 		}
 	}
-	res.Region, res.InstanceID = region, instance
-	if region == "" || instance == "" {
+	return CloudCreds{Provider: cfg.Provider, AccessKey: ak, SecretKey: sk, Region: region, InstanceID: instance}, true
+}
+
+func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
+	res := TrafficResult{CheckedAt: time.Now().Unix(), Packages: []TrafficPackage{}}
+	var cfg TrafficCloudCfg
+	m.db.Where("node_id = ?", nodeID).First(&cfg)
+	if cfg.Provider == "" || cfg.AccessKey == "" {
+		res.Error = "未配置：点击「配置」填写轻量服务器所在云账号的 AccessKey/SecretKey"
+		return res
+	}
+	creds, ok := GetTrafficCloudCreds(m.db, nodeID)
+	res.Configured = true
+	res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
+	if !ok {
+		res.Error = "凭据解密失败，请重新保存配置"
+		return res
+	}
+	res.Region, res.InstanceID = creds.Region, creds.InstanceID
+	if creds.Region == "" || creds.InstanceID == "" {
 		res.Error = "缺少地域或实例 ID：本机请在配置中点「自动探测」，远程节点请手动填写"
 		return res
 	}
-	pkgs, err := fetchTrafficPackages(cfg.Provider, ak, sk, region, instance)
+	pkgs, err := fetchTrafficPackages(creds.Provider, creds.AccessKey, creds.SecretKey, creds.Region, creds.InstanceID)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -582,7 +614,7 @@ func aliyunTrafficPackages(ak, sk, region, instance string) ([]TrafficPackage, e
 // region：华为云地域（Flexus L 支持 cn-north-4/cn-east-3/cn-south-1/cn-southwest-2）；
 // instance：云主机 UUID（ECS 实例 ID）。多个 L 实例共用一个流量包资源时按 UUID 匹配。
 func huaweiTrafficPackages(ak, sk, region, instance string) ([]TrafficPackage, error) {
-	s := hwSigner{ak: ak, sk: sk}
+	s := hwsign.Signer{AK: ak, SK: sk}
 	// 1. IAM 查项目列表拿 domain_id（AK/SK 签名可调；同账号 domain_id 全局一致）
 	domainID, err := huaweiDomainID(s)
 	if err != nil {
@@ -600,8 +632,8 @@ func huaweiTrafficPackages(ak, sk, region, instance string) ([]TrafficPackage, e
 	return huaweiPkgUsages(s, pkgIDs)
 }
 
-func huaweiDomainID(s hwSigner) (string, error) {
-	body, err := s.do(http.MethodGet, "https://iam.myhuaweicloud.com", "/v3/projects", nil, nil)
+func huaweiDomainID(s hwsign.Signer) (string, error) {
+	body, err := s.Do(http.MethodGet, "https://iam.myhuaweicloud.com", "/v3/projects", nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("华为云 IAM 查询失败（请检查 AK/SK 与网络）：%w", err)
 	}
@@ -616,7 +648,7 @@ func huaweiDomainID(s hwSigner) (string, error) {
 	return v.Projects[0].DomainID, nil
 }
 
-func huaweiTrafficPkgIDs(s hwSigner, region, domainID, instance string) ([]string, error) {
+func huaweiTrafficPkgIDs(s hwsign.Signer, region, domainID, instance string) ([]string, error) {
 	q := url.Values{}
 	q.Set("type", "hcss.l-instance")
 	q.Set("limit", "200")
@@ -625,7 +657,7 @@ func huaweiTrafficPkgIDs(s hwSigner, region, domainID, instance string) ([]strin
 	}
 	// RMS 为全局服务，endpoint 不带地域子域（对齐官方 SDK rms/v1/region），地域经 region_id 参数过滤
 	endpoint := "https://rms.myhuaweicloud.com"
-	body, err := s.do(http.MethodGet, endpoint,
+	body, err := s.Do(http.MethodGet, endpoint,
 		"/v1/resource-manager/domains/"+domainID+"/all-resources", q, nil)
 	if err != nil {
 		return nil, fmt.Errorf("华为云 RMS 查询失败：%w", err)
@@ -684,9 +716,9 @@ func huaweiTrafficPkgIDs(s hwSigner, region, domainID, instance string) ([]strin
 	return nil, nil
 }
 
-func huaweiPkgUsages(s hwSigner, pkgIDs []string) ([]TrafficPackage, error) {
+func huaweiPkgUsages(s hwsign.Signer, pkgIDs []string) ([]TrafficPackage, error) {
 	payload, _ := json.Marshal(map[string]any{"free_resource_ids": pkgIDs})
-	body, err := s.do(http.MethodPost, "https://bss.myhuaweicloud.com",
+	body, err := s.Do(http.MethodPost, "https://bss.myhuaweicloud.com",
 		"/v2/payments/free-resources/usages/details/query", nil, payload)
 	if err != nil {
 		return nil, fmt.Errorf("华为云 BSS 查询失败：%w", err)
@@ -740,126 +772,3 @@ const (
 	tbBytes = 1 << 40
 )
 
-// hwSigner 华为云 AK/SK 请求签名器（SDK-HMAC-SHA256）。
-// 规则逐条对齐官方 SDK core/auth/signer：canonical URI 强制补尾斜杠、
-// SignedHeaders 恒为 x-sdk-date（host/content-type 不参与签名，与 SDK 一致）、
-// RFC3986 转义（'_','-','~','.' 不转义）。
-type hwSigner struct{ ak, sk string }
-
-// hwSign 纯签名计算（不含网络），供官方测试向量回归对齐。
-func (s hwSigner) hwSign(method, canonicalQ, path, bodyHash, sdkDate string) string {
-	signedHeaders := "x-sdk-date"
-	canonicalHeaders := "x-sdk-date:" + sdkDate + "\n"
-	canonicalRequest := strings.Join([]string{method, canonicalURI(path), canonicalQ, canonicalHeaders, signedHeaders, bodyHash}, "\n")
-	stringToSign := "SDK-HMAC-SHA256\n" + sdkDate + "\n" + hex.EncodeToString(sha256Sum([]byte(canonicalRequest)))
-	mac := hmac.New(sha256.New, []byte(s.sk))
-	mac.Write([]byte(stringToSign))
-	return fmt.Sprintf("SDK-HMAC-SHA256 Access=%s, SignedHeaders=%s, Signature=%s",
-		s.ak, signedHeaders, hex.EncodeToString(mac.Sum(nil)))
-}
-
-// do 签名并执行一次华为云 API 请求。
-func (s hwSigner) do(method, endpoint, path string, query url.Values, body []byte) ([]byte, error) {
-	u := endpoint + path
-	q := canonicalQuery(query)
-	if q != "" {
-		u += "?" + q
-	}
-	sdkDate := time.Now().UTC().Format("20060102T150405Z")
-	payload := body
-	if payload == nil {
-		payload = []byte{}
-	}
-	auth := s.hwSign(method, q, path, hex.EncodeToString(sha256Sum(payload)), sdkDate)
-
-	req, err := http.NewRequest(method, u, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-Sdk-Date", sdkDate)
-	req.Header.Set("Authorization", auth)
-	if len(body) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	client := &http.Client{Timeout: trafficAPITimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d：%s", resp.StatusCode, truncateErr(b))
-	}
-	return b, nil
-}
-
-func sha256Sum(b []byte) []byte {
-	h := sha256.Sum256(b)
-	return h[:]
-}
-
-// canonicalURI 规范化 URI：逐段转义后强制补尾斜杠。
-// 官方 SDK 的 canonicalURI 会对不带尾斜杠的路径补 "/"，服务端按同一规则
-// 规范化收到的 URI 再验签——不补斜杠签名必不匹配（APIGW.0301）。
-func canonicalURI(path string) string {
-	if path == "" {
-		path = "/"
-	}
-	segs := strings.Split(path, "/")
-	for i, seg := range segs {
-		segs[i] = hwEscape(seg)
-	}
-	p := strings.Join(segs, "/")
-	if p[len(p)-1] != '/' {
-		p += "/"
-	}
-	return p
-}
-
-// canonicalQuery 规范化查询串：键排序 + RFC3986 转义（与官方 SDK escape 一致）。
-func canonicalQuery(query url.Values) string {
-	if len(query) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(query))
-	for k := range query {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		vs := append([]string{}, query[k]...)
-		sort.Strings(vs)
-		for _, v := range vs {
-			parts = append(parts, hwEscape(k)+"="+hwEscape(v))
-		}
-	}
-	return strings.Join(parts, "&")
-}
-
-// hwEscape RFC3986 转义：仅 A-Za-z0-9 与 '_','-','~','.' 不转义（对齐 SDK escape）。
-func hwEscape(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
-			c == '_' || c == '-' || c == '~' || c == '.' {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
-func truncateErr(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) > 300 {
-		s = s[:300] + "…"
-	}
-	return s
-}

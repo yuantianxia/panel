@@ -214,7 +214,7 @@ func main() {
 	auditMod.Register(protected, protectedAdmin)
 	notify.New(db).Register(protected)
 	objectstore.New(db).Register(protected)
-	firewall.Register(protected, cfg.Server.Listen, db)
+	firewall.Register(protected, protectedRW, cfg.Server.Listen, db)
 	websiteMod := website.New(db, cfg.DataDir)
 	// 证书续期后重载引用该证书的站点引擎：文件挑战不停站续期（以及 dns01/
 	// tlsalpn01 续期）落盘的新证书须 reload 才被引擎加载
