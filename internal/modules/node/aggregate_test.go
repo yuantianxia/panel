@@ -24,7 +24,10 @@ func TestAggregateHourlyRecomputesLateSamples(t *testing.T) {
 	if err := db.Create(&node).Error; err != nil {
 		t.Fatal(err)
 	}
-	base := time.Now().Add(-2 * time.Minute).Truncate(time.Minute)
+	// 锚定到当前小时第 5 分钟起：4 个样本（+0/+1/+2/+3 分钟）恒落在同一小时。
+	// 此前用 time.Now()-2min，在整点前几分钟运行时最后一个样本会跨入下一小时，
+	// 聚合成 2 行导致偶发失败（v0.42.230 CI 11:59:42 复现）。
+	base := time.Now().Truncate(time.Hour).Add(5 * time.Minute)
 	// 文档复现：同一小时先写 CPU 20/40 聚合，迟到再写 60/80 并再次聚合。
 	first := []NodeMetric{
 		{NodeID: node.ID, Time: base, CPU: 20, MemPct: 50, Load1: 1},
