@@ -23,6 +23,7 @@ export interface TrafficPackage {
   status: string
 }
 export interface TrafficResult {
+  supported: boolean
   configured: boolean
   provider?: string
   provider_label?: string

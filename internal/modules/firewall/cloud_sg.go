@@ -118,11 +118,15 @@ func cloudSGList(c *gin.Context) {
 }
 
 func fetchCloudSG(nodeID uint) CloudSGResult {
-	res := CloudSGResult{CheckedAt: time.Now().Unix(), Groups: []CloudSGGroup{}, Supported: true}
+	res := CloudSGResult{CheckedAt: time.Now().Unix(), Groups: []CloudSGGroup{}}
 	creds, ok := dashboard.GetTrafficCloudCreds(dbh, nodeID)
+	// supported：已配置云凭据，或本机识别为受支持的云厂商——其余情形前端隐藏卡片
+	res.Supported = ok || (nodeID == 0 && dashboard.DetectCloudCached().Provider != "")
 	if !ok {
 		res.Configured = false
-		res.Error = "未配置云凭据：请到仪表盘「流量包详情 → 配置」填写本服务器所在云账号的 AK/SK"
+		if res.Supported {
+			res.Error = "未配置云凭据：请到仪表盘「流量包详情 → 配置」填写本服务器所在云账号的 AK/SK"
+		}
 		return res
 	}
 	res.Configured = true

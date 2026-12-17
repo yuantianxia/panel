@@ -103,6 +103,8 @@ export default function FirewallPage() {
         )}
       </Panel>
 
+      {/* 云功能卡片：仅当本机受支持（识别为三家云厂或已配置云凭据）时显示 */}
+      {model.cloudSG?.supported ? (
       <Panel
         title="云侧安全组（API 托管）"
         description={model.cloudSG?.provider_label || '直接经云 API 管理安全组/实例防火墙入站放行规则（腾讯云轻量 / 阿里云轻量 / 华为云 Flexus L）'}
@@ -114,9 +116,7 @@ export default function FirewallPage() {
           </div>
         }
       >
-        {!model.cloudSG ? (
-          <Alert tone="neutral">正在加载云侧安全组信息…</Alert>
-        ) : !model.cloudSG.configured ? (
+        {!model.cloudSG.configured ? (
           <Alert tone="neutral">
             {model.cloudSG.error || '未配置云凭据'}。先到「仪表盘 → 流量包详情 → 配置」填写本服务器所在云账号的 AccessKey/SecretKey（凭据加密存储，仅 admin/operator 可改），即可在此直接查看与增删入站放行规则。
           </Alert>
@@ -134,6 +134,7 @@ export default function FirewallPage() {
           </div>
         )}
       </Panel>
+      ) : null}
 
       <Dialog open={model.addOpen} onOpenChange={model.setAddOpen} title="添加端口规则" width={680} okText="确定" onOk={() => void model.submitAdd()}>
         <div className="flex flex-col gap-4">

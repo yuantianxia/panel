@@ -71,6 +71,8 @@ export default function DashboardPage() {
         <Panel title="网络流量" description="下载 / 上传 每秒速率" icon={TrendingUp}><EChart label="网络流量走势" option={netOption} /></Panel>
       </div>
 
+      {/* 云功能卡片：仅当监控对象受支持（本机识别为三家云厂，或已手动配置凭据）时显示 */}
+      {model.traffic?.supported ? (
       <Panel title="流量包详情" description={model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'} icon={Package}
         actions={<div className="flex items-center gap-2"><Button size="sm" type="text" icon={RefreshCw} onClick={() => void model.refreshTraffic()} aria-label="刷新流量包">刷新</Button><Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button></div>}>
         {!model.traffic || !model.traffic.configured ? (
@@ -100,6 +102,7 @@ export default function DashboardPage() {
           </div>
         )}
       </Panel>
+      ) : null}
 
       {!model.remote ? <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <Panel title="磁盘" description={model.diskDesc} icon={Database} flush><DataTable columns={diskColumns} rows={model.disks} rowKey={(row) => row.mount} emptyTitle="未检测到磁盘信息" ariaLabel="磁盘用量" /></Panel>

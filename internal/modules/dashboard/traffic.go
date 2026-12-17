@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
 	"strings"
 	"time"
 
@@ -100,6 +101,7 @@ type TrafficPackage struct {
 
 // TrafficResult 流量包卡片接口响应。
 type TrafficResult struct {
+	Supported     bool             `json:"supported"` // false = 本机未识别为受支持的云厂商且未配置凭据，前端隐藏卡片
 	Configured    bool             `json:"configured"`
 	Provider      string           `json:"provider,omitempty"`
 	ProviderLabel string           `json:"provider_label,omitempty"`
@@ -332,6 +334,27 @@ func (m *Module) invalidateTraffic(nodeID uint) {
 	m.trafficMu.Unlock()
 }
 
+// DetectCloudCached 本机云环境识别（带 10 分钟缓存）。
+// DMI/元数据探测对非云机器有秒级网络成本，不能每次请求都跑。
+func DetectCloudCached() LocalCloud {
+	detectMu.Lock()
+	defer detectMu.Unlock()
+	if detectAt.Add(cloudDetectTTL).After(time.Now()) {
+		return detectCache
+	}
+	detectCache = detectLocalCloud()
+	detectAt = time.Now()
+	return detectCache
+}
+
+var (
+	detectMu    sync.Mutex
+	detectCache LocalCloud
+	detectAt    time.Time
+)
+
+const cloudDetectTTL = 10 * time.Minute
+
 // ---- 查询主流程 ----
 
 // CloudCreds 已解密的云凭据（供防火墙云安全组托管等其他模块复用同一套配置）。
@@ -358,7 +381,7 @@ func GetTrafficCloudCreds(db *gorm.DB, nodeID uint) (CloudCreds, bool) {
 	region, instance := strings.TrimSpace(cfg.Region), strings.TrimSpace(cfg.InstanceID)
 	// 本机且未填地域/实例时走元数据自动探测
 	if nodeID == 0 && (region == "" || instance == "") {
-		if p := detectLocalCloud(); p.Provider == cfg.Provider {
+		if p := DetectCloudCached(); p.Provider == cfg.Provider {
 			if region == "" {
 				region = p.Region
 			}
@@ -374,17 +397,24 @@ func (m *Module) fetchTraffic(nodeID uint) TrafficResult {
 	res := TrafficResult{CheckedAt: time.Now().Unix(), Packages: []TrafficPackage{}}
 	var cfg TrafficCloudCfg
 	m.db.Where("node_id = ?", nodeID).First(&cfg)
-	if cfg.Provider == "" || cfg.AccessKey == "" {
-		res.Error = "未配置：点击「配置」填写轻量服务器所在云账号的 AccessKey/SecretKey"
-		return res
-	}
 	creds, ok := GetTrafficCloudCreds(m.db, nodeID)
-	res.Configured = true
-	res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
-	if !ok {
+	// supported：已配置凭据（含远程节点手动配置），或本机识别为受支持的云厂商——
+	// 其余情形（如自建机/其他云）返回 false，前端隐藏云功能卡片
+	res.Supported = ok || cfg.Provider != "" || (nodeID == 0 && DetectCloudCached().Provider != "")
+	if cfg.Provider != "" && !ok {
+		res.Configured = true
+		res.Provider, res.ProviderLabel = cfg.Provider, trafficProviderLabels[cfg.Provider]
 		res.Error = "凭据解密失败，请重新保存配置"
 		return res
 	}
+	if !ok {
+		if res.Supported {
+			res.Error = "未配置：点击「配置」填写轻量服务器所在云账号的 AccessKey/SecretKey"
+		}
+		return res
+	}
+	res.Configured = true
+	res.Provider, res.ProviderLabel = creds.Provider, trafficProviderLabels[creds.Provider]
 	res.Region, res.InstanceID = creds.Region, creds.InstanceID
 	if creds.Region == "" || creds.InstanceID == "" {
 		res.Error = "缺少地域或实例 ID：本机请在配置中点「自动探测」，远程节点请手动填写"
