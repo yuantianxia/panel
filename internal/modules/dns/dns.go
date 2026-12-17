@@ -166,11 +166,12 @@ func (m *Module) Start() error {
 // InitCrypt 由主程序在模块组装时调用（需 config）。
 func (m *Module) InitCrypt(cfg *config.Config) { initCrypt(cfg) }
 
-// providersMeta 前端动态表单数据（服务商列表 + 凭据字段 spec）。
+// providersMeta 前端动态表单数据（服务商列表 + 凭据字段 spec + 各家支持的记录类型）。
 func providersMeta(c *gin.Context) {
 	specs := make([]providerSpec, 0, len(PROVIDERS))
 	for _, p := range PROVIDERS {
 		p.Build = nil // 函数不可序列化
+		p.Types = PROVIDER_TYPES[p.ID]
 		specs = append(specs, p)
 	}
 	core.OK(c, specs)

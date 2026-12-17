@@ -1,8 +1,13 @@
 package dns
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestNormalizeValue(t *testing.T) {
@@ -194,6 +199,47 @@ func TestProviderTypeRegistry(t *testing.T) {
 		for _, base := range []string{"A", "AAAA", "CNAME", "TXT", "MX", "NS"} {
 			if !supportedType(id, base) {
 				t.Fatalf("%s missing base type %s", id, base)
+			}
+		}
+	}
+}
+
+// 回归：/dns/providers 必须下发各服务商类型清单，缺失则前端静默回退基础 6 类
+// （v0.42.231 漏挂 Types 导致下拉始终只有基础类型的根因）。
+func TestProvidersMetaExposesTypes(t *testing.T) {
+	for _, p := range PROVIDERS {
+		if len(PROVIDER_TYPES[p.ID]) == 0 {
+			t.Fatalf("provider %s missing PROVIDER_TYPES entry", p.ID)
+		}
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/dns/providers", nil)
+	providersMeta(c)
+	if w.Code != 200 {
+		t.Fatalf("status: %d", w.Code)
+	}
+	var body struct {
+		Code int `json:"code"`
+		Data []struct {
+			ID    string   `json:"id"`
+			Types []string `json:"types"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != 0 || len(body.Data) != len(PROVIDERS) {
+		t.Fatalf("code=%d specs=%d want %d", body.Code, len(body.Data), len(PROVIDERS))
+	}
+	for _, spec := range body.Data {
+		want := PROVIDER_TYPES[spec.ID]
+		if len(spec.Types) != len(want) {
+			t.Fatalf("%s types = %v want %v", spec.ID, spec.Types, want)
+		}
+		for i, typ := range want {
+			if spec.Types[i] != typ {
+				t.Fatalf("%s types[%d] = %s want %s", spec.ID, i, spec.Types[i], typ)
 			}
 		}
 	}
