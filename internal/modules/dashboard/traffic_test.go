@@ -83,3 +83,50 @@ func TestFetchTrafficUnknownProvider(t *testing.T) {
 		t.Fatal("unknown provider 应返回错误")
 	}
 }
+
+// TestUpsertTrafficCfgTwice 同一监控对象（本机 node=0）连续两次保存必须成功：
+// Save 在 0 值主键下恒走 INSERT，第二次保存撞 node_id 唯一约束（v0.42.225 线上回归）。
+func TestUpsertTrafficCfgTwice(t *testing.T) {
+	m := newTrafficTestModule(t)
+
+	if status, err := m.upsertTrafficCfg(trafficCfgSaveReq{
+		Node: 0, Provider: trafficProviderHuawei, AccessKey: "ak-1", SecretKey: "sk-1",
+		Region: "cn-north-4", InstanceID: "uuid-a",
+	}); err != nil {
+		t.Fatalf("首次保存失败: %v", err)
+	} else if status != 200 {
+		t.Fatalf("首次保存状态码不符: %d", status)
+	}
+
+	// 第二次保存：仅换服务商/地域，AK/SK 留空应沿用旧凭据
+	if status, err := m.upsertTrafficCfg(trafficCfgSaveReq{
+		Node: 0, Provider: trafficProviderTencent, Region: "ap-guangzhou", InstanceID: "lhins-b",
+	}); err != nil {
+		t.Fatalf("二次保存失败（UNIQUE 回归）: %v", err)
+	} else if status != 200 {
+		t.Fatalf("二次保存状态码不符: %d", status)
+	}
+
+	restore := trafficFetchers[trafficProviderTencent]
+	trafficFetchers[trafficProviderTencent] = func(ak, sk, region, instance string) ([]TrafficPackage, error) {
+		if ak != "ak-1" || sk != "sk-1" {
+			t.Fatalf("二次保存应沿用旧凭据: ak=%s", ak)
+		}
+		if region != "ap-guangzhou" || instance != "lhins-b" {
+			t.Fatalf("二次保存应更新地域/实例: region=%s instance=%s", region, instance)
+		}
+		return []TrafficPackage{}, nil
+	}
+	defer func() { trafficFetchers[trafficProviderTencent] = restore }()
+
+	res := m.fetchTraffic(0)
+	if !res.Configured || res.Error != "" {
+		t.Fatalf("查询异常: configured=%v err=%s", res.Configured, res.Error)
+	}
+	// node=0 只允许一行，不能因重复保存产生多行
+	var count int64
+	m.db.Model(&TrafficCloudCfg{}).Where("node_id = ?", 0).Count(&count)
+	if count != 1 {
+		t.Fatalf("node=0 应只有一行，实际 %d", count)
+	}
+}

@@ -107,8 +107,10 @@ export default function DashboardPage() {
       </div> : null}
 
       <Dialog open={model.trafficDlg} onOpenChange={model.setTrafficDlg} title="流量包查询配置" width={520} okText="保存" confirmLoading={model.trafficSaving} onOk={() => void model.saveTraffic()}>
-        {/* 包一层 form：密码字段须在表单内（Chromium 密码表单规范），回车等价于保存 */}
+        {/* 包一层 form：密码字段须在表单内（Chromium 密码表单规范），回车等价于保存；
+            密码表单还须有（可隐藏的）用户名字段，否则控制台告警 */}
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void model.saveTraffic() }}>
+          <input type="text" name="trafficAccount" autoComplete="username" hidden aria-hidden="true" tabIndex={-1} />
           <Alert tone="neutral">填写监控对象（{model.nodeSel === 'local' ? '本机' : '远程节点'}）所在云账号的 API 凭据，仅用于查询轻量服务器流量包。凭据加密存储，不会明文回显。</Alert>
           <FormField label="云服务商" required>
             <SelectField ariaLabel="云服务商" options={TRAFFIC_PROVIDERS.map((p) => ({ value: p.value, label: p.label }))} value={model.trafficForm.provider} onChange={(value) => model.setTrafficForm((f) => ({ ...f, provider: String(value) }))} />

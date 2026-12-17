@@ -36,6 +36,7 @@ import (
 	swasclient "github.com/alibabacloud-go/swas-open-20200601/v2/client"
 	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	"github.com/alibabacloud-go/tea/tea"
+	"gorm.io/gorm/clause"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
 )
@@ -223,24 +224,38 @@ func (m *Module) trafficCfgGet(c *gin.Context) {
 	core.OK(c, view)
 }
 
+// trafficCfgSaveReq POST /dashboard/traffic/config 请求体。
+type trafficCfgSaveReq struct {
+	Node       uint   `json:"node"`
+	Provider   string `json:"provider"`
+	AccessKey  string `json:"access_key"`
+	SecretKey  string `json:"secret_key"`
+	Region     string `json:"region"`
+	InstanceID string `json:"instance_id"`
+}
+
 // trafficCfgSave POST /dashboard/traffic/config：保存/更新云凭据。
 func (m *Module) trafficCfgSave(c *gin.Context) {
-	var req struct {
-		Node       uint   `json:"node"`
-		Provider   string `json:"provider"`
-		AccessKey  string `json:"access_key"`
-		SecretKey  string `json:"secret_key"`
-		Region     string `json:"region"`
-		InstanceID string `json:"instance_id"`
-	}
+	var req trafficCfgSaveReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
+	if status, err := m.upsertTrafficCfg(req); err != nil {
+		core.Err(c, status, err.Error())
+		return
+	}
+	core.OK(c, gin.H{"saved": true})
+}
+
+// upsertTrafficCfg 校验并原子写入配置，返回 (HTTP 状态码, 错误)。
+// 必须用 ON CONFLICT DO UPDATE 而非 Save：node=0 时 GORM 把 0 值主键视为
+// "新记录"恒走 INSERT，同一监控对象第二次保存必撞 node_id 唯一约束
+// （v0.42.225 线上回归：UNIQUE constraint failed: dashboard_traffic_cfgs.node_id）。
+func (m *Module) upsertTrafficCfg(req trafficCfgSaveReq) (int, error) {
 	req.Provider = strings.TrimSpace(req.Provider)
 	if _, ok := trafficProviderLabels[req.Provider]; !ok {
-		core.Err(c, 400, "仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L")
-		return
+		return 400, fmt.Errorf("仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L")
 	}
 	var old TrafficCloudCfg
 	m.db.Where("node_id = ?", req.Node).First(&old)
@@ -253,8 +268,7 @@ func (m *Module) trafficCfgSave(c *gin.Context) {
 		sk = trafficDecrypt(old.SecretKey)
 	}
 	if ak == "" || sk == "" {
-		core.Err(c, 400, "请填写 AccessKey 与 SecretKey")
-		return
+		return 400, fmt.Errorf("请填写 AccessKey 与 SecretKey")
 	}
 	cfg := TrafficCloudCfg{
 		NodeID:     req.Node,
@@ -265,12 +279,11 @@ func (m *Module) trafficCfgSave(c *gin.Context) {
 		InstanceID: strings.TrimSpace(req.InstanceID),
 		UpdatedAt:  time.Now(),
 	}
-	if err := m.db.Save(&cfg).Error; err != nil {
-		core.Err(c, 500, "保存失败："+err.Error())
-		return
+	if err := m.db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&cfg).Error; err != nil {
+		return 500, err
 	}
 	m.invalidateTraffic(req.Node)
-	core.OK(c, gin.H{"saved": true})
+	return 200, nil
 }
 
 // trafficCfgDelete DELETE /dashboard/traffic/config?node=<id|0>：删除配置。
