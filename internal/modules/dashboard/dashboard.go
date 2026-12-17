@@ -17,6 +17,8 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 	"gorm.io/gorm"
 
+	"log/slog"
+
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/modules/node"
 )
@@ -65,10 +67,19 @@ type Module struct {
 	procs    []ProcInfo
 	hostInfo *host.InfoStat
 	db       *gorm.DB // 可选：用于远程节点指标查询
+	// 流量包详情（traffic.go）：查询结果缓存 + AES 密钥
+	trafficMu    sync.Mutex
+	trafficCache map[uint]trafficCacheEntry
 }
 
-func New(db *gorm.DB) *Module {
+func New(db *gorm.DB, dataDir string) *Module {
 	m := &Module{db: db}
+	if dataDir != "" {
+		initTrafficKey(dataDir)
+		if err := db.AutoMigrate(&TrafficCloudCfg{}); err != nil {
+			slog.Warn("流量包配置表迁移失败", "err", err)
+		}
+	}
 	go m.run()
 	go m.runSlow()
 	return m
@@ -153,8 +164,10 @@ func (m *Module) sample() Sample {
 	return s
 }
 
-func (m *Module) Register(api gin.IRouter) {
+func (m *Module) Register(api gin.IRouter, rw gin.IRouter) {
 	api.GET("/dashboard/summary", m.summary)
+	// 流量包详情：查询所有人可读，凭据配置（保存/删除）仅 admin/operator（rw 组）
+	m.registerTraffic(api, rw)
 }
 
 func (m *Module) summary(c *gin.Context) {

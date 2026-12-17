@@ -9,6 +9,7 @@ require (
 	github.com/alibabacloud-go/cdn-20180510/v5 v5.2.2
 	github.com/alibabacloud-go/darabonba-openapi/v2 v2.2.5
 	github.com/alibabacloud-go/esa-20240910/v2 v2.48.0
+	github.com/alibabacloud-go/swas-open-20200601/v2 v2.1.1
 	github.com/alibabacloud-go/tea v1.5.4
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.18
@@ -36,6 +37,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.10
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.230
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/dnspod v1.3.131
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/lighthouse v1.3.228
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/ssl v1.3.206
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/teo v1.3.230
 	github.com/volcengine/volcengine-go-sdk v1.2.66

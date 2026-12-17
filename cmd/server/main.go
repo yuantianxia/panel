@@ -252,8 +252,8 @@ func main() {
 	runtimeMod.Register(protected)
 
 	// P2 模块
-	dash := dashboard.New(db)
-	dash.Register(protected)
+	dash := dashboard.New(db, cfg.DataDir)
+	dash.Register(protected, protectedRW)
 	// NET-OPT P1-3（A11）：远程节点告警指标改读节点模块内存快照，
 	// 不再每轮对每节点查一次 node_metrics
 	alertMod := alert.New(db, dash, func(nodeID uint) (cpu, mem, load1 float64, ok bool) {

@@ -1,11 +1,11 @@
-import { Cpu, Database, MemoryStick, Monitor, Smartphone, TrendingUp } from 'lucide-react'
+import { Cpu, Database, MemoryStick, Monitor, Package, RefreshCw, Smartphone, TrendingUp } from 'lucide-react'
 import { AppBindDialog } from '../../components/AppBindDialog'
-import { Button, DataTable, PageHeader, Panel, SelectField, StatCard, StatusPill, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, DataTable, Dialog, FormField, Input, PageHeader, Panel, Progress, SelectField, StatCard, StatusPill, type DataTableColumn } from '../../components/kit'
 import { EChart, lineChartOption, networkChartOption } from '../../components/kit/EChart'
 import { themeStore } from '../../app/stores/theme'
 import { useStore } from '../../app/stores/react'
 import { fmtBytes, fmtDuration, fmtTime } from '../../utils'
-import { useDashboardModel, type DiskRow, type ProcessRow } from './useDashboardModel'
+import { useDashboardModel, TRAFFIC_PROVIDERS, type DiskRow, type ProcessRow, type TrafficPackage } from './useDashboardModel'
 
 const fix = (value?: number) => value == null ? '-' : value.toFixed(1)
 
@@ -26,6 +26,22 @@ export default function DashboardPage() {
     { key: 'mem', header: '内存%', width: 100, align: 'end', cell: (row) => <span className="font-mono">{row.mem_pct.toFixed(1)}</span> }
   ]
   const monitorOptions = [{ value: 'local', label: '本机（面板所在服务器）' }, ...model.remoteNodes.map((node) => ({ value: String(node.node.id), label: `${node.node.name}${node.online ? '' : '（离线）'}` }))]
+
+  // ---- 流量包详情卡片 ----
+  const trafficPct = (pkg: TrafficPackage) => pkg.total > 0 ? Math.min(100, Math.round((pkg.used / pkg.total) * 100)) : 0
+  const trafficColor = (pkg: TrafficPackage) => {
+    const pct = trafficPct(pkg)
+    return pct > 90 ? 'danger' : pct > 75 ? 'warning' : 'accent'
+  }
+  const trafficPeriod = (pkg: TrafficPackage) => {
+    const start = pkg.start_time ? new Date(pkg.start_time) : null
+    const end = pkg.end_time ? new Date(pkg.end_time) : null
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) return ''
+    return `${fmt(start)} ~ ${fmt(end)}`
+  }
+  const trafficStatus = (pkg: TrafficPackage) => pkg.status === 'NETWORK_NORMAL' ? { tone: 'ok' as const, text: '正常' } : pkg.status ? { tone: 'warn' as const, text: pkg.status } : null
+  const trafficProviderMeta = TRAFFIC_PROVIDERS.find((p) => p.value === model.trafficForm.provider)
 
   return (
     <main className="flex min-w-0 flex-col gap-4">
@@ -55,10 +71,66 @@ export default function DashboardPage() {
         <Panel title="网络流量" description="下载 / 上传 每秒速率" icon={TrendingUp}><EChart label="网络流量走势" option={netOption} /></Panel>
       </div>
 
+      <Panel title="流量包详情" description={model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'} icon={Package}
+        actions={<div className="flex items-center gap-2"><Button size="sm" type="text" icon={RefreshCw} onClick={() => void model.refreshTraffic()} aria-label="刷新流量包">刷新</Button><Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button></div>}>
+        {!model.traffic || !model.traffic.configured ? (
+          <Alert tone="neutral">未配置流量包查询：点击「配置」填写监控对象所在云账号的 AccessKey/SecretKey（当前仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L）。{model.traffic?.error ? <br /> : null}{model.traffic?.error || ''}</Alert>
+        ) : model.traffic.error ? (
+          <Alert tone="warn"><span className="whitespace-pre-wrap">{model.traffic.error}</span></Alert>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {model.traffic.region || model.traffic.instance_id ? <p className="text-xs text-muted">{model.traffic.provider_label} · {model.traffic.region || '-'} · {model.traffic.instance_id || '-'} · 更新于 {fmtTime(model.traffic.checked_at)}</p> : null}
+            {model.traffic.packages.map((pkg, idx) => {
+              const st = trafficStatus(pkg)
+              return (
+                <div key={`${pkg.name}-${idx}`} className="flex min-w-0 flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium text-foreground">{pkg.name || '流量包'}</span>{st ? <StatusPill label={st.text} tone={st.tone} /> : null}</div>
+                    <span className="font-mono text-xs text-muted">已用 {fmtBytes(pkg.used)} / 总量 {fmtBytes(pkg.total)}</span>
+                  </div>
+                  <Progress value={trafficPct(pkg)} color={trafficColor(pkg)} />
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 text-xs text-muted">
+                    <span>剩余 {fmtBytes(pkg.remaining)}{pkg.overflow > 0 ? ` · 超额 ${fmtBytes(pkg.overflow)}` : ''}</span>
+                    {trafficPeriod(pkg) ? <span>{trafficPeriod(pkg)}</span> : null}
+                  </div>
+                </div>
+              )
+            })}
+            {model.traffic.packages.length === 0 ? <Alert tone="neutral">云账号下未查询到流量包数据（实例可能为按流量计费或无套餐流量包）。</Alert> : null}
+          </div>
+        )}
+      </Panel>
+
       {!model.remote ? <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <Panel title="磁盘" description={model.diskDesc} icon={Database} flush><DataTable columns={diskColumns} rows={model.disks} rowKey={(row) => row.mount} emptyTitle="未检测到磁盘信息" ariaLabel="磁盘用量" /></Panel>
         <Panel title="CPU 占用 Top 进程" description="按当前占用排序" icon={Cpu} flush><DataTable columns={processColumns} rows={model.procs} rowKey={(row) => String(row.pid)} emptyTitle="暂无进程数据" ariaLabel="Top 进程" /></Panel>
       </div> : null}
+
+      <Dialog open={model.trafficDlg} onOpenChange={model.setTrafficDlg} title="流量包查询配置" width={520} okText="保存" confirmLoading={model.trafficSaving} onOk={() => void model.saveTraffic()}>
+        <div className="flex flex-col gap-3">
+          <Alert tone="neutral">填写监控对象（{model.nodeSel === 'local' ? '本机' : '远程节点'}）所在云账号的 API 凭据，仅用于查询轻量服务器流量包。凭据加密存储，不会明文回显。</Alert>
+          <FormField label="云服务商" required>
+            <SelectField ariaLabel="云服务商" options={TRAFFIC_PROVIDERS.map((p) => ({ value: p.value, label: p.label }))} value={model.trafficForm.provider} onChange={(value) => model.setTrafficForm((f) => ({ ...f, provider: String(value) }))} />
+          </FormField>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField label="AccessKey" required help={model.traffic?.configured ? '已保存过凭据，留空沿用旧值' : '云厂商 API 访问密钥 AK'}>
+              <Input value={model.trafficForm.access_key} onChange={(value) => model.setTrafficForm((f) => ({ ...f, access_key: value }))} placeholder="AccessKey" autoComplete="off" />
+            </FormField>
+            <FormField label="SecretKey" required help="云厂商 API 访问密钥 SK；留空沿用旧值">
+              <Input type="password" value={model.trafficForm.secret_key} onChange={(value) => model.setTrafficForm((f) => ({ ...f, secret_key: value }))} placeholder="SecretKey" autoComplete="new-password" />
+            </FormField>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField label="地域 ID" help={trafficProviderMeta?.regionHelp}>
+              <Input value={model.trafficForm.region} onChange={(value) => model.setTrafficForm((f) => ({ ...f, region: value }))} placeholder="如 cn-hangzhou" />
+            </FormField>
+            <FormField label="实例 ID" help={trafficProviderMeta?.instanceHelp}>
+              <Input value={model.trafficForm.instance_id} onChange={(value) => model.setTrafficForm((f) => ({ ...f, instance_id: value }))} />
+            </FormField>
+          </div>
+          {model.nodeSel === 'local' ? <div><Button size="sm" type="text" loading={model.trafficDetecting} onClick={() => void model.detectTraffic()}>自动探测（本机元数据）</Button></div> : <Alert tone="neutral">远程节点无法自动探测：请手动填写服务商、地域与实例 ID。</Alert>}
+        </div>
+      </Dialog>
 
       <AppBindDialog open={model.bindDlg} onOpenChange={model.setBindDlg} />
     </main>
