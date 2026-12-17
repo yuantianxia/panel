@@ -623,7 +623,8 @@ func huaweiTrafficPkgIDs(s hwSigner, region, domainID, instance string) ([]strin
 	if region != "" {
 		q.Set("region_id", region)
 	}
-	endpoint := "https://rms." + region + ".myhuaweicloud.com"
+	// RMS 为全局服务，endpoint 不带地域子域（对齐官方 SDK rms/v1/region），地域经 region_id 参数过滤
+	endpoint := "https://rms.myhuaweicloud.com"
 	body, err := s.do(http.MethodGet, endpoint,
 		"/v1/resource-manager/domains/"+domainID+"/all-resources", q, nil)
 	if err != nil {
