@@ -3,9 +3,10 @@
 //   - MX 优先级：阿里云/腾讯云/百度/京东走独立参数，值只存域名；
 //     华为/火山/Route53 把 "优先级 域名" 放在记录值字符串里；
 //     Cloudflare 走 Priority 参数。
-//   - SRV：阿里云/腾讯云/华为/Route53 值为 "优先级 权重 端口 目标"；
+//   - SRV：阿里云/腾讯云/华为/Route53/火山 值为 "优先级 权重 端口 目标"；
+//     京东云 优先级/端口走独立字段，值存 "权重 目标"；
 //     Azure/Cloudflare 为结构化字段。
-//   - CAA：字符串型（'0 issue "ca.com"'）除 Azure/Cloudflare 结构化。
+//   - CAA：字符串型（'0 issue "ca.com"'，火山/京东直传）除 Azure/Cloudflare 结构化。
 //   - URL 转发：阿里云 REDIRECT_URL/FORWARD_URL，腾讯云 URL/URL1。
 //   - TXT：Route53 值需带引号，其余原样。
 package dns
@@ -34,6 +35,9 @@ var mxPriorityParamProviders = map[string]bool{
 // SRV/CAA 使用结构化字段的服务商（其余为字符串 RFC 格式直传）。
 var structuredRecordProviders = map[string]bool{"azure": true, "cloudflare": true}
 
+// SRV 优先级/端口走独立字段的服务商（值只存 "权重 目标"，京东云 AddRR 模型 MxPriority/Port 注释如此定义）。
+var srvPortProviders = map[string]bool{"jdcloud": true}
+
 // translateOut 规范 (类型, 值) → 服务商侧表示。
 func translateOut(providerID, rtype, value string) (providerOut, error) {
 	out := providerOut{Type: providerType(providerID, rtype), Value: value}
@@ -58,8 +62,11 @@ func translateOut(providerID, rtype, value string) (providerOut, error) {
 			if structuredRecordProviders[providerID] {
 				out.Priority, out.Weight, out.Port = p, w, pt
 				out.Value = parts[3]
+			} else if srvPortProviders[providerID] {
+				out.Priority, out.Weight, out.Port = p, w, pt
+				out.Value = fmt.Sprintf("%d %s", w, parts[3])
 			}
-			// 字符串型服务商：值保持 "优先级 权重 端口 目标" 原样
+			// 其余字符串型服务商：值保持 "优先级 权重 端口 目标" 原样
 		}
 	case "CAA":
 		parts := splitQuoted(value)

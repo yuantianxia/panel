@@ -127,8 +127,10 @@ func FindProvider(id string) *providerSpec {
 }
 
 // PROVIDER_TYPES 各服务商支持的规范记录类型（canonical，见 recordtype.go）。
-// SRV/CAA/PTR/URL/HTTPS/SVCB 各家 API 能力差异大，按 SDK 实测能力启用：
-// 百度/京东/火山的 SRV 与 CAA 记录值格式无法从官方文档稳定确认，保守不启用。
+// SRV/CAA/PTR/URL/HTTPS/SVCB 各家 API 能力差异大，按 SDK/官方文档核实启用：
+// 火山 SRV/CAA 值内嵌直传（官方解析记录类型文档含两者）；京东 SRV 拆 MxPriority/Port
+// 独立字段、CAA 全串直传（SDK AddRR 模型注释 + 官方记录类型清单）；百度 SRV 文档
+// 自相矛盾（一处列 SRV、两处仅 6 类）且 CAA 全部清单无，保守不启用。
 var PROVIDER_TYPES = map[string][]string{
 	"aliyun":       {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "REDIRECT_URL", "FORWARD_URL"},
 	"tencentcloud": {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "REDIRECT_URL", "FORWARD_URL"},
@@ -137,8 +139,8 @@ var PROVIDER_TYPES = map[string][]string{
 	"route53":      {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB"},
 	"cloudflare":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA", "PTR", "HTTPS", "SVCB"},
 	"baiducloud":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
-	"volcengine":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
-	"jdcloud":      {"A", "AAAA", "CNAME", "TXT", "MX", "NS"},
+	"volcengine":   {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA"},
+	"jdcloud":      {"A", "AAAA", "CNAME", "TXT", "MX", "NS", "SRV", "CAA"},
 }
 
 // supportedType 服务商是否支持该规范记录类型。

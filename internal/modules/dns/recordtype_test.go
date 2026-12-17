@@ -159,6 +159,25 @@ func TestTranslateOut(t *testing.T) {
 	if tr.Priority != 10 || tr.Weight != 60 || tr.Port != 5060 || tr.Value != "sip.example.com" {
 		t.Fatalf("cloudflare SRV: %+v", tr)
 	}
+	// 火山 SRV/CAA：值内嵌直传，与规范格式一致
+	tr, _ = translateOut("volcengine", "SRV", "0 3 3000 sipserver.example.com")
+	if tr.Value != "0 3 3000 sipserver.example.com" || tr.Priority != 0 || tr.Port != 0 {
+		t.Fatalf("volcengine SRV: %+v", tr)
+	}
+	tr, _ = translateOut("volcengine", "CAA", `0 issue "letsencrypt.org"`)
+	if tr.Value != `0 issue "letsencrypt.org"` || tr.Tag != "" {
+		t.Fatalf("volcengine CAA: %+v", tr)
+	}
+	// 京东 SRV：优先级/端口独立字段，值存 "权重 目标"
+	tr, _ = translateOut("jdcloud", "SRV", "10 60 5060 sip.example.com")
+	if tr.Priority != 10 || tr.Weight != 60 || tr.Port != 5060 || tr.Value != "60 sip.example.com" {
+		t.Fatalf("jdcloud SRV: %+v", tr)
+	}
+	// 京东 CAA：全串直传
+	tr, _ = translateOut("jdcloud", "CAA", `0 issue "letsencrypt.org"`)
+	if tr.Value != `0 issue "letsencrypt.org"` || tr.Priority != 0 {
+		t.Fatalf("jdcloud CAA: %+v", tr)
+	}
 	// CAA 拆字段
 	tr, _ = translateOut("azure", "CAA", `0 issue "letsencrypt.org"`)
 	if tr.Priority != 0 || tr.Tag != "issue" || tr.Value != "letsencrypt.org" {
@@ -188,8 +207,15 @@ func TestProviderTypeRegistry(t *testing.T) {
 	if !supportedType("aliyun", "SRV") || !supportedType("aliyun", "redirect_url") {
 		t.Fatal("aliyun should support SRV/REDIRECT_URL")
 	}
-	if supportedType("huaweicloud", "PTR") || supportedType("baiducloud", "SRV") {
-		t.Fatal("huawei PTR / baidu SRV should be disabled")
+	if supportedType("huaweicloud", "PTR") || supportedType("baiducloud", "SRV") || supportedType("baiducloud", "CAA") {
+		t.Fatal("huawei PTR / baidu SRV+CAA should be disabled")
+	}
+	// v0.42.233：火山 SRV/CAA 值内嵌直传（官方文档确认）；京东 SRV 拆 MxPriority/Port、CAA 全串直传
+	if !supportedType("volcengine", "SRV") || !supportedType("volcengine", "CAA") {
+		t.Fatal("volcengine should support SRV/CAA")
+	}
+	if !supportedType("jdcloud", "SRV") || !supportedType("jdcloud", "CAA") {
+		t.Fatal("jdcloud should support SRV/CAA")
 	}
 	if !supportedType("route53", "HTTPS") || !supportedType("cloudflare", "SVCB") {
 		t.Fatal("route53/cloudflare should support HTTPS/SVCB")

@@ -89,8 +89,20 @@ func (p *jdProvider) ListRecords(zone string) ([]Record, error) {
 		}
 		for _, r := range resp.Result.DataList {
 			value := strings.TrimSpace(r.HostValue)
-			if strings.EqualFold(r.Type, "MX") {
+			switch {
+			case strings.EqualFold(r.Type, "MX"):
 				value = canonicalMX(value, r.MxPriority)
+			case strings.EqualFold(r.Type, "SRV"):
+				// 京东 SRV：优先级/端口独立字段，值存 "权重 目标"（或仅目标）；完整 4 段则原样
+				if f := strings.Fields(value); len(f) < 4 {
+					weight, target := r.Weight, value
+					if len(f) == 2 {
+						if w, ok := validUint(f[0], 65535); ok {
+							weight, target = w, f[1]
+						}
+					}
+					value = canonicalSRV(r.MxPriority, weight, r.Port, target)
+				}
 			}
 			out = append(out, Record{
 				ID:    fmt.Sprintf("%d", r.Id),
@@ -126,6 +138,10 @@ func (p *jdProvider) CreateRecord(zone, sub, rtype, value string, ttl int) (stri
 		prio := tr.Priority
 		rr.MxPriority = &prio
 	}
+	if tr.Port > 0 {
+		port := tr.Port
+		rr.Port = &port
+	}
 	resp, err := p.c.AddRR(apis.NewAddRRRequest(jdDNSRegion, fmt.Sprintf("%d", did), &rr))
 	if err != nil {
 		return "", jdErr("创建解析记录", err)
@@ -160,6 +176,10 @@ func (p *jdProvider) UpdateRecord(zone, recordID, sub, rtype, value string, ttl 
 	if tr.Priority > 0 {
 		prio := tr.Priority
 		rr.MxPriority = &prio
+	}
+	if tr.Port > 0 {
+		port := tr.Port
+		rr.Port = &port
 	}
 	if _, err := p.c.UpdateRR(apis.NewUpdateRRRequest(jdDNSRegion, fmt.Sprintf("%d", did), &rr)); err != nil {
 		return jdErr("更新解析记录", err)
