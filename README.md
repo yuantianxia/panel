@@ -74,6 +74,18 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh |
 
 通过管道执行时参数写在 `bash -s --` 之后，例如 `curl -fsSL <install.sh 地址> | bash -s -- --listen :8080`。已安装的面板也可以在「系统设置 → 面板版本」中在线升级。
 
+### Google ACME 网关
+
+Google Trust Services 正式目录使用 `https://acme.hanyuxin.cv/google`。签发程序会经 Worker 的 `/relay` 转发 Google nonce、账户和订单请求，同时保留 Google 的 JWS URL。Worker 的 `RELAY_TOKEN` 必须与面板服务环境变量 `ACME_RELAY_TOKEN` 相同。
+
+systemd 安装默认读取 `/opt/clupanel/acme-relay.env`。文件权限设为 `600`，内容格式如下：
+
+```ini
+ACME_RELAY_TOKEN=<与 Worker RELAY_TOKEN 相同的值>
+```
+
+已安装的服务若尚未配置该环境文件，在 `clupanel` systemd drop-in 中加入 `EnvironmentFile=-/opt/clupanel/acme-relay.env`，再执行 `systemctl daemon-reload` 和 `systemctl restart clupanel`。Google EAB KeyID 与 HMAC Key 仍在证书签发页面填写。
+
 ## 内置证书链
 
 ```text

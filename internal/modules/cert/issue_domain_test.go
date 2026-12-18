@@ -8,6 +8,36 @@ import (
 	"testing"
 )
 
+func TestGoogleRelayDirectoryUsesExistingAccountFiles(t *testing.T) {
+	directKey, directRegistration := accountFiles(googleACMEDirectoryURL)
+	relayKey, relayRegistration := accountFiles(googleRelayOrigin + "/google")
+	if directKey != relayKey || directRegistration != relayRegistration {
+		t.Fatalf("Google relay must reuse the existing account files: direct=(%s, %s) relay=(%s, %s)",
+			directKey, directRegistration, relayKey, relayRegistration)
+	}
+}
+
+func TestGoogleRelayDirectoryRecognition(t *testing.T) {
+	for _, raw := range []string{
+		googleRelayOrigin + "/google",
+		googleRelayOrigin + "/acme/google/directory",
+	} {
+		if !isGoogleRelayDirectory(raw) {
+			t.Errorf("expected Google relay directory %q to be recognized", raw)
+		}
+	}
+	for _, raw := range []string{
+		"http://acme.hanyuxin.cv/google",
+		"https://acme.hanyuxin.cv/google/",
+		"https://acme.hanyuxin.cv/google?next=/directory",
+		"https://example.com/google",
+	} {
+		if isGoogleRelayDirectory(raw) {
+			t.Errorf("expected %q not to be recognized as Google relay directory", raw)
+		}
+	}
+}
+
 // DNS-01 凭据不可用拦截：CLOUD-08 引用制 DNS-01 证书续期时账户凭据读取失败且无
 // 签发时快照，renewDnsCfg 返回 nil——此前不拦截会退化走 HTTP-01：泛域名 HTTP-01
 // 必败，且 nginx 80 让位白折腾。issueDomains 入口必须显式拒绝而非静默退化。
@@ -32,7 +62,7 @@ func TestIssueDomainsRejectsDNS01WithoutCredentials(t *testing.T) {
 }
 
 // 自定义 ACME 目录（ca=custom）：目录 URL 预检校验；目录地址真实接入 lego
-//（TLS 私有证书测试服务收到请求 = skip-verify 生效且 URL 传递到位）。
+// （TLS 私有证书测试服务收到请求 = skip-verify 生效且 URL 传递到位）。
 func TestIssueDomainsCustomCADir(t *testing.T) {
 	m := New(nil, t.TempDir())
 	// 预检：空/非法目录 URL 直接拒绝，不触网不进让位

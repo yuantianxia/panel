@@ -47,8 +47,8 @@ import (
 	"github.com/go-acme/lego/v4/providers/dns/baiducloud"
 	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
 	"github.com/go-acme/lego/v4/providers/dns/desec"
-	"github.com/go-acme/lego/v4/providers/dns/duckdns"
 	"github.com/go-acme/lego/v4/providers/dns/dnspod"
+	"github.com/go-acme/lego/v4/providers/dns/duckdns"
 	"github.com/go-acme/lego/v4/providers/dns/gandiv5"
 	"github.com/go-acme/lego/v4/providers/dns/gcloud"
 	"github.com/go-acme/lego/v4/providers/dns/godaddy"
@@ -78,22 +78,22 @@ var domainRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0
 var domainDirRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
 
 type certMeta struct {
-	Domains      []string  `json:"domains"`
-	Source       string    `json:"source"` // upload | acme
-	Email        string    `json:"email,omitempty"`
-	Staging      bool      `json:"staging,omitempty"`
-	CA           string    `json:"ca,omitempty"`     // ACME CA（letsencrypt/zerossl/google/sslcom/litessl/custom）
-	CADir        string    `json:"ca_dir,omitempty"` // 自定义 ACME 目录 URL（仅 ca=custom，续期沿用）
-	Challenge    string    `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
-	EABKid       string    `json:"eab_kid,omitempty"` // EAB KeyID（续期沿用）
-	EABHmac      string    `json:"eab_hmac,omitempty"`
-	DNSProvider  string             `json:"dns_provider,omitempty"`
-	DNSAPIKey    string             `json:"dns_api_key,omitempty"`
-	DNSAPISecret string             `json:"dns_api_secret,omitempty"`
-	DNSFields    map[string]string  `json:"dns_fields,omitempty"`
+	Domains      []string          `json:"domains"`
+	Source       string            `json:"source"` // upload | acme
+	Email        string            `json:"email,omitempty"`
+	Staging      bool              `json:"staging,omitempty"`
+	CA           string            `json:"ca,omitempty"`        // ACME CA（letsencrypt/zerossl/google/sslcom/litessl/custom）
+	CADir        string            `json:"ca_dir,omitempty"`    // 自定义 ACME 目录 URL（仅 ca=custom，续期沿用）
+	Challenge    string            `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
+	EABKid       string            `json:"eab_kid,omitempty"`   // EAB KeyID（续期沿用）
+	EABHmac      string            `json:"eab_hmac,omitempty"`
+	DNSProvider  string            `json:"dns_provider,omitempty"`
+	DNSAPIKey    string            `json:"dns_api_key,omitempty"`
+	DNSAPISecret string            `json:"dns_api_secret,omitempty"`
+	DNSFields    map[string]string `json:"dns_fields,omitempty"`
 	// DnsAccountID「域名解析」模块账户引用（CLOUD-08）：非 0 时续期运行时取
 	// 当前凭据（账户轮换后继续续期）；存量证书（仅快照）回退旧字段不中断。
-	DnsAccountID uint               `json:"dns_account_id,omitempty"`
+	DnsAccountID uint `json:"dns_account_id,omitempty"`
 	// PanelTLS 该证书是面板 HTTPS 当前使用的证书（系统设置页签发）：自动续期成功后
 	// 经 panelHook 回写面板证书文件，TLS 握手按 mtime 动态加载，无需重启即生效。
 	PanelTLS bool      `json:"panel_tls,omitempty"`
@@ -131,22 +131,22 @@ func writeRenewState(dir string, st RenewState) {
 
 // Info 对外展示的证书信息。
 type Info struct {
-	Domain    string    `json:"domain"`
-	Domains   []string  `json:"domains"`
-	NotBefore time.Time `json:"not_before"`
-	NotAfter  time.Time `json:"not_after"`
-	DaysLeft  int       `json:"days_left"`
-	Source    string    `json:"source"`
-	CA        string    `json:"ca,omitempty"`        // ACME CA id（letsencrypt/zerossl/...）
-	Challenge string    `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01
-	Staging   bool      `json:"staging,omitempty"`   // 测试环境签发（不受信任）
-	PanelTLS  bool      `json:"panel_tls,omitempty"` // 面板 HTTPS 托管证书
-	AutoRenew bool      `json:"auto_renew"`          // ACME 签发 → 到期自动续期
-	IssuedAt  time.Time `json:"issued_at,omitempty"` // 最近一次签发/续期时间
-	Renew     *RenewState `json:"renew,omitempty"`   // 最近续期尝试状态（ACME 证书）
-	BoundSites []string `json:"bound_sites,omitempty"` // 引用该证书的站点名
-	CertPath  string    `json:"cert_path"`           // 绝对路径（nginx 反代引用）
-	KeyPath   string    `json:"key_path"`
+	Domain     string      `json:"domain"`
+	Domains    []string    `json:"domains"`
+	NotBefore  time.Time   `json:"not_before"`
+	NotAfter   time.Time   `json:"not_after"`
+	DaysLeft   int         `json:"days_left"`
+	Source     string      `json:"source"`
+	CA         string      `json:"ca,omitempty"`          // ACME CA id（letsencrypt/zerossl/...）
+	Challenge  string      `json:"challenge,omitempty"`   // http01 | tlsalpn01 | dns01
+	Staging    bool        `json:"staging,omitempty"`     // 测试环境签发（不受信任）
+	PanelTLS   bool        `json:"panel_tls,omitempty"`   // 面板 HTTPS 托管证书
+	AutoRenew  bool        `json:"auto_renew"`            // ACME 签发 → 到期自动续期
+	IssuedAt   time.Time   `json:"issued_at,omitempty"`   // 最近一次签发/续期时间
+	Renew      *RenewState `json:"renew,omitempty"`       // 最近续期尝试状态（ACME 证书）
+	BoundSites []string    `json:"bound_sites,omitempty"` // 引用该证书的站点名
+	CertPath   string      `json:"cert_path"`             // 绝对路径（nginx 反代引用）
+	KeyPath    string      `json:"key_path"`
 }
 
 type Module struct {
@@ -384,9 +384,11 @@ func (m *Module) lockDomain(domain string) func() {
 
 // afterCertChain 证书落盘后的链路同步（尽力而为，失败仅记日志不阻断）：
 // ① 证书绑定站点的引擎 reload——经 websrv 统一协调边界（CLOUD-07）：与站点
-//    编辑/日志格式升级全局串行；校验失败不 reload，运行中的旧配置继续服务；
-//    reload 失败且引擎明确未运行 → 自动 start 恢复（启动即读磁盘配置，等效
-//    reload；2026-12-09 现场曾因 reload 失败被当"未运行属正常"忽略而停摆）；
+//
+//	编辑/日志格式升级全局串行；校验失败不 reload，运行中的旧配置继续服务；
+//	reload 失败且引擎明确未运行 → 自动 start 恢复（启动即读磁盘配置，等效
+//	reload；2026-12-09 现场曾因 reload 失败被当"未运行属正常"忽略而停摆）；
+//
 // ② 引用该证书的站点若已接入恒枢云 CDN，自动把新证书推送绑定到边缘。
 func (m *Module) afterCertChain(certDir string) {
 	for _, name := range m.certBoundEngines(filepath.Join(certDir, "fullchain.pem")) {
@@ -479,7 +481,7 @@ type dnsCfg struct {
 	Provider  string            `json:"provider"` // alidns | dnspod | cloudflare | tencentcloud | ... 见 DNS_PROVIDERS
 	APIKey    string            `json:"api_key"`  // 旧字段（兼容），并入 Fields
 	APISecret string            `json:"api_secret"`
-	Fields    map[string]string `json:"fields"`   // 各服务商凭据（key 见 DNS_PROVIDERS 元数据）
+	Fields    map[string]string `json:"fields"` // 各服务商凭据（key 见 DNS_PROVIDERS 元数据）
 	// AccountID「域名解析」模块账户引用（CLOUD-08）：非 0 时 meta 记录引用而非
 	// 仅快照——续期运行时取当前凭据，账户轮换后继续可用，不依赖长期明文副本。
 	AccountID uint `json:"account_id,omitempty"`
@@ -503,12 +505,12 @@ func (c *dnsCfg) fieldsMap() map[string]string {
 // ---- ACME CA 注册表：多 CA 免费证书（lego 支持任意 ACME 目录）----
 
 type caSpec struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Dir        string `json:"-"`
-	DirStage   string `json:"-"` // 空 = 无测试环境
-	EAB        string `json:"eab"` // required | optional | ""（不需要）
-	Doc        string `json:"doc,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Dir      string `json:"-"`
+	DirStage string `json:"-"`   // 空 = 无测试环境
+	EAB      string `json:"eab"` // required | optional | ""（不需要）
+	Doc      string `json:"doc,omitempty"`
 }
 
 // CA_PROVIDERS 免费 ACME CA（目录 URL 与 lego 官方常量一致）。
@@ -517,15 +519,15 @@ var CA_PROVIDERS = []caSpec{
 		DirStage: "https://acme-staging-v02.api.letsencrypt.org/directory", EAB: ""},
 	{ID: "zerossl", Name: "ZeroSSL", Dir: "https://acme.zerossl.com/v2/DV90", EAB: "optional",
 		Doc: "EAB 可选：不填时以邮箱直接注册；可在 ZeroSSL 开发者面板生成 EAB 提升配额"},
-	{ID: "google", Name: "Google Trust Services", Dir: "https://dv.acme-v02.api.pki.goog/directory",
+	{ID: "google", Name: "Google Trust Services", Dir: "https://acme.hanyuxin.cv/google",
 		DirStage: "https://dv.acme-v02.test-api.pki.goog/directory", EAB: "required",
-		Doc: "需在 GCP「证书管理器 → ACME 账号」获取 EAB KeyID 与 HMAC Key"},
+		Doc: "经 ACME 网关转发；需在 GCP「证书管理器 → ACME 账号」获取 EAB KeyID 与 HMAC Key"},
 	{ID: "sslcom", Name: "SSL.com（免费 90 天 DV）", Dir: "https://acme.ssl.com/sslcom-dv/directory", EAB: "optional",
 		Doc: "EAB 可选：首次注册后 SSL.com 会邮件发送 EAB 凭据，填入可关联账户；需在 SSL.com 完善账单资料"},
 	{ID: "litessl", Name: "LiteSSL（亚数 TrustAsia 免费 DV）", Dir: "https://acme.litessl.com/acme/v2/directory", EAB: "required",
 		Doc: "需在 FreeSSL.cn「证书自动化 → ACME 账户管理」获取 EAB KeyID 与 HMAC Key"},
 	{ID: "custom", Name: "自定义 ACME 目录", EAB: "optional",
-		Doc: "填入自建/私有 ACME 服务的 directory 地址（step-ca、certify、ACME-Server-UI 等）；服务用私有 TLS 证书时自动跳过校验；EAB 视服务而定"},
+		Doc: "填入自建/私有 ACME 服务的 directory 地址；Google 网关地址 https://acme.hanyuxin.cv/google 也可在此使用；EAB 视服务而定"},
 }
 
 // FindCA 按 ID 取 CA 定义（空/未知回退 Let's Encrypt）。
@@ -1011,6 +1013,7 @@ func (u *acmeUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
 // 文件名（存量账户无缝续用）；letsencrypt staging 与其他所有目录按目录 URL
 // 哈希命名。
 func accountFiles(dirURL string) (string, string) {
+	dirURL = canonicalACMEDirectoryURL(dirURL)
 	if dirURL == "https://acme-v02.api.letsencrypt.org/directory" {
 		return "account.key", "account.json"
 	}
@@ -1229,6 +1232,13 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			return "", err
 		}
 	}
+	relayToken := ""
+	if isGoogleRelayDirectory(effDir) {
+		relayToken = strings.TrimSpace(os.Getenv(googleRelayTokenEnv))
+		if relayToken == "" {
+			return "", fmt.Errorf("%s 未配置，无法通过 Google ACME 网关签发", googleRelayTokenEnv)
+		}
+	}
 	// CLOUD-16：账户加载/注册/保存全程串行——并发首次创建会分叉账户身份
 	//（仅在写 json 时加锁不能恢复已分叉的身份）；锁不含后续证书签发。
 	acmeMu.Lock()
@@ -1242,11 +1252,18 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	// 自建/私有 ACME 服务常用私有根签发的 TLS 证书（step-ca 等），系统信任库
 	// 不含其根——管理员显式配置的目录地址，跳过校验避免不可用（ACME 协议本身
 	// 由 JWS 账户密钥与订单防篡改）。
-	if spec.ID == "custom" {
+	if spec.ID == "custom" && !isGoogleRelayDirectory(effDir) {
 		if tr, ok := cfg.HTTPClient.Transport.(*http.Transport); ok {
 			tr = tr.Clone()
 			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 			cfg.HTTPClient.Transport = tr
+		}
+	}
+	if relayToken != "" {
+		cfg.HTTPClient, err = withGoogleACMERelay(cfg.HTTPClient, relayToken)
+		if err != nil {
+			acmeMu.Unlock()
+			return "", err
 		}
 	}
 	// 证书私钥统一 RSA-4096：规避 P-256 潜在密码学安全风险（Chrome 拟自 2027-03-15 起
@@ -1407,14 +1424,14 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 
 func (m *Module) issue(c *gin.Context) {
 	var req struct {
-		Domains      []string `binding:"required"`
-		Email        string   `binding:"required,email"`
-		Staging      bool     `json:"staging"`
-		CA           string   `json:"ca"` // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
-		CADir        string   `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
-		EABKid       string   `json:"eab_kid"`
-		EABHmac      string   `json:"eab_hmac"`
-		Challenge    string   `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
+		Domains      []string          `binding:"required"`
+		Email        string            `binding:"required,email"`
+		Staging      bool              `json:"staging"`
+		CA           string            `json:"ca"`     // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
+		CADir        string            `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
+		EABKid       string            `json:"eab_kid"`
+		EABHmac      string            `json:"eab_hmac"`
+		Challenge    string            `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
 		DNSProvider  string            `json:"dns_provider"`
 		DNSAPIKey    string            `json:"dns_api_key"`
 		DNSAPISecret string            `json:"dns_api_secret"`
@@ -1736,7 +1753,7 @@ func (m *Module) renewDomains(info Info, meta certMeta) (string, error) {
 // tryRenew 对单张 ACME 证书做一次续期尝试（带状态持久化与节流）。
 // attempted=false 表示被节流跳过；err 非空表示尝试了但失败。
 // force=true 供手动续期使用：用户显式点击即明确意图，绕过成功去重与失败退避
-//（否则节流窗口内的手动续期会"假成功"——未尝试却返回成功提示）。
+// （否则节流窗口内的手动续期会"假成功"——未尝试却返回成功提示）。
 // 不持按域锁进入签发：saveCert 内部自带 lockDomain（不可重入），并发手动+
 // 自动续期由 certIntents 语义收敛（新意图覆盖旧结果）；状态文件为 tmp+rename
 // 原子写，并发写互不损坏。
@@ -1856,20 +1873,20 @@ type preflightPort struct {
 
 // preflightDomain 单个域名/IP 的预检结论。
 type preflightDomain struct {
-	Domain           string `json:"domain"`
-	IsIP             bool   `json:"is_ip"`
-	Private          bool   `json:"private,omitempty"`            // 内网/保留地址（无法签公网证书）
-	Resolves         bool   `json:"resolves,omitempty"`           // 域名可解析
-	ResolvedAddrs    []string `json:"resolved_addrs,omitempty"`   // 解析结果
-	ResolvesToServer bool   `json:"resolves_to_server,omitempty"` // 解析指向本服务器公网 IP
-	Warning          string `json:"warning,omitempty"`
+	Domain           string   `json:"domain"`
+	IsIP             bool     `json:"is_ip"`
+	Private          bool     `json:"private,omitempty"`            // 内网/保留地址（无法签公网证书）
+	Resolves         bool     `json:"resolves,omitempty"`           // 域名可解析
+	ResolvedAddrs    []string `json:"resolved_addrs,omitempty"`     // 解析结果
+	ResolvesToServer bool     `json:"resolves_to_server,omitempty"` // 解析指向本服务器公网 IP
+	Warning          string   `json:"warning,omitempty"`
 }
 
 // preflightReport 预检报告（前端申请抽屉的环境检测卡）。
 type preflightReport struct {
-	PublicIPs []string          `json:"public_ips"`
+	PublicIPs []string                 `json:"public_ips"`
 	Ports     map[string]preflightPort `json:"ports"` // key: "80" | "443"
-	Domains   []preflightDomain `json:"domains"`
+	Domains   []preflightDomain        `json:"domains"`
 }
 
 // probePort 本机端口绑定探测：可绑定 → 挑战可直接监听；被占时尝试归属到已知
