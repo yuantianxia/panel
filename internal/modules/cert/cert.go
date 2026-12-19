@@ -1133,7 +1133,8 @@ func currentCertIntent(domain string) uint64 {
 // yieldMu 串行化 HTTP-01 签发期间的 80 端口让位（stop→签发→start），避免并发续期交错启停。
 var yieldMu sync.Mutex
 
-// transientNetErr 瞬时传输层网络错误判定：只对这类错误自动重试 Obtain。
+// transientNetErr 瞬时传输层网络错误判定：只对这类错误自动重试 ACME 链路
+// （目录抓取 / 账户注册 / 签发）。
 // 国内服务器到 LE API 链路抖动实测（2026-12-15 真机：5 连请求 1 次整超时、其余
 // 1.3~8s 高方差），challenge 常已被 LE 验证通过、只是回读 authz 的 POST 撞上
 // lego 的 30s ResponseHeaderTimeout——重试即秒签。协议层拒绝（acme: error 的
@@ -1158,24 +1159,36 @@ func transientNetErr(err error) bool {
 	return false
 }
 
-// obtainWithRetry Obtain 瞬时网络抖动重试：最多 3 次尝试（间隔 5s/15s），仅
+// retryTransient ACME 链路瞬时网络抖动重试：最多 3 次尝试（间隔 5s/15s），仅
 // transientNetErr 命中的错误重试。lego 客户端默认每请求 30s 头超时、2min 总超时，
 // 三连全败即认为链路当下不可用，如实上抛（自动续期 2h 退避兜底）。
-func obtainWithRetry(obtain func() (*certificate.Resource, error)) (*certificate.Resource, error) {
-	var res *certificate.Resource
+// 覆盖三处网络步：lego.NewClient 内部即急切抓取 ACME directory（api.New），
+// 账户注册（Register/new-account），以及 Obtain——任一脱离重试都会让续期在
+// 链路抖动时直接失败（v0.42.211 只包了 Obtain，directory 超时漏网）。
+func retryTransient(step string, fn func() error) error {
 	var err error
 	for attempt := 1; ; attempt++ {
-		res, err = obtain()
+		err = fn()
 		if err == nil || !transientNetErr(err) || attempt >= 3 {
-			return res, err
+			return err
 		}
 		backoff := 5 * time.Second
 		if attempt == 2 {
 			backoff = 15 * time.Second
 		}
-		slog.Warn("ACME 签发遇瞬时网络错误，稍后重试", "attempt", attempt, "next_wait", backoff.String(), "err", err)
+		slog.Warn("ACME 链路遇瞬时网络错误，稍后重试", "step", step, "attempt", attempt, "next_wait", backoff.String(), "err", err)
 		time.Sleep(backoff)
 	}
+}
+
+func obtainWithRetry(obtain func() (*certificate.Resource, error)) (*certificate.Resource, error) {
+	var res *certificate.Resource
+	err := retryTransient("obtain", func() error {
+		var e error
+		res, e = obtain()
+		return e
+	})
+	return res, err
 }
 
 // issueDomains 申请证书（阻塞，HTTP-01 需 80 端口可达面板所在服务器）。
@@ -1288,7 +1301,14 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	if ipCert {
 		cfg.Certificate.DisableCommonName = true
 	}
-	client, err := lego.NewClient(cfg)
+	var client *lego.Client
+	// lego.NewClient 急切抓取 ACME directory（api.New），链路抖动时在此即失败，
+	// 必须与 Obtain 同样享受瞬时网络重试（acmeMu 持锁段内重试：注册段本就全程串行）。
+	err = retryTransient("new-client", func() error {
+		var buildErr error
+		client, buildErr = lego.NewClient(cfg)
+		return buildErr
+	})
 	if err != nil {
 		acmeMu.Unlock() // CLOUD-16 锁纪律：acmeMu 持锁段内任一 error return 必须先解锁——漏一次即永久锁死
 		return "", err
@@ -1323,33 +1343,37 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		}
 	}
 	if u.reg == nil {
-		var reg *registration.Resource
-		var err error
-		if eabKid != "" && eabHmac != "" {
-			reg, err = client.Registration.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
-				TermsOfServiceAgreed: true, Kid: eabKid, HmacEncoded: eabHmac,
-			})
-		} else {
-			reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-		}
-		if err != nil {
-			// 密钥已注册过账户时改用解析
-			if strings.Contains(strings.ToLower(err.Error()), "already exist") {
-				if reg2, err2 := client.Registration.ResolveAccountByKey(); err2 == nil {
-					reg = reg2
-					err = nil
+		// Register（new-account POST）同为网络步，纳入瞬时重试；首次尝试服务端
+		// 已注册但响应超时时，重试的 Register 撞 "already exist" 由既有回退解析兜住。
+		regErr := retryTransient("register", func() error {
+			var reg *registration.Resource
+			var regErr error
+			if eabKid != "" && eabHmac != "" {
+				reg, regErr = client.Registration.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{
+					TermsOfServiceAgreed: true, Kid: eabKid, HmacEncoded: eabHmac,
+				})
+			} else {
+				reg, regErr = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+			}
+			if regErr != nil {
+				// 密钥已注册过账户时改用解析
+				if strings.Contains(strings.ToLower(regErr.Error()), "already exist") {
+					if reg2, err2 := client.Registration.ResolveAccountByKey(); err2 == nil {
+						reg = reg2
+						regErr = nil
+					}
+				}
+				if regErr != nil {
+					return fmt.Errorf("ACME 注册失败: %w", regErr)
 				}
 			}
-			if err != nil {
-				acmeMu.Unlock()
-				return "", fmt.Errorf("ACME 注册失败: %w", err)
-			}
-		}
-		u.reg = reg
-		// CLOUD-16：注册资源保存失败必须传播——静默忽略会让调用方以为已持久化
-		if err := m.saveAccount(effDir, u); err != nil {
+			u.reg = reg
+			// CLOUD-16：注册资源保存失败必须传播——静默忽略会让调用方以为已持久化
+			return m.saveAccount(effDir, u)
+		})
+		if regErr != nil {
 			acmeMu.Unlock()
-			return "", err
+			return "", regErr
 		}
 	}
 	acmeMu.Unlock()
