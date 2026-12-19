@@ -1,8 +1,7 @@
-import { CheckCircle2, Gauge, RefreshCw, Stamp, UploadCloud, XCircle } from 'lucide-react'
+import { CheckCircle2, Gauge, Mail, RefreshCw, Stamp, UploadCloud, XCircle } from 'lucide-react'
 import { Switch } from '@heroui/react/switch'
 import { Checkbox } from '@heroui/react/checkbox'
 import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, Tooltip, type DataTableColumn } from '../../components/kit'
-import { PaidCertPanel } from '../../components/certs/PaidCertPanel'
 import { issuePhase, renewBadge, sourceLabel, useCertsModel, type CertRow, type PreflightDomain } from './useCertsModel'
 
 // portPill 预检端口状态徽标：可用 / 被 Web 引擎占用（挑战直通不停站或签发时自动让位）/ 被未知进程占用。
@@ -82,7 +81,10 @@ export default function CertsPage() {
         <DataTable columns={columns} rows={model.certs} rowKey={(row) => row.domain} loading={model.loading} emptyTitle="还没有托管证书" emptyDescription="上传已有证书，或通过 Let's Encrypt 自动签发。" ariaLabel="证书列表" />
       </Panel>
 
-      <PaidCertPanel onImported={() => void model.load()} />
+      {/* 付费证书购买渠道：仅展示联系邮箱，面板内下单/兑换码等能力代码保留但不再挂载 */}
+      <Panel title="付费证书" icon={Mail}>
+        <p className="text-sm text-muted">购买商业 SSL 证书（DV / OV / EV）请联系邮箱：<a href="mailto:ssl@hanyuxin.cn" className="font-mono text-accent hover:underline">ssl@hanyuxin.cn</a></p>
+      </Panel>
 
       <Drawer
         open={model.issueDlg}

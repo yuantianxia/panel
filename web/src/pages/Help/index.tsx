@@ -292,7 +292,7 @@ const DOCS: DocPage[] = [
             type: 'steps',
             items: [
               '站点详情 → 「域名」：添加需要绑定的域名；已接入解析账户时可一键自动解析 A 记录。',
-              '站点详情 → 「SSL」：选择 Let’s Encrypt 免费签发、上传已有证书或购买付费证书。',
+              '站点详情 → 「SSL」：选择 Let’s Encrypt 免费签发或上传已有证书；商业证书购买请联系 ssl@hanyuxin.cn。',
               '签发成功后开启「强制 HTTPS」。',
               '证书到期前面板会自动提醒，可在 SSL 证书页统一监控续期。'
             ]
@@ -875,7 +875,7 @@ const DOCS: DocPage[] = [
     tab: '功能指南',
     group: '系统运维',
     title: 'SSL 证书',
-    desc: '证书上传、Let’s Encrypt 免费签发、付费证书购买与到期续期监控。',
+    desc: '证书上传、Let’s Encrypt 免费签发与到期续期监控；商业证书购买请联系 ssl@hanyuxin.cn。',
     sections: [
       {
         id: 'certs-issue',
@@ -888,7 +888,7 @@ const DOCS: DocPage[] = [
               '点击「申请证书」，选择域名与验证方式（DNS / HTTP）。',
               'DNS 验证要求已接入对应解析账户，可自动添加 TXT 记录完成验证。',
               '已有商业证书时用「上传证书」粘贴证书与私钥。',
-              '付费证书可在面板内直接购买并自动部署。'
+              '商业证书购买请联系 ssl@hanyuxin.cn。'
             ]
           }
         ]

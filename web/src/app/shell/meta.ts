@@ -17,7 +17,7 @@ export const PAGE_META: Record<string, PageMeta> = {
   '/databases': { title: '数据库', group: '站点与服务', desc: 'MySQL / PostgreSQL 连接配置、建库建用户与授权。' },
   '/tasks': { title: '任务告警', group: '系统运维', desc: '计划任务调度与告警策略，合并视图按 Tab 切换。' },
   '/security': { title: '安全中心', group: '系统运维', desc: '防火墙规则与系统安全盘点，合并视图按 Tab 切换。' },
-  '/certs': { title: 'SSL 证书', group: '系统运维', desc: '证书上传、Let’s Encrypt 免费签发、付费证书购买与到期续期监控。' },
+  '/certs': { title: 'SSL 证书', group: '系统运维', desc: '证书上传、Let’s Encrypt 免费签发与到期续期监控。' },
   '/files': { title: '文件管理', group: '系统运维', desc: '浏览、编辑、上传下载、压缩解压与回收站删除。' },
   '/terminal': { title: '终端', group: '站点与服务', desc: '基于登录会话鉴权的 Web 终端，操作全程审计。' },
   '/proc': { title: '进程管理', group: '系统运维', desc: '进程与 systemd 服务的实时状态和控制。' },
