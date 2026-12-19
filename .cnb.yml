@@ -37,6 +37,33 @@ main:
             cd "$(git rev-parse --show-toplevel)"
             node scripts/ci-gate.mjs all
 
+  auto_tag:
+    - name: verified-auto-tag
+      runner:
+        cpus: 4
+      docker:
+        image: golang:1.26.11
+      stages:
+        - name: node-runtime
+          script: *node-runtime
+        - name: quality-gate
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            cd "$(git rev-parse --show-toplevel)"
+            node scripts/ci-gate.mjs all
+        - name: generate-release-tag
+          image: cnbcool/git-auto-tag:latest
+          settings:
+            tagFormat: 'panel-v\${version}'
+            branch: $CNB_BRANCH
+            repoUrlHttps: $CNB_REPO_URL_HTTPS
+            releaseRules: $RELEASE_RULES
+          exports:
+            tag: NEW_TAG
+        - name: show-generated-tag
+          script: echo "$NEW_TAG"
+
 $:
   tag_push:
     - name: panel-server
