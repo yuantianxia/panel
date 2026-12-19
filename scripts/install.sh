@@ -297,7 +297,6 @@ ExecStart=$INSTALL_DIR/clupanel -c $INSTALL_DIR/config.yaml
 Restart=on-failure
 Environment=GOGC=50
 Environment=GOMEMLIMIT=64MiB
-EnvironmentFile=-$INSTALL_DIR/acme-relay.env
 RestartSec=3
 LimitNOFILE=65536
 User=root

@@ -3,6 +3,7 @@
 //   - Tomcat：PFX（PKCS#12）/ JKS（纯 Go 生成，不依赖系统 keytool/openssl）
 //   - Apache：crt+key 打包；Nginx/其他：pem+crt+key 打包
 //   - 根证书：从证书链提取自签根 CA 单独下载（公共 CA 证书链不含根，明确报错）
+//
 // 用户需求 2026-12-09（对标云厂商证书下载格式）。
 package cert
 
@@ -10,6 +11,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -194,7 +196,13 @@ func (m *Module) download(c *gin.Context) {
 			{"README.txt", zipReadme},
 		}
 		if raw, rerr := os.ReadFile(filepath.Join(dir, "meta.json")); rerr == nil {
-			entries = append(entries, zipEntry{"meta.json", string(raw)})
+			var meta map[string]json.RawMessage
+			if json.Unmarshal(raw, &meta) == nil {
+				delete(meta, "google_relay_token")
+				if sanitized, err := json.Marshal(meta); err == nil {
+					entries = append(entries, zipEntry{"meta.json", string(sanitized)})
+				}
+			}
 		}
 		data, err := zipEntries(entries)
 		if err != nil {
@@ -246,7 +254,6 @@ func chainOf(certPEM []byte, leaf *x509.Certificate) []*x509.Certificate {
 	}
 	return chain
 }
-
 
 // parsePrivateKey 解析 PEM 私钥（PKCS#8/PKCS#1/EC 全覆盖，LE/自签/上传证书都可能）。
 func parsePrivateKey(keyPEM []byte) (any, error) {

@@ -89,8 +89,8 @@ export default function CertsPage() {
         title="申请免费证书（ACME）"
         width={720}
         busy={model.issuing}
-        onOpenChange={model.setIssueDlg}
-        footer={<><Button type="text" disabled={model.issuing} onClick={() => model.setIssueDlg(false)}>取消</Button><Button type="primary" loading={model.issuing} onClick={() => void model.doIssue()}>开始签发（最长 3 分钟）</Button></>}
+        onOpenChange={model.setIssueDialogOpen}
+        footer={<><Button type="text" disabled={model.issuing} onClick={() => model.setIssueDialogOpen(false)}>取消</Button><Button type="primary" loading={model.issuing} onClick={() => void model.doIssue()}>开始签发（最长 3 分钟）</Button></>}
       >
         <Panel title="基本信息" dense>
           <FormField label="证书 CA" help={model.curCA?.doc}>
@@ -146,9 +146,15 @@ export default function CertsPage() {
           </div>
         </Panel>
 
-        {model.curCA?.eab ? <Panel title={`EAB 外部账户绑定${model.curCA.eab === 'required' ? '（必填）' : '（可选）'}`} dense>
-          <FormField label="EAB KeyID"><Input value={model.issue.eab_kid} onChange={(value) => model.updateIssue('eab_kid', value)} className="font-mono text-xs" placeholder={model.curCA.eab === 'required' ? '必填' : '可选'} /></FormField>
-          <FormField label="EAB HMAC Key"><PasswordInput value={model.issue.eab_hmac} onChange={(value) => model.updateIssue('eab_hmac', value)} className="font-mono text-xs" placeholder={model.curCA.eab === 'required' ? '必填（base64url 字符串）' : '可选'} /></FormField>
+        {model.curCA?.eab || model.needsGoogleRelayToken ? <Panel title={`EAB 外部账户绑定${model.requiresEAB ? '（必填）' : '（可选）'}`} dense>
+          <FormField label="EAB KeyID"><Input value={model.issue.eab_kid} onChange={(value) => model.updateIssue('eab_kid', value)} className="font-mono text-xs" placeholder={model.requiresEAB ? '必填' : '可选'} /></FormField>
+          <FormField label="EAB HMAC Key"><PasswordInput value={model.issue.eab_hmac} onChange={(value) => model.updateIssue('eab_hmac', value)} className="font-mono text-xs" placeholder={model.requiresEAB ? '必填（base64url 字符串）' : '可选'} /></FormField>
+        </Panel> : null}
+
+        {model.needsGoogleRelayToken ? <Panel title="Google ACME 网关" dense>
+          <FormField label="网关令牌" help="填写 Cloudflare Worker 的 RELAY_TOKEN，并在上方填写 Google EAB KeyID 与 HMAC Key。三项是不同凭据；网关令牌加密保存，用于后续自动续期。">
+            <PasswordInput value={model.issue.google_relay_token} onChange={(value) => model.updateIssue('google_relay_token', value)} className="font-mono text-xs" placeholder="Worker RELAY_TOKEN" />
+          </FormField>
         </Panel> : null}
 
         <Panel title="校验方式" dense>

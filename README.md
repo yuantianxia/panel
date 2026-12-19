@@ -76,15 +76,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh |
 
 ### Google ACME 网关
 
-Google Trust Services 正式目录使用 `https://acme.hanyuxin.cv/google`。签发程序会经 Worker 的 `/relay` 转发 Google nonce、账户和订单请求，同时保留 Google 的 JWS URL。Worker 的 `RELAY_TOKEN` 必须与面板服务环境变量 `ACME_RELAY_TOKEN` 相同。
-
-systemd 安装默认读取 `/opt/clupanel/acme-relay.env`。文件权限设为 `600`，内容格式如下：
-
-```ini
-ACME_RELAY_TOKEN=<与 Worker RELAY_TOKEN 相同的值>
-```
-
-已安装的服务若尚未配置该环境文件，在 `clupanel` systemd drop-in 中加入 `EnvironmentFile=-/opt/clupanel/acme-relay.env`，再执行 `systemctl daemon-reload` 和 `systemctl restart clupanel`。Google EAB KeyID 与 HMAC Key 仍在证书签发页面填写。
+Google Trust Services 正式目录使用 `https://acme.hanyuxin.cv/google`。在「SSL 证书 → 申请证书」中选择 Google Trust Services 后，填写 Google EAB KeyID、HMAC Key，以及 Cloudflare Worker 的 `RELAY_TOKEN`。网关令牌与 EAB 是不同凭据；面板会加密保存网关令牌并用于自动续期。无需配置面板环境变量或 systemd 环境文件。
 
 ## 内置证书链
 

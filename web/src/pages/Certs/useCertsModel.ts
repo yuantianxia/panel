@@ -34,6 +34,7 @@ export interface IssueForm {
   ca_dir: string // ca=custom 时的 ACME 目录 URL
   eab_kid: string
   eab_hmac: string
+  google_relay_token: string
   challenge: string
   dns_mode: string // account（引用「域名解析」账户）| manual（手填凭据）
   dns_account_id: string
@@ -60,9 +61,23 @@ function initialIssue(): IssueForm {
   return {
     domains: '', email: safeGetItem('wm_acme_email'), staging: true,
     ca: safeGetItem('wm_acme_ca') || 'letsencrypt', ca_dir: safeGetItem('wm_acme_cadir'),
-    eab_kid: '', eab_hmac: '',
+    eab_kid: '', eab_hmac: '', google_relay_token: '',
     challenge: 'http01', dns_mode: 'account', dns_account_id: '', dns_provider: 'alidns', dns_fields: {}
   }
+}
+
+function isGoogleRelayDirectory(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim())
+    return url.protocol === 'https:' && url.hostname.toLowerCase() === 'acme.hanyuxin.cv' &&
+      !url.port && !url.username && !url.password && !url.search && !url.hash &&
+      (url.pathname === '/google' || url.pathname === '/acme/google/directory')
+  } catch { return false }
+}
+
+function requiresGoogleRelayToken(issue: IssueForm): boolean {
+  if (issue.ca === 'google') return !issue.staging
+  return issue.ca === 'custom' && isGoogleRelayDirectory(issue.ca_dir)
 }
 
 export function isIPStr(value: string): boolean {
@@ -143,6 +158,8 @@ export function useCertsModel() {
 
   const expiringCount = certs.filter((cert) => (cert.days_left ?? 999) < 30).length
   const curCA = cas.find((ca) => ca.id === issue.ca)
+  const needsGoogleRelayToken = requiresGoogleRelayToken(issue)
+  const requiresEAB = curCA?.eab === 'required' || needsGoogleRelayToken
   const curDnsFields = dnsProviders.find((provider) => provider.id === issue.dns_provider)?.fields || []
   const isIPCert = issue.domains.split(/[,;\s]+/).filter(Boolean).some(isIPStr)
   const isDnsChallenge = !isIPCert && issue.challenge === 'dns01'
@@ -229,10 +246,21 @@ export function useCertsModel() {
     if (!dnsProviders.length) void loadDnsProviders()
     if (!cas.length) void loadCAs()
     void loadDnsAccounts() // 每次打开抽屉刷新：域名解析页可能刚添加过账户
+    setIssue((current) => ({ ...current, google_relay_token: '' }))
     setIssueDlg(true)
     void runPreflight()
   }
-  const updateIssue = <K extends keyof IssueForm>(key: K, value: IssueForm[K]) => setIssue((current) => ({ ...current, [key]: value }))
+  const setIssueDialogOpen = (open: boolean) => {
+    setIssueDlg(open)
+    if (!open) setIssue((current) => ({ ...current, google_relay_token: '' }))
+  }
+  const updateIssue = <K extends keyof IssueForm>(key: K, value: IssueForm[K]) => setIssue((current) => {
+    const next = { ...current, [key]: value }
+    if ((key === 'ca' || key === 'ca_dir' || key === 'staging') && !requiresGoogleRelayToken(next)) {
+      next.google_relay_token = ''
+    }
+    return next
+  })
   const updateDNSField = (key: string, value: string) => setIssue((current) => ({ ...current, dns_fields: { ...current.dns_fields, [key]: value } }))
 
   // removeCustomDir 删除一条已保存的自定义目录（仅本地列表，不影响已签发证书的续期）
@@ -321,6 +349,10 @@ export function useCertsModel() {
     // 自定义 CA：目录 URL 必填（服务端也有预检校验）
     const customCA = issue.ca === 'custom'
     if (customCA && !issue.ca_dir.trim()) return toast.warning('自定义 CA 需填写 ACME 目录 URL')
+    const needsRelayToken = requiresGoogleRelayToken(issue)
+    if (needsRelayToken && !issue.google_relay_token.trim()) return toast.warning('请填写 Google ACME 网关令牌')
+    const needsEAB = curCA?.eab === 'required' || needsRelayToken
+    if (needsEAB && (!issue.eab_kid.trim() || !issue.eab_hmac.trim())) return toast.warning('Google ACME 需要填写 EAB KeyID 与 EAB HMAC Key')
     // WEB-11：DNS-01 必须把凭据来源送到接口（账户引用或手填凭据二选一），
     // 其他挑战类型不发送无关 DNS 秘密；IP 证书不支持 DNS-01。
     const dnsChallenge = !isIPCert && issue.challenge === 'dns01'
@@ -331,6 +363,7 @@ export function useCertsModel() {
       await api.post('/certs/issue', {
         domains: issue.domains.split(/[,;\s]+/).filter(Boolean), email: issue.email, staging: issue.staging,
         ca: issue.ca, eab_kid: issue.eab_kid || '', eab_hmac: issue.eab_hmac || '',
+        ...(needsRelayToken ? { google_relay_token: issue.google_relay_token.trim() } : {}),
         challenge: isIPCert && issue.challenge === 'dns01' ? 'http01' : issue.challenge,
         ...(customCA ? { ca_dir: issue.ca_dir.trim() } : {}),
         ...(dnsChallenge
@@ -352,7 +385,7 @@ export function useCertsModel() {
           return next
         })
       }
-      setIssueDlg(false)
+      setIssueDialogOpen(false)
       void load()
       // 签发后直接进入部署弹窗（匹配站点已全选，一键铺开）；无匹配站点时弹窗会给出引导
       void openDeploy({ domain: issue.domains.split(/[,;\s]+/).filter(Boolean)[0], domains: issue.domains.split(/[,;\s]+/).filter(Boolean), days_left: 90, source: 'acme' })
@@ -434,12 +467,12 @@ export function useCertsModel() {
   }
 
   return {
-    certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, isDnsChallenge, challengeOptions, options,
+    certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, isDnsChallenge, challengeOptions, options, needsGoogleRelayToken, requiresEAB,
     customDirs, removeCustomDir,
     dnsAccounts, issueDlg, issuing, issueElapsed, upDlg, uploading, up,
     pf, pfLoading, runPreflight, fillPublicIP,
     deployDlg, deployRow, sites, deploySites, deployForceHTTPS, setDeployForceHTTPS, deploying, deployResults, redeploying,
-    load, openIssue, updateIssue, updateDNSField, setIssueDlg, setUpDlg, setUp,
+    load, openIssue, updateIssue, updateDNSField, setIssueDialogOpen, setUpDlg, setUp,
     openDeploy, toggleDeploySite, setAllDeploySites, setDeployDlg, doDeploy, doRedeploy, doRenew, renewDomain,
     doIssue, doUpload, del,
     downDlg, setDownDlg, downRow, downFormat, setDownFormat, downPass, setDownPass, downBusy,

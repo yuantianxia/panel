@@ -78,19 +78,20 @@ var domainRe = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0
 var domainDirRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
 
 type certMeta struct {
-	Domains      []string          `json:"domains"`
-	Source       string            `json:"source"` // upload | acme
-	Email        string            `json:"email,omitempty"`
-	Staging      bool              `json:"staging,omitempty"`
-	CA           string            `json:"ca,omitempty"`        // ACME CA（letsencrypt/zerossl/google/sslcom/litessl/custom）
-	CADir        string            `json:"ca_dir,omitempty"`    // 自定义 ACME 目录 URL（仅 ca=custom，续期沿用）
-	Challenge    string            `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
-	EABKid       string            `json:"eab_kid,omitempty"`   // EAB KeyID（续期沿用）
-	EABHmac      string            `json:"eab_hmac,omitempty"`
-	DNSProvider  string            `json:"dns_provider,omitempty"`
-	DNSAPIKey    string            `json:"dns_api_key,omitempty"`
-	DNSAPISecret string            `json:"dns_api_secret,omitempty"`
-	DNSFields    map[string]string `json:"dns_fields,omitempty"`
+	Domains          []string          `json:"domains"`
+	Source           string            `json:"source"` // upload | acme
+	Email            string            `json:"email,omitempty"`
+	Staging          bool              `json:"staging,omitempty"`
+	CA               string            `json:"ca,omitempty"`        // ACME CA（letsencrypt/zerossl/google/sslcom/litessl/custom）
+	CADir            string            `json:"ca_dir,omitempty"`    // 自定义 ACME 目录 URL（仅 ca=custom，续期沿用）
+	Challenge        string            `json:"challenge,omitempty"` // http01 | tlsalpn01 | dns01（续期沿用）
+	EABKid           string            `json:"eab_kid,omitempty"`   // EAB KeyID（续期沿用）
+	EABHmac          string            `json:"eab_hmac,omitempty"`
+	GoogleRelayToken string            `json:"google_relay_token,omitempty"` // AES-GCM 密文，仅供 Google 网关续期
+	DNSProvider      string            `json:"dns_provider,omitempty"`
+	DNSAPIKey        string            `json:"dns_api_key,omitempty"`
+	DNSAPISecret     string            `json:"dns_api_secret,omitempty"`
+	DNSFields        map[string]string `json:"dns_fields,omitempty"`
 	// DnsAccountID「域名解析」模块账户引用（CLOUD-08）：非 0 时续期运行时取
 	// 当前凭据（账户轮换后继续续期）；存量证书（仅快照）回退旧字段不中断。
 	DnsAccountID uint `json:"dns_account_id,omitempty"`
@@ -150,9 +151,11 @@ type Info struct {
 }
 
 type Module struct {
-	db      *gorm.DB
-	dataDir string
-	alerted map[string]time.Time
+	db                *gorm.DB
+	dataDir           string
+	alerted           map[string]time.Time
+	googleRelayKey    []byte
+	googleRelayKeyErr error
 	// panelHook 面板 HTTPS 证书续期成功后的回写回调（cmd/server 装配时注入 setting 模块），
 	// 把续期出的新证书写到面板证书路径；面板 TLS 握手按 mtime 动态加载，免重启生效。
 	panelHook func(certPEM, keyPEM []byte)
@@ -171,6 +174,10 @@ type Module struct {
 
 func New(db *gorm.DB, dataDir string) *Module {
 	m := &Module{db: db, dataDir: dataDir, alerted: map[string]time.Time{}}
+	m.googleRelayKey, m.googleRelayKeyErr = loadGoogleRelayKey(dataDir)
+	if m.googleRelayKeyErr != nil {
+		slog.Warn("Google ACME 网关令牌加密初始化失败", "err", m.googleRelayKeyErr)
+	}
 	m.http01Probe = m.probeHTTP01Serving
 	return m
 }
@@ -1101,7 +1108,7 @@ func (m *Module) IssuePublicCert(domain, email string) (string, error) {
 	if err := os.MkdirAll(m.acmeDir(), 0o700); err == nil {
 		core.SetSetting(m.db, core.KPanelTLSBinding, domain)
 	}
-	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true, "")
+	return m.issueDomains("letsencrypt", []string{domain}, email, false, nil, "", "", "http01", true, "", "")
 }
 
 // certIntents 同域签发意图版本（CLOUD-17）：发布前核验发起请求仍是当前意图——
@@ -1177,7 +1184,7 @@ func obtainWithRetry(obtain func() (*certificate.Resource, error)) (*certificate
 // caDir 仅 ca=custom 时生效：自定义 ACME 目录 URL（签发时校验，续期沿用 meta.CADir）。
 // IP 证书：仅 Let's Encrypt，强制 shortlived profile（短有效期 ~6 天），不支持 DNS 验证。
 // panelTLS：面板 HTTPS 用证书（自动续期后回写面板证书文件）。
-func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool, caDir string) (string, error) {
+func (m *Module) issueDomains(ca string, domains []string, email string, staging bool, dns *dnsCfg, eabKid, eabHmac, challenge string, panelTLS bool, caDir, googleRelayToken string) (string, error) {
 	// DNS-01 凭据不可用拦截：CLOUD-08 引用制 DNS-01 证书续期时账户凭据读取失败且
 	// 无签发时快照，renewDnsCfg 返回 nil——不拦截会退化走 HTTP-01：泛域名 HTTP-01
 	// 必败，且 nginx 80 让位白折腾。显式报错走续期失败通知 + 30 分钟退避重试。
@@ -1189,6 +1196,31 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 	primary := domains[0]
 	intent := takeCertIntent(primary)
 	spec := FindCA(ca)
+	effDir, err := effectiveACMEDirectory(spec, staging, caDir)
+	if err != nil {
+		return "", err
+	}
+	relayToken := ""
+	encryptedRelayToken := ""
+	if isGoogleRelayDirectory(effDir) {
+		relayToken = strings.TrimSpace(googleRelayToken)
+		if relayToken == "" {
+			return "", fmt.Errorf("Google ACME 网关令牌未填写，请在「SSL 证书 → 申请证书」中填写")
+		}
+		if m.googleRelayKeyErr != nil {
+			return "", fmt.Errorf("Google ACME 网关令牌加密不可用，请检查面板数据目录权限")
+		}
+		encryptedRelayToken, err = encryptGoogleRelayToken(m.googleRelayKey, relayToken)
+		if err != nil {
+			return "", fmt.Errorf("加密 Google ACME 网关令牌失败")
+		}
+	}
+	if requiresExternalAccountBinding(spec, effDir) && (strings.TrimSpace(eabKid) == "" || strings.TrimSpace(eabHmac) == "") {
+		if isGoogleRelayDirectory(effDir) {
+			return "", fmt.Errorf("Google ACME 需要填写 EAB KeyID 与 EAB HMAC Key")
+		}
+		return "", fmt.Errorf("%s 需要填写 EAB KeyID 与 EAB HMAC Key", spec.Name)
+	}
 	ipCert := hasIPCert(domains)
 	if ipCert {
 		if spec.ID != "letsencrypt" {
@@ -1217,26 +1249,6 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 			} else {
 				yieldMu.Unlock()
 			}
-		}
-	}
-	// CLOUD-15：先确定实际生效目录，账户文件按该目录分区——staging/生产/Google
-	// 两套目录各自独立账户，测试账户 URI 不再被复用到生产目录。
-	// 自定义 CA：目录取传入 URL（无 staging 概念），账户文件同样按目录哈希分区。
-	effDir := spec.Dir
-	if staging && spec.DirStage != "" {
-		effDir = spec.DirStage
-	}
-	if spec.ID == "custom" {
-		effDir = strings.TrimSpace(caDir)
-		if err := validateCADir(effDir); err != nil {
-			return "", err
-		}
-	}
-	relayToken := ""
-	if isGoogleRelayDirectory(effDir) {
-		relayToken = strings.TrimSpace(os.Getenv(googleRelayTokenEnv))
-		if relayToken == "" {
-			return "", fmt.Errorf("%s 未配置，无法通过 Google ACME 网关签发", googleRelayTokenEnv)
 		}
 	}
 	// CLOUD-16：账户加载/注册/保存全程串行——并发首次创建会分叉账户身份
@@ -1376,7 +1388,7 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 		return "", fmt.Errorf("该域名的签发已被更新的请求取代，本次结果不发布")
 	}
 	meta := certMeta{Domains: domains, Source: "acme", Email: email, Staging: staging,
-		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac, PanelTLS: panelTLS}
+		CA: spec.ID, EABKid: eabKid, EABHmac: eabHmac, GoogleRelayToken: encryptedRelayToken, PanelTLS: panelTLS}
 	if spec.ID == "custom" {
 		meta.CADir = effDir // 自定义目录续期沿用（内置 CA 按 ID+staging 重解析）
 	}
@@ -1424,32 +1436,41 @@ func (m *Module) issueDomains(ca string, domains []string, email string, staging
 
 func (m *Module) issue(c *gin.Context) {
 	var req struct {
-		Domains      []string          `binding:"required"`
-		Email        string            `binding:"required,email"`
-		Staging      bool              `json:"staging"`
-		CA           string            `json:"ca"`     // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
-		CADir        string            `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
-		EABKid       string            `json:"eab_kid"`
-		EABHmac      string            `json:"eab_hmac"`
-		Challenge    string            `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
-		DNSProvider  string            `json:"dns_provider"`
-		DNSAPIKey    string            `json:"dns_api_key"`
-		DNSAPISecret string            `json:"dns_api_secret"`
-		DNSFields    map[string]string `json:"dns_fields"`
-		DNSAccountID uint              `json:"dns_account_id"` // 引用「域名解析」模块账户（CLOUD-08），优先于手填凭据
+		Domains          []string          `binding:"required"`
+		Email            string            `binding:"required,email"`
+		Staging          bool              `json:"staging"`
+		CA               string            `json:"ca"`     // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
+		CADir            string            `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
+		EABKid           string            `json:"eab_kid"`
+		EABHmac          string            `json:"eab_hmac"`
+		GoogleRelayToken string            `json:"google_relay_token"`
+		Challenge        string            `json:"challenge"` // http01（默认，占 80）| tlsalpn01（占 443）| dns01（不支持 IP）
+		DNSProvider      string            `json:"dns_provider"`
+		DNSAPIKey        string            `json:"dns_api_key"`
+		DNSAPISecret     string            `json:"dns_api_secret"`
+		DNSFields        map[string]string `json:"dns_fields"`
+		DNSAccountID     uint              `json:"dns_account_id"` // 引用「域名解析」模块账户（CLOUD-08），优先于手填凭据
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
 	caSpec := FindCA(req.CA)
-	if caSpec.ID == "custom" {
-		if err := validateCADir(req.CADir); err != nil {
-			core.Err(c, 400, err.Error())
+	effDir, err := effectiveACMEDirectory(caSpec, req.Staging, req.CADir)
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	googleRelay := isGoogleRelayDirectory(effDir)
+	if googleRelay && strings.TrimSpace(req.GoogleRelayToken) == "" {
+		core.Err(c, 400, "Google ACME 网关令牌未填写，请在「SSL 证书 → 申请证书」中填写")
+		return
+	}
+	if requiresExternalAccountBinding(caSpec, effDir) && (strings.TrimSpace(req.EABKid) == "" || strings.TrimSpace(req.EABHmac) == "") {
+		if googleRelay {
+			core.Err(c, 400, "Google ACME 需要填写 EAB KeyID 与 EAB HMAC Key")
 			return
 		}
-	}
-	if caSpec.EAB == "required" && (strings.TrimSpace(req.EABKid) == "" || strings.TrimSpace(req.EABHmac) == "") {
 		core.Err(c, 400, caSpec.Name+" 需要填写 EAB KeyID 与 EAB HMAC Key（"+caSpec.Doc+"）")
 		return
 	}
@@ -1500,7 +1521,7 @@ func (m *Module) issue(c *gin.Context) {
 	}
 	go func() {
 		defer close(done)
-		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false, req.CADir)
+		dir, issueErr = m.issueDomains(req.CA, req.Domains, req.Email, req.Staging, dns, req.EABKid, req.EABHmac, req.Challenge, false, req.CADir, req.GoogleRelayToken)
 	}()
 	select {
 	case <-done:
@@ -1663,7 +1684,7 @@ func (m *Module) issueAccount(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 	task := m.dispatchIssueTask(func() (string, error) {
-		return m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false, "")
+		return m.issueDomains("letsencrypt", domains, strings.TrimSpace(req.Email), false, dns, "", "", "dns01", false, "", "")
 	}, domains)
 	select {
 	case <-task.Done:
@@ -1747,7 +1768,21 @@ func (m *Module) renewDomains(info Info, meta certMeta) (string, error) {
 	if meta.DNSProvider != "" || meta.DnsAccountID > 0 {
 		dns = m.renewDnsCfg(meta)
 	}
-	return m.issueDomains(meta.CA, domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS, meta.CADir)
+	effDir, err := effectiveACMEDirectory(FindCA(meta.CA), meta.Staging, meta.CADir)
+	if err != nil {
+		return "", err
+	}
+	relayToken := ""
+	if isGoogleRelayDirectory(effDir) {
+		if m.googleRelayKeyErr != nil || meta.GoogleRelayToken == "" {
+			return "", fmt.Errorf("Google ACME 网关令牌不可用，请在「SSL 证书」页重新签发并填写网关令牌")
+		}
+		relayToken, err = decryptGoogleRelayToken(m.googleRelayKey, meta.GoogleRelayToken)
+		if err != nil || relayToken == "" {
+			return "", fmt.Errorf("Google ACME 网关令牌无法读取，请在「SSL 证书」页重新签发并填写网关令牌")
+		}
+	}
+	return m.issueDomains(meta.CA, domains, meta.Email, meta.Staging, dns, meta.EABKid, meta.EABHmac, meta.Challenge, meta.PanelTLS, meta.CADir, relayToken)
 }
 
 // tryRenew 对单张 ACME 证书做一次续期尝试（带状态持久化与节流）。

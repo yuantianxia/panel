@@ -129,7 +129,12 @@ func TestAggregateHourly(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 同一小时内的 2 条采样：CPU 20%/40% → 均值 30 峰值 40；内存 50%/70% → 均值 60 峰值 70
-	base := time.Now().Add(-2 * time.Minute)
+	now := time.Now()
+	baseHour := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), 0, 0, 0, now.Location())
+	if now.Minute() < 10 {
+		baseHour = baseHour.Add(-time.Hour)
+	}
+	base := baseHour.Add(5 * time.Minute)
 	samples := []NodeMetric{
 		{NodeID: node.ID, Time: base, CPU: 20, MemPct: 50, MemUsed: 1, MemTotal: 2, Load1: 1.5},
 		{NodeID: node.ID, Time: base.Add(time.Minute), CPU: 40, MemPct: 70, MemUsed: 1, MemTotal: 2, Load1: 2.5},

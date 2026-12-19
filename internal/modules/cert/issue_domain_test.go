@@ -38,6 +38,29 @@ func TestGoogleRelayDirectoryRecognition(t *testing.T) {
 	}
 }
 
+func TestGoogleRelayRequiresEAB(t *testing.T) {
+	google := FindCA("google")
+	litessl := FindCA("litessl")
+	custom := FindCA("custom")
+	for name, tc := range map[string]struct {
+		spec *caSpec
+		dir  string
+		want bool
+	}{
+		"Google preset":       {google, googleACMEDirectoryURL, true},
+		"Google relay custom": {custom, googleRelayOrigin + "/google", true},
+		"other required CA":   {litessl, "https://acme.example.com/directory", true},
+		"other custom":        {custom, "https://acme.example.com/directory", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := requiresExternalAccountBinding(tc.spec, tc.dir)
+			if got != tc.want {
+				t.Fatalf("requires EAB = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // DNS-01 凭据不可用拦截：CLOUD-08 引用制 DNS-01 证书续期时账户凭据读取失败且无
 // 签发时快照，renewDnsCfg 返回 nil——此前不拦截会退化走 HTTP-01：泛域名 HTTP-01
 // 必败，且 nginx 80 让位白折腾。issueDomains 入口必须显式拒绝而非静默退化。
@@ -45,7 +68,7 @@ func TestIssueDomainsRejectsDNS01WithoutCredentials(t *testing.T) {
 	m := New(nil, t.TempDir())
 	// 泛域名 + dns01 挑战 + 凭据缺失：必须报错，且错误信息指向 DNS 凭据问题
 	_, err := m.issueDomains("letsencrypt", []string{"*.missing.example.com"},
-		"a@b.example.com", false, nil, "", "", "dns01", false, "")
+		"a@b.example.com", false, nil, "", "", "dns01", false, "", "")
 	if err == nil {
 		t.Fatal("dns01 挑战但凭据缺失应显式报错，不应退化 HTTP-01")
 	}
@@ -55,7 +78,7 @@ func TestIssueDomainsRejectsDNS01WithoutCredentials(t *testing.T) {
 	// 普通 http01 签发（dns=nil）不受拦截影响：错误不应来自凭据拦截
 	//（http01 会走到 nginx 让位/账户注册段才失败，此处仅验证拦截条件不含 http01）
 	_, err2 := m.issueDomains("letsencrypt", []string{"defang.invalid"},
-		"a@b.example.com", false, nil, "", "", "http01", false, "")
+		"a@b.example.com", false, nil, "", "", "http01", false, "", "")
 	if err2 != nil && strings.Contains(err2.Error(), "DNS-01") {
 		t.Fatalf("http01 路径不应触发 DNS-01 凭据拦截，got: %v", err2)
 	}
@@ -68,7 +91,7 @@ func TestIssueDomainsCustomCADir(t *testing.T) {
 	// 预检：空/非法目录 URL 直接拒绝，不触网不进让位
 	for _, bad := range []string{"", "ftp://x/directory", "https://", "not a url"} {
 		if _, err := m.issueDomains("custom", []string{"cust.example.com"},
-			"a@b.example.com", false, nil, "", "", "http01", false, bad); err == nil || !strings.Contains(err.Error(), "非法") {
+			"a@b.example.com", false, nil, "", "", "http01", false, bad, ""); err == nil || !strings.Contains(err.Error(), "非法") {
 			t.Fatalf("目录 URL %q 应被拒绝: %v", bad, err)
 		}
 	}
@@ -84,7 +107,7 @@ func TestIssueDomainsCustomCADir(t *testing.T) {
 	}))
 	defer srv.Close()
 	_, err := m.issueDomains("custom", []string{"cust.example.com"},
-		"a@b.example.com", false, nil, "", "", "http01", false, srv.URL)
+		"a@b.example.com", false, nil, "", "", "http01", false, srv.URL, "")
 	if err == nil {
 		t.Fatal("假 ACME 服务应注册失败")
 	}
