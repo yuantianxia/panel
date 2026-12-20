@@ -40,17 +40,26 @@ case $ACTION in
   install|upgrade|start|stop|restart|uninstall) : ;;
   *) fail '参数 action 无效（install/upgrade/start/stop/restart/uninstall）' ;;
 esac
-valid_port "$PORT" || fail '参数 port 无效（1-65535）'
-[[ $IMAGE_TAG =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail '参数 image_tag 含非法字符'
-case $DB_MODE in
-  bundled|external) : ;;
-  *) fail '参数 db_mode 只能是 bundled 或 external' ;;
-esac
-valid_port "$DB_PORT" || fail '参数 db_port 无效（1-65535）'
-if [ "$DB_MODE" = external ]; then
-  [ -n "$DB_HOST" ] || fail '外接 MySQL 需要填写参数 db_host'
-  [ -n "$DB_USER" ] || fail '外接 MySQL 需要填写参数 db_user'
-  [ -n "$DB_PASSWORD" ] || fail '外接 MySQL 需要填写参数 db_password'
+if [ "$ACTION" = install ]; then
+  # 安装参数全量校验；其他动作按状态文件恢复生效配置，不依赖参数
+  valid_port "$PORT" || fail '参数 port 无效（1-65535）'
+  [[ $IMAGE_TAG =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail '参数 image_tag 含非法字符'
+  case $DB_MODE in
+    bundled|external) : ;;
+    *) fail '参数 db_mode 只能是 bundled 或 external' ;;
+  esac
+  valid_port "$DB_PORT" || fail '参数 db_port 无效（1-65535）'
+  if [ "$DB_MODE" = external ]; then
+    [ -n "$DB_HOST" ] || fail '外接 MySQL 需要填写参数 db_host'
+    [ -n "$DB_USER" ] || fail '外接 MySQL 需要填写参数 db_user'
+    [ -n "$DB_PASSWORD" ] || fail '外接 MySQL 需要填写参数 db_password'
+  fi
+  if [ -n "$MYSQL_PORT_PARAM" ]; then
+    valid_port "$MYSQL_PORT_PARAM" || fail '参数 mysql_port 无效（1-65535 或留空）'
+    if [ "$DB_MODE" = bundled ] && [ "$MYSQL_PORT_PARAM" = "$PORT" ]; then
+      fail '参数 mysql_port 不能与论坛端口 port 相同'
+    fi
+  fi
 fi
 [ -n "$DB_NAME" ] || DB_NAME=bbs_forum
 [[ $DB_NAME =~ ^[A-Za-z0-9_-]{1,64}$ ]] || fail '参数 db_name 只能含字母/数字/下划线/短横线'
@@ -60,12 +69,6 @@ if [ -n "$ADMIN_USER_PARAM" ]; then
 fi
 if [ -n "$ADMIN_PASS_PARAM" ] && [ "${#ADMIN_PASS_PARAM}" -lt 6 ]; then
   fail '参数 admin_password 至少 6 位'
-fi
-if [ -n "$MYSQL_PORT_PARAM" ]; then
-  valid_port "$MYSQL_PORT_PARAM" || fail '参数 mysql_port 无效（1-65535 或留空）'
-  if [ "$DB_MODE" = bundled ] && [ "$MYSQL_PORT_PARAM" = "$PORT" ]; then
-    fail '参数 mysql_port 不能与论坛端口 port 相同'
-  fi
 fi
 case $PURGE_DATA in 0|1) : ;; *) fail '参数 purge_data 只能是 0 或 1' ;; esac
 for v in "$DB_HOST" "$DB_USER" "$DB_PASSWORD" "$DB_NAME" \
