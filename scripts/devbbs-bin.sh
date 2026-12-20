@@ -41,19 +41,19 @@ case $ACTION in
   install|upgrade|start|stop|restart|uninstall) : ;;
   *) fail '参数 action 无效（install/upgrade/start/stop/restart/uninstall）' ;;
 esac
-valid_port "$PORT" || fail '参数 port 无效（1024-65535；服务以非 root 用户运行，不能绑定 1024 以下端口）'
-[ "$PORT" -ge 1024 ] || fail '参数 port 不能小于 1024（服务以非 root 用户运行）'
-[[ $BBS_VERSION =~ ^v[0-9][A-Za-z0-9._-]{0,31}$ ]] \
-  || fail '参数 bbs_version 格式无效（应为 v 开头的发布标签，如 v1.0.1）'
-[ -n "$DB_NAME" ] || DB_NAME=bbs_forum
-[[ $DB_NAME =~ ^[A-Za-z0-9_-]{1,64}$ ]] || fail '参数 db_name 只能含字母/数字/下划线/短横线'
 if [ "$ACTION" = install ]; then
-  # 数据库参数仅在安装时需要；启停/升级/卸载按状态文件恢复，不依赖参数
+  # 安装参数全量校验；其他动作按状态文件恢复生效配置，不依赖参数
+  valid_port "$PORT" || fail '参数 port 无效（1024-65535；服务以非 root 用户运行，不能绑定 1024 以下端口）'
+  [ "$PORT" -ge 1024 ] || fail '参数 port 不能小于 1024（服务以非 root 用户运行）'
+  [[ $BBS_VERSION =~ ^v[0-9][A-Za-z0-9._-]{0,31}$ ]] \
+    || fail '参数 bbs_version 格式无效（应为 v 开头的发布标签，如 v1.0.1）'
   [ -n "$DB_HOST" ] || fail '需要填写参数 db_host（面板「数据库」托管的实例填 127.0.0.1）'
   [ -n "$DB_USER" ] || fail '需要填写参数 db_user'
   [ -n "$DB_PASSWORD" ] || fail '需要填写参数 db_password'
   valid_port "$DB_PORT" || fail '参数 db_port 无效（1-65535）'
 fi
+[ -n "$DB_NAME" ] || DB_NAME=bbs_forum
+[[ $DB_NAME =~ ^[A-Za-z0-9_-]{1,64}$ ]] || fail '参数 db_name 只能含字母/数字/下划线/短横线'
 if [ -n "$ADMIN_USER_PARAM" ]; then
   [[ $ADMIN_USER_PARAM =~ ^[A-Za-z0-9_-]{1,32}$ ]] \
     || fail '参数 admin_username 只能含字母/数字/下划线/短横线'
