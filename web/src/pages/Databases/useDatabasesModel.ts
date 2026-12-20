@@ -84,9 +84,10 @@ export function useDatabasesModel() {
         if (!statusNow.mysql?.installed) { setMySQLMissing(true); return }
         setMySQLMissing(false)
         try {
-          const databases = await api.get('/dbmgr/mysql/databases') as Array<{ name: string }> & { installed?: boolean }
+          // 后端返回纯字符串数组（SHOW DATABASES），规范成 {name} 供表格渲染
+          const databases = await api.get('/dbmgr/mysql/databases') as string[] & { installed?: boolean }
           if (databases && typeof databases === 'object' && databases.installed === false) { setMySQLMissing(true); return }
-          setMySQLData({ dbs: databases, users: [] })
+          setMySQLData({ dbs: (databases as string[]).map((name) => ({ name })), users: [] })
           const users = await api.get('/dbmgr/mysql/users') as MySQLUser[]
           setMySQLData((current) => ({ ...current, users }))
           setProbeError('')
