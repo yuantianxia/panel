@@ -211,12 +211,14 @@ UNIT
 write_info() { # $1=url $2=user $3=pass $4=ports（空值键不写）
   [ -n "${PANEL_INFO_FILE:-}" ] || return 0
   DBBIN_INFO_URL=$1 DBBIN_INFO_USER=$2 DBBIN_INFO_PASS=$3 DBBIN_INFO_PORTS=$4 \
+  DBBIN_INFO_UNIT="$SVC" DBBIN_INFO_DIR="$DIR" \
   python3 - "$PANEL_INFO_FILE" <<'PY'
 import json, os, stat, sys
 dst = sys.argv[1]
 info = {}
 for key, var in (('URL', 'DBBIN_INFO_URL'), ('USER', 'DBBIN_INFO_USER'),
-                 ('PASS', 'DBBIN_INFO_PASS'), ('PORTS', 'DBBIN_INFO_PORTS')):
+                 ('PASS', 'DBBIN_INFO_PASS'), ('PORTS', 'DBBIN_INFO_PORTS'),
+                 ('UNIT', 'DBBIN_INFO_UNIT'), ('DIR', 'DBBIN_INFO_DIR')):
     val = os.environ.get(var, '')
     if val:
         info[key] = val
