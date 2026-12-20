@@ -186,7 +186,7 @@ export function useDatabasesModel() {
   }
   const dropDb = async (selected: DbEngine, name: string) => {
     try { await confirmBox({ title: '高危操作', content: `确认删除数据库「${name}」？数据不可恢复！`, danger: true }) } catch { return }
-    await api.delete(`/dbmgr/${selected}/databases/${name}`)
+    await api.delete(`/dbmgr/${selected}/databases/${encodeURIComponent(name)}`)
     void loadData(selected)
   }
   const createUser = async (selected: DbEngine) => {
@@ -207,8 +207,9 @@ export function useDatabasesModel() {
     try { await confirmBox({ title: '确认', content: `确认删除用户「${label}」？`, danger: true }) } catch { return }
     if (selected === 'mysql') {
       const user = row as MySQLUser
-      await api.delete(`/dbmgr/mysql/users/${user.user}/${user.host}`)
-    } else await api.delete(`/dbmgr/pg/users/${row}`)
+      // host 常见 %（任意主机），裸 % 进路径是非法编码、HTTP/2 直接断流报 Network Error，必须 encodeURIComponent
+      await api.delete(`/dbmgr/mysql/users/${encodeURIComponent(user.user)}/${encodeURIComponent(user.host)}`)
+    } else await api.delete(`/dbmgr/pg/users/${encodeURIComponent(String(row))}`)
     void loadData(selected)
   }
   const grant = async (selected: DbEngine) => {
