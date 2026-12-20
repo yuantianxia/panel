@@ -702,6 +702,138 @@
       ]
     },
     {
+      "key": "devbbs",
+      "name": "DevBBS 开发者论坛",
+      "kind": "script",
+      "version": "1.0.0",
+      "category": "建站",
+      "icon": "💬",
+      "desc": "DevBBS 开发者论坛一键部署（Docker）：React+Go 单端口论坛（帖子/文章/两级评论/金币签到/AI 助手/SEO/GEO），镜像 docker.cnb.cool/hanyuxin/bbs 国内直连，仅支持 x86_64 + 已装 Docker。数据库双模式：bundled=内置 MySQL 8.4 容器（可发布 127.0.0.1 端口供面板「数据库」托管，root 密码存 /opt/hanyuxin-devbbs/<实例>/state.env）；external=外接 MySQL（面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。幂等：改数据库/端口等参数后重跑 install 即完成切换与容器重建（切库重置登录会话；管理员/站点名参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 拉最新镜像重建 / start|stop|restart 启停 / uninstall 删容器与网络（purge_data=1 才删除数据卷与状态目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口。卸载应用不删容器与数据。",
+      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs.sh",
+      "script_sha256": "c4a0faa413c68eee8e62c0dd9b8733f268ba39b7ec6fbaaf940a1df96eb7c0ca",
+      "params": [
+        {
+          "key": "action",
+          "label": "动作",
+          "def": "install",
+          "required": true,
+          "options": [
+            {
+              "label": "安装 / 按新参数重建并确保运行",
+              "value": "install"
+            },
+            {
+              "label": "升级：拉取最新镜像并重建应用容器",
+              "value": "upgrade"
+            },
+            {
+              "label": "启动",
+              "value": "start"
+            },
+            {
+              "label": "停止",
+              "value": "stop"
+            },
+            {
+              "label": "重启",
+              "value": "restart"
+            },
+            {
+              "label": "卸载（删容器与网络；purge_data=1 才删数据）",
+              "value": "uninstall"
+            }
+          ]
+        },
+        {
+          "key": "port",
+          "label": "论坛端口（宿主机，页面+API+RSS 统一入口）",
+          "def": "10099",
+          "required": true
+        },
+        {
+          "key": "image_tag",
+          "label": "镜像 tag（docker.cnb.cool/hanyuxin/bbs）",
+          "def": "latest"
+        },
+        {
+          "key": "db_mode",
+          "label": "数据库",
+          "def": "bundled",
+          "required": true,
+          "options": [
+            {
+              "label": "内置 MySQL 8.4 容器（开箱即用）",
+              "value": "bundled"
+            },
+            {
+              "label": "外接 MySQL（如面板「数据库」托管的实例）",
+              "value": "external"
+            }
+          ]
+        },
+        {
+          "key": "db_host",
+          "label": "外接 MySQL 地址（external 时必填，127.0.0.1 可直连宿主机）",
+          "def": ""
+        },
+        {
+          "key": "db_port",
+          "label": "外接 MySQL 端口",
+          "def": "3306"
+        },
+        {
+          "key": "db_user",
+          "label": "外接 MySQL 用户名（external 时必填）",
+          "def": ""
+        },
+        {
+          "key": "db_password",
+          "label": "外接 MySQL 密码（external 时必填）",
+          "def": ""
+        },
+        {
+          "key": "db_name",
+          "label": "数据库名（不存在自动创建）",
+          "def": "bbs_forum"
+        },
+        {
+          "key": "admin_username",
+          "label": "管理员账号（仅首次初始化空库时生效）",
+          "def": "admin"
+        },
+        {
+          "key": "admin_password",
+          "label": "管理员密码（留空自动生成；仅首次初始化空库时生效，≥6 位）",
+          "def": ""
+        },
+        {
+          "key": "site_name",
+          "label": "站点名称（仅首次初始化空库时生效）",
+          "def": "DevBBS 开发者论坛"
+        },
+        {
+          "key": "mysql_port",
+          "label": "内置 MySQL 宿主机发布端口（绑定 127.0.0.1，供面板「数据库」托管；留空不发布）",
+          "def": ""
+        },
+        {
+          "key": "purge_data",
+          "label": "uninstall 时是否同时删除全部数据（论坛数据不可恢复）",
+          "def": "0",
+          "options": [
+            {
+              "label": "否（默认，保留数据卷与状态目录）",
+              "value": "0"
+            },
+            {
+              "label": "是，删除数据卷与状态目录",
+              "value": "1"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "key": "tailscale",
       "name": "Tailscale 异地组网",
       "kind": "script",

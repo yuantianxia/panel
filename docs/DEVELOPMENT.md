@@ -502,3 +502,4 @@ catalog.json 语法错误（尾逗号、中文引号、注释混入）。`python
 | `scripts/gitea.sh` | 专用用户 `git` 运行 + `install -o/-g` 定权属；`http_port` 与 `ssh_port` 互斥校验；`app.ini` 就地按参数更新（重复执行字节一致） |
 | `scripts/gogs.sh` | 专用用户运行 + `/etc/gogs/conf/app.ini` 独立路径幂等更新；`domain` 边界正则校验 |
 | `scripts/forgejo.sh` | 无可用国内镜像：直连官方 + 分架构固定 SHA256 强校验；拒绝以 root 运行（专用用户 + systemd `User=`） |
+| `scripts/devbbs.sh` | Docker 容器组幂等 reconcile（CONFIG_HASH 变化才重建）；动作参数（install/upgrade/启停/uninstall + purge 授权）；宿主机绑定挂载落盘配置（DB 参数变化时移除 config.json 走应用自愈/自动初始化）；状态文件持久化凭据 + 容器 env 恢复；凭据写 `PANEL_INFO_FILE` |
