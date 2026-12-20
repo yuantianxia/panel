@@ -146,6 +146,10 @@ type AppInst struct {
 	LoginURL  string `gorm:"column:login_url;size:255" json:"login_url"`
 	LoginUser string `gorm:"column:login_user;size:64" json:"login_user"`
 	LoginPass string `gorm:"column:login_pass;size:255" json:"login_pass"`
+	// 脚本应用自管 systemd 服务单元与工作目录（PANEL_INFO_UNIT/DIR 回显；
+	// 空=旧版安装未上报，进程管理与配置编辑不可用）
+	Unit   string `gorm:"column:unit;size:64" json:"-"`
+	AppDir string `gorm:"column:app_dir;size:256" json:"-"`
 	// 安装时自动放行的端口（逗号分隔，数据库类应用不自动放行）
 	OpenPorts string    `gorm:"column:open_ports;size:255" json:"open_ports"`
 	CreatedAt time.Time `json:"created_at"`
@@ -1600,6 +1604,11 @@ func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g.POST("/docker/login", dockerLogin)
 	g.GET("", m.list)
 	rw.GET("/apps/:id/login", m.loginInfo)
+	g.GET("/apps/:id/proxy", m.appProxy)
+	g.POST("/apps/:id/proxy", m.appProxyBind)
+	g.GET("/apps/:id/config", m.appConfigList)
+	g.GET("/apps/:id/config/file", m.appConfigRead)
+	g.PUT("/apps/:id/config/file", m.appConfigWrite)
 	g.POST("", m.install)
 	g.POST("/:id/start", m.start)
 	g.POST("/:id/stop", m.stop)
@@ -1819,7 +1828,6 @@ func (m *Module) composeFile(name string) string {
 }
 
 func (m *Module) unitName(name string) string { return "clupanel-app-" + name }
-
 
 func composeArgs(file string, args ...string) []string {
 	return append([]string{"compose", "-f", file}, args...)
@@ -2263,6 +2271,8 @@ func (m *Module) install(c *gin.Context) {
 		scriptInfo = info
 		// 脚本回显的登录信息（PANEL_INFO_* 标记）持久化到实例，商店「已安装」页可查看
 		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
+		// 自管服务单元与应用目录：进程管理（启动/停止/重启）与配置文件编辑依赖这两项
+		row.Unit, row.AppDir = info["UNIT"], info["DIR"]
 	} else if tpl.Kind == "package" {
 		// 系统包统一走系统镜像源（apt/dnf 当前源）；版本可从系统源内选择 pin 安装（srcID 不再参与）
 		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, "auto", p)
@@ -2982,6 +2992,13 @@ func (m *Module) start(c *gin.Context) {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "start", r.Binary)
 	} else if r.Kind == "native" {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "start", m.unitName(r.Name))
+	} else if r.Kind == "script" {
+		// 脚本应用自管 systemd 单元（PANEL_INFO_UNIT 回显）；未上报时无从操作
+		if r.Unit == "" {
+			core.Err(c, 400, "该脚本应用未上报自管服务单元（旧版安装），请先执行一次「升级」让脚本回填，或在脚本内使用 action 参数管理")
+			return
+		}
+		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "start", r.Unit)
 	} else {
 		out, code, err = execx.Run("appstore", 15*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "up", "-d")...)
 	}
@@ -3004,6 +3021,12 @@ func (m *Module) stop(c *gin.Context) {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "stop", r.Binary)
 	} else if r.Kind == "native" {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "stop", m.unitName(r.Name))
+	} else if r.Kind == "script" {
+		if r.Unit == "" {
+			core.Err(c, 400, "该脚本应用未上报自管服务单元（旧版安装），请先执行一次「升级」让脚本回填，或在脚本内使用 action 参数管理")
+			return
+		}
+		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "stop", r.Unit)
 	} else {
 		out, code, err = execx.Run("appstore", 5*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "stop")...)
 	}
@@ -3026,6 +3049,12 @@ func (m *Module) restart(c *gin.Context) {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "restart", r.Binary)
 	} else if r.Kind == "native" {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "restart", m.unitName(r.Name))
+	} else if r.Kind == "script" {
+		if r.Unit == "" {
+			core.Err(c, 400, "该脚本应用未上报自管服务单元（旧版安装），请先执行一次「升级」让脚本回填，或在脚本内使用 action 参数管理")
+			return
+		}
+		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "restart", r.Unit)
 	} else {
 		out, code, err = execx.Run("appstore", 5*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "restart")...)
 	}
@@ -3048,7 +3077,15 @@ func (m *Module) logs(c *gin.Context) {
 	} else if r.Kind == "native" {
 		out, _, err = execx.Run("appstore", 30*time.Second, "journalctl", "-u", m.unitName(r.Name), "-n", "200", "--no-pager")
 	} else if r.Kind == "script" {
-		// 脚本类：安装/运行日志落盘在 scriptsDir/<实例名>.sh.log
+		// 脚本应用：优先自管服务单元的运行日志；未上报单元时退回安装日志文件
+		if r.Unit != "" {
+			out, _, err = execx.Run("appstore", 30*time.Second, "journalctl", "-u", r.Unit, "-n", "200", "--no-pager")
+			if err == nil && strings.TrimSpace(out) != "" {
+				core.OK(c, gin.H{"content": out})
+				return
+			}
+		}
+		// 安装/运行日志落盘在 scriptsDir/<实例名>.sh.log
 		data, rerr := os.ReadFile(filepath.Join(m.scriptsDir(), r.Name+".sh.log"))
 		if rerr != nil {
 			core.OK(c, gin.H{"content": ""})
@@ -3124,8 +3161,10 @@ func (m *Module) upgrade(c *gin.Context) {
 		}
 		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
 		if err := m.db.Model(&AppInst{}).Where("id = ?", id).Updates(map[string]any{
-			"version":  req.Version,
+			"version":   req.Version,
 			"login_url": row.LoginURL, "login_user": row.LoginUser, "login_pass": row.LoginPass,
+			// 新版脚本会回显自管单元与目录，升级即补齐（旧实例无需重装）
+			"unit": info["UNIT"], "app_dir": info["DIR"],
 		}).Error; err != nil {
 			core.Err(c, 500, err.Error())
 			return

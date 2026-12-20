@@ -118,6 +118,39 @@ export interface SourceFormState {
   url: string
 }
 
+// 实例域名绑定：反代站点信息与后端探测状态
+export interface ProxySiteInfo {
+  id: number
+  name: string
+  domains: string
+  upstream: string
+  ssl_cert: string
+  force_https: boolean
+  enabled: boolean
+  web_server: string
+}
+
+export interface ProxyStatus {
+  port: number
+  site: ProxySiteInfo | null
+  site_name: string
+  can_manage: boolean
+}
+
+export type ProxySSLMode = 'issue' | 'existing' | 'none'
+
+export interface ManagedCertInfo {
+  domain: string
+  domains?: string[]
+  days_left?: number
+}
+
+export interface AppConfigFile {
+  path: string
+  size: number
+  modified: string
+}
+
 export const kindLabel = (k: string) => ({ native: '二进制', package: '系统包', compose: '容器', script: '脚本' } as Record<string, string>)[k] || k
 export const sourceLabel = (t: AppTemplate) => (t.source === 'builtin' ? '内置' : t.source === 'local' ? '本地脚本' : t.source_name || '仓库')
 export const isSecretParam = (k: string) => String(k || '').includes('pass') || k === 'password'
@@ -165,6 +198,10 @@ export const rtModeOptions: Array<{ value: RtFilterMode; label: string }> = [
 ]
 
 const emptyScriptForm = (): ScriptFormState => ({ name: '', title: '', desc: '', version: '', category: '', icon: '', params: [], content: '', fetchUrl: '' })
+
+// ACME 邮箱与 SSL 页共用同一 localStorage 键：一处填过，处处免重填
+const readStored = (key: string) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
+const writeStored = (key: string, value: string) => { try { localStorage.setItem(key, value) } catch { /* 隐私模式忽略 */ } }
 
 // 跨 await / 同步连发 setter 之后要读「当下」的值；ref 与 state 成对更新，state 只喂给渲染。
 function useRefState<T>(initial: T): [T, MutableRefObject<T>, Dispatch<SetStateAction<T>>] {
@@ -235,6 +272,30 @@ export function useSoftStoreModel() {
   const [upVer, upVerRef, setUpVer] = useRefState('')
   const [upVersions, setUpVersions] = useState<any[]>([])
   const [upRunning, setUpRunning] = useState(false)
+
+  // ---- 实例域名绑定（一键反代 + HTTPS 证书）----
+  const [proxyDlg, setProxyDlg] = useState(false)
+  const [proxyRow, setProxyRow] = useState<AppInstanceRow | null>(null)
+  const [proxyInfo, setProxyInfo] = useState<ProxyStatus | null>(null)
+  const [proxyDomain, setProxyDomain] = useState('')
+  const [proxyPort, setProxyPort] = useState(0)
+  const [proxySSL, setProxySSL] = useState<ProxySSLMode>('issue')
+  const [proxyEmail, setProxyEmail] = useState('')
+  const [proxyCerts, setProxyCerts] = useState<ManagedCertInfo[]>([])
+  const [proxyCertDomain, setProxyCertDomain] = useState('')
+  const [proxyForceHTTPS, setProxyForceHTTPS] = useState(true)
+  const [proxyBusy, setProxyBusy] = useState(false)
+  const [proxyStep, setProxyStep] = useState('')
+
+  // ---- 实例配置文件编辑 ----
+  const [configDlg, setConfigDlg] = useState(false)
+  const [configRow, setConfigRow] = useState<AppInstanceRow | null>(null)
+  const [configBase, setConfigBase] = useState('')
+  const [configFiles, setConfigFiles] = useState<AppConfigFile[]>([])
+  const [configPath, setConfigPath] = useState('')
+  const [configContent, setConfigContent] = useState('')
+  const [configSaving, setConfigSaving] = useState(false)
+  const [configRestart, setConfigRestart] = useState(true)
 
   // ---- 运行环境（功能保留）----
   const [runtimes, runtimesRef, setRuntimes] = useRefState<RuntimeLang[]>([])
@@ -810,6 +871,115 @@ export function useSoftStoreModel() {
     }
   }
 
+  // ---- 实例域名绑定 ----
+  // 流程编排（后端只建反代站点）：POST /apps/:id/proxy 生成站点 →
+  // /certs/issue 同步签发（HTTP-01，最长 3 分钟）→ /sites/apply-cert 绑定到站点。
+  const openProxy = async (row: AppInstanceRow) => {
+    setProxyRow(row)
+    setProxyDomain('')
+    setProxyStep('')
+    setProxySSL('issue')
+    setProxyEmail(readStored('wm_acme_email'))
+    setProxyInfo(null)
+    setProxyDlg(true)
+    try {
+      const d: any = await api.get(`/apps/${row.app.id}/proxy`)
+      setProxyInfo(d as ProxyStatus)
+      setProxyPort(Number(d.port) || 0)
+    } catch { /* 错误由拦截器提示 */ }
+    try {
+      setProxyCerts(((await api.get('/certs')) as ManagedCertInfo[]) || [])
+    } catch {
+      setProxyCerts([])
+    }
+  }
+
+  const certOptions = proxyCerts.map((c) => ({
+    label: c.days_left != null ? `${c.domain}（剩 ${c.days_left} 天）` : c.domain,
+    value: c.domain
+  }))
+
+  const bindProxy = async () => {
+    const row = proxyRow
+    if (!row) return
+    const domain = proxyDomain.trim().toLowerCase()
+    if (!domain) { toast.warning('请填写要绑定的域名'); return }
+    if (proxySSL === 'issue' && !proxyEmail.trim()) {
+      toast.warning('自动签发需要填写邮箱（ACME 账号与到期提醒用）')
+      return
+    }
+    if (proxySSL === 'existing' && !proxyCertDomain) {
+      toast.warning('请选择要使用的已有证书')
+      return
+    }
+    setProxyBusy(true)
+    try {
+      setProxyStep('正在生成反向代理站点…')
+      const d: any = await api.post(`/apps/${row.app.id}/proxy`, { domain, port: proxyPort || undefined })
+      const site: ProxySiteInfo = d.site
+      if (proxySSL !== 'none' && site) {
+        let certDomain = proxyCertDomain
+        if (proxySSL === 'issue') {
+          setProxyStep('正在向 Let\'s Encrypt 签发证书（最长 3 分钟，域名需已解析到本服务器）…')
+          await api.post('/certs/issue', {
+            domains: domain.split(/\s+/).filter(Boolean), email: proxyEmail.trim(),
+            challenge: 'http01', ca: 'letsencrypt', staging: false
+          }, { timeout: 200000 })
+          writeStored('wm_acme_email', proxyEmail.trim())
+          certDomain = domain.split(/\s+/)[0]
+        }
+        setProxyStep('正在把证书绑定到站点…')
+        await api.post('/sites/apply-cert', { cert_domain: certDomain, site_ids: [site.id], force_https: proxyForceHTTPS })
+      }
+      toast.success('绑定完成，直接用域名访问即可' + (proxySSL === 'issue' || proxySSL === 'existing' ? (proxyForceHTTPS ? '（已强制 HTTPS）' : '') : '（当前仅 HTTP）'))
+      setProxyDlg(false)
+      setProxyStep('')
+      const fresh: any = await api.get(`/apps/${row.app.id}/proxy`)
+      setProxyInfo(fresh as ProxyStatus)
+    } finally {
+      setProxyBusy(false)
+    }
+  }
+
+  // ---- 实例配置文件编辑 ----
+  const loadConfigFile = async (id: number, path: string) => {
+    setConfigPath(path)
+    setConfigContent('')
+    try {
+      const d: any = await api.get(`/apps/${id}/config/file`, { params: { path } })
+      setConfigContent(d.content || '')
+    } catch { /* 错误由拦截器提示 */ }
+  }
+
+  const openConfig = async (row: AppInstanceRow) => {
+    setConfigRow(row)
+    setConfigBase('')
+    setConfigFiles([])
+    setConfigPath('')
+    setConfigContent('')
+    setConfigDlg(true)
+    try {
+      const d: any = await api.get(`/apps/${row.app.id}/config`)
+      setConfigBase(d.base_dir || '')
+      const files: AppConfigFile[] = d.files || []
+      setConfigFiles(files)
+      if (files.length) void loadConfigFile(row.app.id, files[0].path)
+    } catch { /* 错误由拦截器提示（旧版脚本应用未上报目录时给出升级引导） */ }
+  }
+
+  const saveConfig = async () => {
+    const row = configRow
+    if (!row || !configPath) { toast.warning('请先选择配置文件'); return }
+    setConfigSaving(true)
+    try {
+      const d: any = await api.put(`/apps/${row.app.id}/config/file`, { path: configPath, content: configContent, restart: configRestart })
+      toast.success(d?.message || '已保存')
+      setConfigDlg(false)
+    } finally {
+      setConfigSaving(false)
+    }
+  }
+
   // ---- 运行环境 ----
   // 抽屉打开期间刷新运行时列表后回填 rtLang，让「已安装」表跟着更新
   const reloadRuntimes = async () => {
@@ -1050,6 +1220,11 @@ export function useSoftStoreModel() {
     logDlg, setLogDlg, logName, logContent,
     upDlg, setUpDlg, upRow, upVer, setUpVer, upVersionOptions, upRunning, openUpgrade, doUpgrade, scriptUpgrade,
     act, viewLogs, uninstall,
+    proxyDlg, setProxyDlg, proxyRow, proxyInfo, proxyDomain, setProxyDomain, proxyPort, setProxyPort,
+    proxySSL, setProxySSL, proxyEmail, setProxyEmail, certOptions, proxyCertDomain, setProxyCertDomain,
+    proxyForceHTTPS, setProxyForceHTTPS, proxyBusy, proxyStep, openProxy, bindProxy,
+    configDlg, setConfigDlg, configRow, configBase, configFiles, configPath, configContent, setConfigContent,
+    configSaving, configRestart, setConfigRestart, openConfig, loadConfigFile, saveConfig,
     runtimes, rtDlg, setRtDlg, rtLang, rtSource, setRtSource, rtSourceOptions, rtFilter, setRtFilter, rtLoading,
     installingVer, rtFilterMode, setRtFilterMode, npmRegistry, setNpmRegistry, regLoading,
     pypiIndex, setPypiIndex, pypiLoading, composerUrl, setComposerUrl, composerLoading, composerInstalling,

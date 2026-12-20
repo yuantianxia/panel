@@ -4,14 +4,14 @@ import type { ReactNode } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, Search, Server } from '../../app/icons'
 import {
   Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, DrawerFooter, DropdownMenu, EmptyState, FormField,
-  Input, LoadingMask, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, useCardPager,
+  Input, LoadingMask, NumberField, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, useCardPager,
   type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
 import {
   composerSelectOptions, isSecretParam, kindLabel, paramOptions, peclSelectOptions, pypiSelectOptions,
   registrySelectOptions, rtModeOptions, sourceLabel, useSoftStoreModel,
-  type AppInstanceRow, type AppSourceRow, type PhpExt, type RuntimeInstalled, type StoreTab
+  type AppInstanceRow, type AppSourceRow, type PhpExt, type ProxySSLMode, type RuntimeInstalled, type StoreTab
 } from './useSoftStoreModel'
 
 // 旧 UiChip 等价：小号描边徽标（default=中性灰 / ok=成功绿），mono 用等宽字体
@@ -133,8 +133,14 @@ export default function SoftStorePage() {
     },
     { key: 'created_at', header: '安装时间', width: 170, cell: (row) => <span className="font-mono">{fmtTime(row.app.created_at)}</span> },
     {
-      key: 'actions', header: '操作', width: 250, align: 'end', cell: (row) => (
+      key: 'actions', header: '操作', width: 400, align: 'end', cell: (row) => (
         <div className="flex items-center justify-end gap-1">
+          {row.app.kind === 'script' || row.app.kind === 'native' ? (
+            <>
+              <Button type="text" size="sm" onClick={() => void model.openProxy(row)}>域名</Button>
+              <Button type="text" size="sm" onClick={() => void model.openConfig(row)}>配置</Button>
+            </>
+          ) : null}
           {!row.app.tool ? (
             <DropdownMenu trigger={<>进程<ChevronDown className="size-3" /></>} items={procItems} onAction={(id) => void model.act(row, id)} />
           ) : null}
@@ -568,6 +574,95 @@ export default function SoftStorePage() {
           <Alert tone="info">凭据由安装脚本回显并保存于面板；在应用内修改密码后此处不会自动同步。</Alert>
         </div>
       </Dialog>
+
+      {/* 实例域名绑定（一键反代站点 + HTTPS 证书编排） */}
+      <Drawer open={model.proxyDlg} title={`域名绑定 - ${model.proxyRow?.app?.name || ''}`} width={560} onOpenChange={model.setProxyDlg}>
+        <Sec title="当前绑定">
+          {model.proxyInfo?.site ? (
+            <div className="flex min-w-0 flex-col">
+              <div className="flex items-baseline justify-between gap-4 border-b border-separator py-1.5 text-sm">
+                <span className="shrink-0 text-xs text-muted">域名</span>
+                <b className="min-w-0 truncate text-right font-mono">{model.proxyInfo.site.domains}</b>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 border-b border-separator py-1.5 text-sm">
+                <span className="shrink-0 text-xs text-muted">上游</span>
+                <span className="min-w-0 truncate text-right font-mono">{model.proxyInfo.site.upstream}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 border-b border-separator py-1.5 text-sm last:border-b-0">
+                <span className="shrink-0 text-xs text-muted">HTTPS</span>
+                <span className="flex shrink-0 items-center gap-1">
+                  {model.proxyInfo.site.ssl_cert ? <Chip tone="ok">证书已绑定</Chip> : <Chip>仅 HTTP</Chip>}
+                  {model.proxyInfo.site.force_https ? <Chip tone="ok">强制 HTTPS</Chip> : null}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <p className="m-0 text-xs leading-relaxed text-muted">
+              尚未绑定域名。填写域名一键生成反向代理站点与 HTTPS 证书，生成完直接用域名访问，无需再到「网站」模块配置。
+            </p>
+          )}
+          <p className="m-0 text-xs text-muted">站点标识 <span className="font-mono">{model.proxyInfo?.site_name || 'app-…'}</span>，深度管理在「网站」模块。</p>
+        </Sec>
+
+        <Sec title="绑定域名">
+          <FormField label="域名" required help="先把域名解析到本服务器 IP，再点下方按钮一键完成建站与证书签发。">
+            <Input value={model.proxyDomain} onChange={model.setProxyDomain} placeholder="bbs.example.com（多个用空格分隔）" aria-label="绑定域名" />
+          </FormField>
+          <FormField label="应用端口" help={model.proxyInfo?.port ? `自动识别为 ${model.proxyInfo.port}` : '未识别到应用端口，请手动填写'}>
+            <NumberField className="w-32" value={model.proxyPort} min={1} max={65535} onChange={model.setProxyPort} />
+          </FormField>
+          <FormField label="HTTPS 证书">
+            <Segmented
+              options={[{ label: '自动签发', value: 'issue' as const }, { label: '已有证书', value: 'existing' as const }, { label: '暂不配置', value: 'none' as const }]}
+              value={model.proxySSL}
+              onChange={model.setProxySSL}
+            />
+          </FormField>
+          {model.proxySSL === 'issue' ? (
+            <FormField label="邮箱" help="ACME 账号邮箱，与「SSL 证书」页共用，填过一次即可">
+              <Input type="email" value={model.proxyEmail} onChange={model.setProxyEmail} placeholder="you@example.com" aria-label="ACME 邮箱" />
+            </FormField>
+          ) : null}
+          {model.proxySSL === 'existing' ? (
+            <FormField label="选择证书" help="仅「SSL 证书」页托管的证书，域名需与证书匹配">
+              <SelectField value={model.proxyCertDomain} options={model.certOptions} placeholder="选择已有证书" onChange={(value) => model.setProxyCertDomain(String(value))} ariaLabel="已有证书" />
+            </FormField>
+          ) : null}
+          {model.proxySSL !== 'none' ? (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={model.proxyForceHTTPS} aria-label="强制 HTTPS" onChange={(event) => model.setProxyForceHTTPS(event.target.checked)} />
+              强制 HTTPS（HTTP 自动跳转）
+            </label>
+          ) : null}
+          <Button type="primary" block loading={model.proxyBusy} onClick={() => void model.bindProxy()}>生成配置并绑定</Button>
+          {model.proxyStep ? <p className="m-0 text-xs leading-relaxed text-muted">{model.proxyStep}</p> : null}
+        </Sec>
+      </Drawer>
+
+      {/* 实例配置文件编辑 */}
+      <Drawer open={model.configDlg} title={`配置文件 - ${model.configRow?.app?.name || ''}`} width={760} onOpenChange={model.setConfigDlg}>
+        {model.configFiles.length ? (
+          <Sec title="配置目录" action={<span className="block max-w-[240px] truncate font-mono text-[11px]" title={model.configBase}>{model.configBase}</span>}>
+            <SelectField
+              value={model.configPath}
+              options={model.configFiles.map((f) => ({ label: `${f.path}（${f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`}，${f.modified}）`, value: f.path }))}
+              onChange={(value) => { if (model.configRow) void model.loadConfigFile(model.configRow.app.id, String(value)) }}
+              ariaLabel="选择配置文件"
+            />
+            <TextAreaField rows={20} className="font-mono text-xs" value={model.configContent} onChange={model.setConfigContent} aria-label="配置文件内容" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={model.configRestart} aria-label="保存后重启服务" onChange={(event) => model.setConfigRestart(event.target.checked)} />
+                保存后重启服务（端口/参数类配置需重启生效）
+              </label>
+              <Button type="primary" loading={model.configSaving} onClick={() => void model.saveConfig()}>保存并应用</Button>
+            </div>
+            <p className="m-0 text-xs leading-relaxed text-muted">保存时原内容自动备份为同名 .bak 文件；改完即生效，无需再到终端编辑。</p>
+          </Sec>
+        ) : (
+          <EmptyState compact title="没有可编辑的配置文件" description="应用目录下未发现 .env/.json/.yaml/.conf 等配置文件。" />
+        )}
+      </Drawer>
 
       {/* 上传/编辑脚本包 */}
       <Dialog

@@ -338,6 +338,7 @@ func resolveScriptContent(s string) (string, error) {
 // parsePanelInfo 从脚本输出提取 PANEL_INFO_*= 登录信息标记（URL/USER/PASS）。
 // 脚本应用用它向面板回显登录地址与凭据（同名标记后值覆盖前值）。
 // PANEL_INFO_PORT=80,443（可多行）收集到 info["PORTS"]（逗号分隔），供安装后自动放行。
+// PANEL_INFO_UNIT/DIR：脚本自管 systemd 服务单元与应用目录，供面板进程管理与配置编辑。
 func parsePanelInfo(out []byte) map[string]string {
 	info := map[string]string{}
 	var ports []string
@@ -353,7 +354,7 @@ func parsePanelInfo(out []byte) map[string]string {
 			}
 			continue
 		}
-		for _, k := range []string{"URL", "USER", "PASS"} {
+		for _, k := range []string{"URL", "USER", "PASS", "UNIT", "DIR"} {
 			if v, ok := strings.CutPrefix(line, "PANEL_INFO_"+k+"="); ok && strings.TrimSpace(v) != "" {
 				info[k] = strings.TrimSpace(v)
 			}
@@ -371,7 +372,9 @@ func parsePanelInfo(out []byte) map[string]string {
 func splitScriptOutput(out []byte, info map[string]string, params map[string]string) string {
 	secrets := []string{info["PASS"]}
 	for _, line := range strings.Split(string(out), "\n") {
-		if _, value, ok := strings.Cut(line, "PANEL_INFO_PASS="); ok { secrets = append(secrets, value) }
+		if _, value, ok := strings.Cut(line, "PANEL_INFO_PASS="); ok {
+			secrets = append(secrets, value)
+		}
 	}
 	for _, v := range params {
 		secrets = append(secrets, v)
@@ -439,17 +442,25 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 	content := tpl.Script
 	definitions := tpl.Params
 	for _, prm := range tpl.Params {
-		if prm.Key != scriptSnapshotParam { continue }
+		if prm.Key != scriptSnapshotParam {
+			continue
+		}
 		selection := p[scriptSnapshotParam]
 		base, _, _ := strings.Cut(selection, "@")
-		if base != tpl.Key { return "", nil, fmt.Errorf("脚本快照缺失或与所选应用不匹配，请刷新后重新选择") }
+		if base != tpl.Key {
+			return "", nil, fmt.Errorf("脚本快照缺失或与所选应用不匹配，请刷新后重新选择")
+		}
 		snapshot, err := m.readScriptSnapshot(selection)
-		if err != nil { return "", nil, err }
+		if err != nil {
+			return "", nil, err
+		}
 		content, definitions = snapshot.Content, snapshot.Definition.Params
 	}
 	if strings.Contains(tpl.Key, "@") {
 		snapshot, err := m.readScriptSnapshot(tpl.Key)
-		if err != nil { return "", nil, err }
+		if err != nil {
+			return "", nil, err
+		}
 		content, definitions = snapshot.Content, snapshot.Definition.Params
 	}
 	if strings.HasPrefix(strings.TrimSpace(content), "https://") || strings.HasPrefix(strings.TrimSpace(content), "http://") {
@@ -463,7 +474,9 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 		params[prm.Key] = prm.Def
 	}
 	for k, v := range p {
-		if k != scriptSnapshotParam { params[k] = v }
+		if k != scriptSnapshotParam {
+			params[k] = v
+		}
 	}
 	env, err := scriptEnvironment(os.Environ(), params)
 	if err != nil {
@@ -506,7 +519,7 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 			out = []byte("脚本凭据通道无效；已抑制输出")
 			runErr = fmt.Errorf("脚本凭据通道无效")
 		} else {
-			for _, k := range []string{"URL", "USER", "PASS", "PORTS"} {
+			for _, k := range []string{"URL", "USER", "PASS", "PORTS", "UNIT", "DIR"} {
 				if v, ok := private[k]; ok {
 					info[k] = v
 				}
