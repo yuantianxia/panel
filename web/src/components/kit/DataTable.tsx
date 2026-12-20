@@ -46,7 +46,7 @@ export function DataTable<T>({ columns, rows: rawRows, rowKey, loading, emptyTit
             <Table.Body>
               {rows.map((row, index) => (
                 <Table.Row key={rowKey(row, index)}>
-                  {columns.map((column) => <Table.Cell key={column.key}>{column.cell ? column.cell(row) : String((row as Record<string, unknown>)[column.key] ?? '')}</Table.Cell>)}
+                  {columns.map((column) => <Table.Cell key={column.key} style={{ textAlign: column.align }}>{column.cell ? column.cell(row) : String((row as Record<string, unknown>)[column.key] ?? '')}</Table.Cell>)}
                 </Table.Row>
               ))}
             </Table.Body>

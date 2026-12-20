@@ -429,15 +429,8 @@ func (m *Module) uninstall(c *gin.Context) {
 }
 
 func (m *Module) getConfig(c *gin.Context) {
-	mq := getMysql(m.db)
-	if mq.Password != "" {
-		mq.Password = "******"
-	}
-	pg := getPg(m.db)
-	if pg.Password != "" {
-		pg.Password = "******"
-	}
-	core.OK(c, gin.H{"mysql": mq, "pg": pg})
+	// 面板管理员等同 root（文件管理可直读 data/panel.db），掩码只挡自己——返回真实密码供连接配置页查看
+	core.OK(c, gin.H{"mysql": getMysql(m.db), "pg": getPg(m.db)})
 }
 
 func (m *Module) saveMysql(c *gin.Context) {

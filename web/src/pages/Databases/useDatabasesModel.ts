@@ -61,8 +61,9 @@ export function useDatabasesModel() {
 
   const loadCfg = async () => {
     const config = await api.get('/dbmgr/config') as { mysql?: Partial<DBConfig>; pg?: Partial<DBConfig> }
-    setMySQL((current) => ({ ...current, ...config.mysql, password: '' }))
-    setPG((current) => ({ ...current, ...config.pg, password: '' }))
+    // 后端返回真实密码，供「显示密码」查看（保存原样回传，服务端不依赖哨兵）
+    setMySQL((current) => ({ ...current, ...config.mysql }))
+    setPG((current) => ({ ...current, ...config.pg }))
   }
   const saveCfg = async (selected: DbEngine) => {
     if (selected === 'mysql') await api.post('/dbmgr/mysql-config', { ...mysql })
