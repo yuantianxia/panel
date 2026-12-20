@@ -349,8 +349,10 @@ func (m *Module) appConfigWrite(c *gin.Context) {
 		return
 	}
 	mode := os.FileMode(0o644)
+	var owner os.FileInfo
 	if fi, err := os.Stat(full); err == nil {
 		mode = fi.Mode().Perm()
+		owner = fi
 		if backup, ferr := os.ReadFile(full); ferr == nil {
 			_ = os.WriteFile(full+".bak", backup, mode)
 		}
@@ -367,6 +369,9 @@ func (m *Module) appConfigWrite(c *gin.Context) {
 		_ = os.Remove(tmp)
 		core.Err(c, 500, "保存失败: "+err.Error())
 		return
+	}
+	if owner != nil {
+		preserveFileOwner(full, owner)
 	}
 	restarted := false
 	message := "已保存（原内容备份为 .bak）"
