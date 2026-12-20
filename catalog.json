@@ -710,7 +710,7 @@
       "icon": "💬",
       "desc": "DevBBS 开发者论坛一键部署（Docker）：React+Go 单端口论坛（帖子/文章/两级评论/金币签到/AI 助手/SEO/GEO），镜像 docker.cnb.cool/hanyuxin/bbs 国内直连，仅支持 x86_64 + 已装 Docker。数据库双模式：bundled=内置 MySQL 8.4 容器（可发布 127.0.0.1 端口供面板「数据库」托管，root 密码存 /opt/hanyuxin-devbbs/<实例>/state.env）；external=外接 MySQL（面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。幂等：改数据库/端口等参数后重跑 install 即完成切换与容器重建（切库重置登录会话；管理员/站点名参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 拉最新镜像重建 / start|stop|restart 启停 / uninstall 删容器与网络（purge_data=1 才删除数据卷与状态目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口。卸载应用不删容器与数据。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs.sh",
-      "script_sha256": "4034aa731ec8ed8bdc63ac31d7dff4d948dd60b09eddb63b758b1d37ad3077ee",
+      "script_sha256": "bae4f8471508bc3cae8363efd1d0822841345f42de96a1078ce5661194a6ee47",
       "params": [
         {
           "key": "action",
@@ -842,7 +842,7 @@
       "icon": "💻",
       "desc": "DevBBS 开发者论坛一键部署（二进制版，无需 Docker）：从 CNB Release 下载官方部署包（默认 v1.0.1，SHA256 写死脚本内强校验；改 bbs_version 安装其他版本则用官方 .sha256 附件校验），systemd 服务 devbbs-bin-<实例> 托管，以系统用户 devbbs 运行，程序目录 /opt/hanyuxin-devbbs-bin/<实例>，仅支持 x86_64。数据库为外接 MySQL（必填：面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。幂等：改数据库/端口/版本等参数后重跑 install 即完成切换（切库重置登录会话；管理员/站点名参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 按当前版本重装程序文件并重启 / start|stop|restart 启停 / uninstall 删服务单元（purge_data=1 才删除程序与数据目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在实例管理「域名」一键生成反代站点与 HTTPS 证书（或升级后在面板「网站」建反向代理站点指向 http://127.0.0.1:端口）；日志 journalctl -u devbbs-bin-<实例>。卸载应用不删服务与数据。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-bin.sh",
-      "script_sha256": "8d88c9997f0e54fb4b93aa935ae0580c18d9d3efae80c77e72f10f5710a4a8a5",
+      "script_sha256": "9ae03ac69b8feb6f7f7181caa58f8677e2e2a9527dee6cf09d542b9f71abd051",
       "params": [
         {
           "key": "action",
@@ -956,7 +956,7 @@
       "icon": "🎨",
       "desc": "DevBBS 论坛面板定制款一键部署（Docker）：React+Go 单端口论坛（帖子/文章/两级评论/金币签到/AI 助手/SEO/GEO），镜像 docker.cnb.cool/hanyuxin/bbs 国内直连，仅支持 x86_64 + 已装 Docker。相比官方版增加品牌定制参数：安装时填写站点名称、品牌图标（emoji）、品牌主色（#RRGGBB），部署完成即可直接登录使用（免 /install 安装向导），品牌后续可在论坛后台「系统设置」随时调整。数据库双模式：bundled=内置 MySQL 8.4 容器（可发布 127.0.0.1 端口供面板「数据库」托管，root 密码存 /opt/hanyuxin-devbbs-custom/<实例>/state.env）；external=外接 MySQL（面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。管理员账号密码直接在表单填写（留空密码自动生成，存商店「登录信息」）。幂等：改数据库/端口等参数后重跑 install 即完成切换与容器重建（切库重置登录会话；管理员/品牌参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 拉最新镜像重建 / start|stop|restart 启停 / uninstall 删容器与网络（purge_data=1 才删除数据卷与状态目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口。卸载应用不删容器与数据。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-custom.sh",
-      "script_sha256": "fd6b388473afba6fe1912ca519fa2a4fb36474fff8c405991c52146cabced6b7",
+      "script_sha256": "0fbdacf9755441790772b81b182eeff5fa96c5d87534a332c9ece9606e508960",
       "params": [
         {
           "key": "action",
@@ -1099,7 +1099,7 @@
       "icon": "🖌️",
       "desc": "DevBBS 论坛面板定制款一键部署（二进制版，无需 Docker）：从 CNB Release 下载部署包（默认 v1.1.0-c，SHA256 用官方 .sha256 附件强校验），systemd 服务 devbbs-custom-<实例> 托管，以系统用户 devbbs 运行，程序目录 /opt/hanyuxin-devbbs-bin-custom/<实例>，仅支持 x86_64。相比官方 devbbs-bin 版增加品牌定制参数：安装时填写站点名称、品牌图标（emoji）、品牌主色（#RRGGBB），部署完成即可直接登录使用（免 /install 安装向导），品牌后续可在论坛后台「系统设置」随时调整（需 v1.1.0-c+，早期版本会忽略品牌参数）。数据库为外接 MySQL（必填：面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。管理员账号密码直接在表单填写（留空密码自动生成，存商店「登录信息」）。幂等：改数据库/端口/版本等参数后重跑 install 即完成切换（切库重置登录会话；管理员/品牌参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 按当前版本重装程序文件并重启 / start|stop|restart 启停 / uninstall 删服务单元（purge_data=1 才删除程序与数据目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口；日志 journalctl -u devbbs-custom-<实例>。卸载应用不删服务与数据。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-bin-custom.sh",
-      "script_sha256": "b6636fcbf1440f5b46f866ffcac8be9e27cc75288acdb824bc72b458454a7afb",
+      "script_sha256": "b968efc8bd3971072e76033b9936df5660273033bf29fb4a08826d9cb5714669",
       "params": [
         {
           "key": "action",

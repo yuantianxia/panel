@@ -133,9 +133,15 @@ svc_active() { systemctl is-active --quiet "$SVC" 2>/dev/null; }
 
 port_free() { # 全新部署绑定前的预检
   command -v ss >/dev/null || return 0
-  if ss -tlnH "sport = :$1" 2>/dev/null | grep -q .; then
-    fail "端口 $1 已被其他进程监听，请先停用占用进程或换个端口"
+  local hit who
+  hit=$(ss -tlnpH "sport = :$1" 2>/dev/null) || hit=''
+  [ -z "$hit" ] && return 0
+  who=$(printf '%s\n' "$hit" | grep -oE '"[^"]+",pid=[0-9]+' | sed 's/^"//;s/",pid=/(pid=/;s/$/)/' | sort -u | tr '\n' ' ' || true)
+  who=${who% }
+  if [ -n "$who" ]; then
+    fail "端口 $1 已被进程 $who 监听，请先停用占用进程或换个端口"
   fi
+  fail "端口 $1 已被其他进程监听，请先停用占用进程或换个端口"
 }
 
 open_firewall() {
