@@ -520,6 +520,9 @@ func (m *Module) mysqlRepair(c *gin.Context) {
 
 var systemMysqlDBs = map[string]bool{"information_schema": true, "mysql": true, "performance_schema": true, "sys": true}
 
+// MySQL 内置系统账号：供服务器内部组件使用（sys schema、内部会话、Debian 维护脚本），删除会破坏 MySQL 功能；root 是面板自身管理数据库的凭据。
+var builtinMysqlUsers = map[string]bool{"mysql.infoschema": true, "mysql.session": true, "mysql.sys": true, "mariadb.sys": true, "debian-sys-maint": true, "mysql": true}
+
 func (m *Module) mysqlList(c *gin.Context) {
 	d, err := mysqlDB(getMysql(m.db))
 	if err != nil {
@@ -611,13 +614,15 @@ func (m *Module) mysqlUsers(c *gin.Context) {
 	}
 	defer rows.Close()
 	type u struct {
-		User string `json:"user"`
-		Host string `json:"host"`
+		User   string `json:"user"`
+		Host   string `json:"host"`
+		System bool   `json:"system"`
 	}
 	items := []u{}
 	for rows.Next() {
 		var x u
 		if rows.Scan(&x.User, &x.Host) == nil {
+			x.System = builtinMysqlUsers[x.User] || x.User == "root"
 			items = append(items, x)
 		}
 	}
@@ -702,6 +707,14 @@ func (m *Module) mysqlGrant(c *gin.Context) {
 
 func (m *Module) mysqlDropUser(c *gin.Context) {
 	name, host := c.Param("name"), c.Param("host")
+	if builtinMysqlUsers[name] {
+		core.Err(c, 400, name+" 是 MySQL 内置系统账号（供服务器内部组件使用），不可删除")
+		return
+	}
+	if name == "root" {
+		core.Err(c, 400, "root 账号被面板用于管理数据库，不可删除；如需隔离请用「创建用户」另建账号")
+		return
+	}
 	userId, idErr := mysqlIdent(name)
 	if idErr != nil {
 		core.Err(c, 400, idErr.Error())

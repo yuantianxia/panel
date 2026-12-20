@@ -44,9 +44,9 @@ function EnginePanel({ model, selected }: { model: ReturnType<typeof useDatabase
   const update = <K extends keyof DBConfig>(key: K, value: DBConfig[K]) => setConfig((current) => ({ ...current, [key]: value }))
   const mysqlColumns: DataTableColumn<{ name: string }>[] = [{ key: 'name', header: '库名', cell: (row) => <span className="font-mono">{row.name}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('mysql', row.name)}>删除</Button> }]
   const mysqlUserColumns: DataTableColumn<MySQLUser>[] = [
-    { key: 'user', header: '用户', cell: (row) => <span className="font-mono">{row.user}</span> },
+    { key: 'user', header: '用户', cell: (row) => <span className="flex items-center gap-2"><span className="font-mono">{row.user}</span>{row.system && <StatusPill label="内置" tone="neutral" />}</span> },
     { key: 'host', header: '主机', width: 140, cell: (row) => <span className="font-mono">{row.host}</span> },
-    { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('mysql', row)}>删除</Button> }
+    { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => row.system ? null : <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('mysql', row)}>删除</Button> }
   ]
   const pgDbColumns: DataTableColumn<string>[] = [{ key: 'name', header: '库名', cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropDb('pg', row)}>删除</Button> }]
   const pgUserColumns: DataTableColumn<string>[] = [{ key: 'name', header: '角色', cell: (row) => <span className="font-mono">{row}</span> }, { key: 'actions', header: '操作', width: 96, align: 'end', cell: (row) => <Button type="danger-ghost" size="sm" onClick={() => void model.dropUser('pg', row)}>删除</Button> }]

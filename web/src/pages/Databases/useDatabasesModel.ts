@@ -4,7 +4,7 @@ import { confirmBox, promptBox, toast } from '../../feedback'
 
 export type DbEngine = 'mysql' | 'pg'
 export interface DBConfig { host: string; port: number; user: string; password: string; ssl_mode?: string }
-export interface MySQLUser { user: string; host: string }
+export interface MySQLUser { user: string; host: string; system?: boolean }
 export interface MySQLData { dbs: Array<{ name: string }>; users: MySQLUser[] }
 export interface PGData { dbs: string[]; users: string[] }
 export interface BackupFile { file: string; size: number; time: string }
