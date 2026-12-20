@@ -11,7 +11,7 @@ import { fmtTime } from '../../utils'
 import {
   composerSelectOptions, isSecretParam, kindLabel, paramOptions, peclSelectOptions, pypiSelectOptions,
   registrySelectOptions, rtModeOptions, sourceLabel, useSoftStoreModel,
-  type AppInstanceRow, type AppSourceRow, type PhpExt, type ProxySSLMode, type RuntimeInstalled, type StoreTab
+  type AppInstanceRow, type AppSourceRow, type PhpExt, type RuntimeInstalled, type StoreTab
 } from './useSoftStoreModel'
 
 // 旧 UiChip 等价：小号描边徽标（default=中性灰 / ok=成功绿），mono 用等宽字体
