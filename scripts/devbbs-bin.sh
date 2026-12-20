@@ -356,6 +356,8 @@ show_usage_hints() {
 # ---------- 5. 动作实现 ----------
 do_install() {
   mkdir -p "$DIR" "$DATA_DIR"
+  # umask 077 会把目录建成 0700；服务用户需要沿途 x 权限才能 chdir 到 WorkingDirectory
+  chmod 0755 "$(dirname "$DIR")" "$DIR"
   ensure_user
 
   # 状态文件优先恢复凭据类字段（参数仅在首次初始化空库时生效）；状态丢了则从 .env 恢复
