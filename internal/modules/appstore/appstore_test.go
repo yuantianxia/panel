@@ -34,6 +34,30 @@ func TestRegisterRefreshAllRoute(t *testing.T) {
 	t.Fatal("未注册 POST /api/apps/refresh-sources")
 }
 
+func TestDockerUninstallScriptUsesInstalledPackages(t *testing.T) {
+	aptScript := dockerUninstallScript("apt", false)
+	if !strings.Contains(aptScript, "dpkg-query -W") || !strings.Contains(aptScript, "apt-get") {
+		t.Fatalf("apt 卸载脚本未按已安装包筛选: %s", aptScript)
+	}
+	if strings.Contains(aptScript, "purge -y docker-ce docker-ce-cli") {
+		t.Fatalf("apt 卸载脚本仍直接传入固定包名: %s", aptScript)
+	}
+	if !strings.Contains(aptScript, "docker.io") {
+		t.Fatalf("apt 卸载脚本未覆盖 docker.io: %s", aptScript)
+	}
+	if strings.Contains(aptScript, "rm -rf /var/lib/docker") {
+		t.Fatalf("未请求删除数据时不应清理数据目录: %s", aptScript)
+	}
+
+	yumScript := dockerUninstallScript("yum", true)
+	if !strings.Contains(yumScript, "rpm -qa") || !strings.Contains(yumScript, "yum remove -y") {
+		t.Fatalf("yum 卸载脚本未使用实际包列表: %s", yumScript)
+	}
+	if !strings.Contains(yumScript, "rm -rf /var/lib/docker /var/lib/containerd") {
+		t.Fatalf("请求删除数据时未清理数据目录: %s", yumScript)
+	}
+}
+
 // TestRefreshSourcesForce 手动刷新（force=true）忽略 ETag 304 并强制重新物化脚本目录：
 // 仓库脚本文件已更新但 catalog.json 未变时，自动刷新沿用缓存不会覆盖脚本，手动刷新会拉回最新脚本。
 func TestRefreshSourcesForce(t *testing.T) {

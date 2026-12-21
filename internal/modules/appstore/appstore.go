@@ -1894,24 +1894,12 @@ func uninstallDocker(c *gin.Context) {
 		core.Err(c, 400, "仍有运行中的容器（"+strings.Join(names, ", ")+"），请先停止或卸载相关应用再卸载 Docker")
 		return
 	}
-	if detectPkgManager() == "" {
+	pkgManager := detectPkgManager()
+	if pkgManager == "" {
 		core.Err(c, 400, "未找到 apt-get/dnf/yum 包管理器，无法自动卸载（静态二进制/snap 安装请手动处理）")
 		return
 	}
-	pkgs := "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras"
-	var purge string
-	if detectPkgManager() == "apt" {
-		purge = "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y " + pkgs
-	} else {
-		purge = "dnf remove -y " + pkgs
-	}
-	script := `set -eo pipefail; ` +
-		`systemctl stop docker.service docker.socket containerd.service 2>/dev/null || true; ` +
-		`systemctl disable docker.service docker.socket containerd.service 2>/dev/null || true; ` +
-		purge
-	if req.RemoveData {
-		script += `; rm -rf /var/lib/docker /var/lib/containerd`
-	}
+	script := dockerUninstallScript(pkgManager, req.RemoveData)
 	out, code, err := execx.RunShell("appstore:uninstall-docker", 15*time.Minute, script)
 	if err != nil {
 		core.Err(c, 500, fmt.Sprintf("Docker 卸载失败(exit %d): %s", code, tailOut(out)))
@@ -1919,6 +1907,25 @@ func uninstallDocker(c *gin.Context) {
 	}
 	slog.Info("Docker 已卸载", "remove_data", req.RemoveData)
 	core.OK(c, nil)
+}
+
+func dockerUninstallScript(pkgManager string, removeData bool) string {
+	script := `set -eo pipefail; ` +
+		`systemctl stop docker.service docker.socket containerd.service 2>/dev/null || true; ` +
+		`systemctl disable docker.service docker.socket containerd.service 2>/dev/null || true; `
+
+	switch pkgManager {
+	case "apt":
+		script += `docker_pkgs="$(dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\n' 2>/dev/null | awk '$2 == "installed" && $1 ~ /^(docker|docker.io|docker-ce|docker-ce-cli|docker-ce-rootless-extras|docker-buildx-plugin|docker-compose-plugin|docker-compose-v2|docker-compose|containerd.io|moby-engine|moby-cli|moby-containerd|moby-buildx|moby-compose)(:|$)/ { print $1 }')"; ` +
+			`if [ -n "$docker_pkgs" ]; then DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y $docker_pkgs; fi`
+	case "dnf", "yum":
+		script += `docker_pkgs="$(rpm -qa --qf '%{NAME}\n' 2>/dev/null | awk '$1 ~ /^(docker|docker.io|docker-ce|docker-ce-cli|docker-ce-rootless-extras|docker-buildx-plugin|docker-compose-plugin|docker-compose-v2|docker-compose|containerd.io|moby-engine|moby-cli|moby-containerd|moby-buildx|moby-compose)$/ { print $1 }')"; ` +
+			`if [ -n "$docker_pkgs" ]; then ` + pkgManager + ` remove -y $docker_pkgs; fi`
+	}
+	if removeData {
+		script += `; rm -rf /var/lib/docker /var/lib/containerd`
+	}
+	return script
 }
 
 // ---- 路由处理 ----
