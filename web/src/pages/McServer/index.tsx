@@ -1,11 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { ProgressBar } from '@heroui/react/progress-bar'
-import { ChevronDown, Cpu, Folder, Globe, Pencil, Plus, RefreshCw, ShieldCheck, Timer, Trash2, Waypoints } from 'lucide-react'
+import { ChevronDown, Cpu, Folder, Globe, Pencil, Plus, RefreshCw, Server, Settings2, ShieldCheck, Timer, Trash2, Waypoints } from 'lucide-react'
 import {
   Button, CodeBlock, DataTable, Descriptions, Dialog, Drawer, DropdownMenu, EmptyState, FormField, Input,
   NumberField, PageHeader, Panel, Segmented, SelectField, StatusPill, type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtUptime, statusLabel, statusTone, useMcServerModel } from './useMcServerModel'
+
+function ModalSection({ icon, title, description, children }: { icon: ReactNode; title: string; description: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-separator bg-surface-secondary/30 p-4 sm:p-5">
+      <div className="mb-4 flex items-start gap-3">
+        <span className="grid size-9 shrink-0 place-items-center rounded-xl border border-accent/15 bg-accent-soft text-accent">{icon}</span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+          <p className="mt-0.5 text-xs leading-5 text-muted">{description}</p>
+        </div>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function OptionToggle({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (checked: boolean) => void; label: string; ariaLabel: string }) {
+  return (
+    <label className="flex min-w-0 items-center gap-2.5 rounded-xl border border-separator bg-surface px-3 py-2.5 text-xs transition-colors hover:border-accent/30">
+      <input className="size-4 shrink-0 accent-accent" type="checkbox" checked={checked} aria-label={ariaLabel} onChange={(event) => onChange(event.target.checked)} />
+      <span className="min-w-0 truncate font-medium text-foreground">{label}</span>
+    </label>
+  )
+}
 
 export default function McServerPage() {
   const model = useMcServerModel()
@@ -44,17 +69,6 @@ export default function McServerPage() {
     { key: 'path', header: '路径', cell: (row) => <div className="truncate font-mono" title={row.path}>{row.path}</div> },
     { key: 'origin', header: '来源', width: 130, cell: (row) => row.origin }
   ]
-
-  const switches = (rows: Array<[boolean, (checked: boolean) => void, string, string]>) => (
-    <div className="grid gap-x-4 gap-y-2 sm:[grid-template-columns:repeat(auto-fill,minmax(220px,1fr))]">
-      {rows.map(([checked, onChange, label, aria]) => (
-        <label key={aria} className="flex min-w-0 items-center gap-2 text-[13px]">
-          <input type="checkbox" checked={checked} aria-label={aria} onChange={(event) => onChange(event.target.checked)} />
-          <span className="truncate">{label}</span>
-        </label>
-      ))}
-    </div>
-  )
 
   return (
     <main className="flex min-w-0 flex-col gap-4">
@@ -180,94 +194,80 @@ export default function McServerPage() {
       <Dialog
         open={model.createDlg}
         title="新建 MC 实例"
-        width={720}
+        width={920}
         okText="创建并安装"
         confirmLoading={model.creating}
         onOpenChange={model.setCreateDlg}
         onOk={() => void model.doCreate()}
       >
-        <div className="flex min-w-0 flex-col gap-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="实例名（小写字母/数字/短横线）" required>
-              <Input value={model.form.name} onChange={(value) => model.updateForm({ name: value })} placeholder="survival" maxLength={32} />
-            </FormField>
-            <FormField label="服务端核心" required>
-              <SelectField value={model.form.core} options={model.coreOptions} ariaLabel="服务端核心" onChange={(value) => void model.onCoreChange(String(value))} />
-            </FormField>
-          </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <ModalSection icon={<Server className="size-4" />} title="核心与版本" description="先命名实例，再选择服务端核心和对应的 Minecraft 版本。">
+            <div className="grid gap-4 xl:grid-cols-2">
+              <FormField label="实例名称" required help="仅使用小写字母、数字和短横线，最多 32 个字符。">
+                <Input value={model.form.name} onChange={(value) => model.updateForm({ name: value })} placeholder="survival" maxLength={32} />
+              </FormField>
+              <FormField label="服务端核心" required>
+                <SelectField value={model.form.core} options={model.coreOptions} ariaLabel="服务端核心" onChange={(value) => void model.onCoreChange(String(value))} />
+              </FormField>
+              <div className="xl:col-span-2">
+                <FormField label={model.form.core === 'forge' ? '游戏版本（Forge 需 1.17+）' : '游戏版本'} required help={model.versionHelp}>
+                  <SelectField value={model.form.mc_version} filterable options={model.versionOptions} placeholder="选择游戏版本" disabled={model.form.core === 'bds' ? false : !model.form.core} ariaLabel="游戏版本" onChange={(value) => { model.updateForm({ mc_version: String(value) }); model.onVersionChange() }} />
+                </FormField>
+              </div>
+            </div>
+          </ModalSection>
 
-          <FormField
-            label={model.form.core === 'forge' ? '游戏版本（Forge 需 1.17+）' : '游戏版本'}
-            required
-            help={model.versionHelp}
-          >
-            <SelectField
-              value={model.form.mc_version}
-              filterable
-              options={model.versionOptions}
-              placeholder="选择游戏版本"
-              disabled={model.form.core === 'bds' ? false : !model.form.core}
-              ariaLabel="游戏版本"
-              onChange={(value) => { model.updateForm({ mc_version: String(value) }); model.onVersionChange() }}
-            />
-          </FormField>
+          <ModalSection icon={<Cpu className="size-4" />} title="运行资源" description="设置 Java、服务端端口和内存范围；Java 环境缺失时会自动准备。">
+            <div className="grid gap-4 xl:grid-cols-3">
+              <FormField label="Java 大版本">
+                <SelectField value={String(model.form.java_major)} options={model.javaOptions} disabled={model.form.core === 'bds'} ariaLabel="Java 大版本" onChange={(value) => model.updateForm({ java_major: Number(value) })} />
+              </FormField>
+              <FormField label="服务端端口">
+                <NumberField value={model.form.port} min={1024} max={65535} aria-label="端口" onChange={(value) => model.updateForm({ port: value })} />
+              </FormField>
+              <FormField label="核心下载源">
+                <SelectField value={model.form.source} options={model.sourceOptions} ariaLabel="下载源" onChange={(value) => void model.onSourceChange(String(value))} />
+              </FormField>
+            </div>
+            <div className="mt-4 grid gap-4 xl:grid-cols-2">
+              <FormField label="最小内存" help="MB">
+                <NumberField value={model.form.min_mem} min={256} max={65536} aria-label="最小内存" onChange={(value) => model.updateForm({ min_mem: value })} />
+              </FormField>
+              <FormField label="最大内存" help="MB">
+                <NumberField value={model.form.max_mem} min={256} max={65536} aria-label="最大内存" onChange={(value) => model.updateForm({ max_mem: value })} />
+              </FormField>
+            </div>
+          </ModalSection>
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <FormField label="Java 大版本">
-              <SelectField
-                value={String(model.form.java_major)}
-                options={model.javaOptions}
-                disabled={model.form.core === 'bds'}
-                ariaLabel="Java 大版本"
-                onChange={(value) => model.updateForm({ java_major: Number(value) })}
-              />
-            </FormField>
-            <FormField label="端口">
-              <NumberField value={model.form.port} min={1024} max={65535} aria-label="端口" onChange={(value) => model.updateForm({ port: value })} />
-            </FormField>
-            <FormField label="下载源">
-              <SelectField value={model.form.source} options={model.sourceOptions} ariaLabel="下载源" onChange={(value) => void model.onSourceChange(String(value))} />
-            </FormField>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label="最小内存 (MB)">
-              <NumberField value={model.form.min_mem} min={256} max={65536} aria-label="最小内存" onChange={(value) => model.updateForm({ min_mem: value })} />
-            </FormField>
-            <FormField label="最大内存 (MB)">
-              <NumberField value={model.form.max_mem} min={256} max={65536} aria-label="最大内存" onChange={(value) => model.updateForm({ max_mem: value })} />
-            </FormField>
-          </div>
-
-          <div>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-sm text-muted hover:text-foreground"
-              onClick={() => setShowAdv((current) => !current)}
-            >
-              <ChevronDown className={`size-4 transition-transform ${showAdv ? '' : '-rotate-90'}`} />高级选项
+          <section className="overflow-hidden rounded-2xl border border-separator bg-surface">
+            <button type="button" aria-expanded={showAdv} onClick={() => setShowAdv((current) => !current)} className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-secondary/40 sm:px-5">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-surface-tertiary text-muted"><Settings2 className="size-4" /></span>
+              <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-foreground">高级选项</span><span className="mt-0.5 block text-xs text-muted">世界种子、JVM 参数与启动策略</span></span>
+              <ChevronDown className={`size-4 text-muted transition-transform ${showAdv ? 'rotate-180' : ''}`} />
             </button>
             {showAdv ? (
-              <div className="mt-3 flex min-w-0 flex-col gap-3">
-                <FormField label="世界种子（可选）">
-                  <Input value={model.form.seed} onChange={(value) => model.updateForm({ seed: value })} placeholder="留空随机" />
-                </FormField>
-                <FormField label="额外 JVM 参数">
-                  <Input value={model.form.jvm_opts} onChange={(value) => model.updateForm({ jvm_opts: value })} placeholder="-Dsnooper-enabled=false ..." className="font-mono text-xs" />
-                </FormField>
-                {switches([
-                  [model.form.offline_mode, (checked) => model.updateForm({ offline_mode: checked }), '离线模式（关闭正版验证）', '离线模式'],
-                  [model.form.auto_restart, (checked) => model.updateForm({ auto_restart: checked }), '崩溃守护自动重启', '崩溃守护自动重启'],
-                  [model.form.auto_start, (checked) => model.updateForm({ auto_start: checked }), '面板启动时自启', '面板启动时自启'],
-                  [model.form.open_firewall, (checked) => model.updateForm({ open_firewall: checked }), '自动放行防火墙端口', '自动放行防火墙端口']
-                ])}
+              <div className="flex min-w-0 flex-col gap-4 border-t border-separator bg-surface-secondary/20 p-4 sm:p-5">
+                <div className="grid gap-4 xl:grid-cols-2">
+                  <FormField label="世界种子（可选）" help="留空时随机生成世界。">
+                    <Input value={model.form.seed} onChange={(value) => model.updateForm({ seed: value })} placeholder="留空随机" />
+                  </FormField>
+                  <FormField label="额外 JVM 参数" help="高级用户可添加启动参数。">
+                    <Input value={model.form.jvm_opts} onChange={(value) => model.updateForm({ jvm_opts: value })} placeholder="-Dsnooper-enabled=false ..." className="font-mono text-xs" />
+                  </FormField>
+                </div>
+                <div className="grid gap-2 xl:grid-cols-2">
+                  <OptionToggle checked={model.form.offline_mode} onChange={(checked) => model.updateForm({ offline_mode: checked })} label="离线模式（关闭正版验证）" ariaLabel="离线模式" />
+                  <OptionToggle checked={model.form.auto_restart} onChange={(checked) => model.updateForm({ auto_restart: checked })} label="崩溃守护自动重启" ariaLabel="崩溃守护自动重启" />
+                  <OptionToggle checked={model.form.auto_start} onChange={(checked) => model.updateForm({ auto_start: checked })} label="面板启动时自动运行实例" ariaLabel="面板启动时自启" />
+                  <OptionToggle checked={model.form.open_firewall} onChange={(checked) => model.updateForm({ open_firewall: checked })} label="自动放行服务端端口" ariaLabel="自动放行防火墙端口" />
+                </div>
               </div>
             ) : null}
-          </div>
+          </section>
 
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={model.form.eula} onChange={(event) => model.updateForm({ eula: event.target.checked })} />
-            我已阅读并同意 Minecraft EULA（最终用户许可协议）
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-warning/30 bg-warning-soft/35 px-4 py-3 text-xs leading-5 text-foreground">
+            <input className="mt-0.5 size-4 shrink-0 accent-accent" type="checkbox" checked={model.form.eula} onChange={(event) => model.updateForm({ eula: event.target.checked })} />
+            <span>我已阅读并同意 <span className="font-semibold">Minecraft EULA（最终用户许可协议）</span></span>
           </label>
         </div>
       </Dialog>
@@ -348,11 +348,11 @@ export default function McServerPage() {
           <FormField label="Java 路径（留空 = 自动按 Java 大版本解析）">
             <Input value={model.editForm.java_path || ''} onChange={(value) => model.updateEditForm({ java_path: value })} placeholder="如 /usr/local/bin/java" className="font-mono text-xs" />
           </FormField>
-          {switches([
-            [!!model.editForm.offline_mode, (checked) => model.updateEditForm({ offline_mode: checked }), '离线模式', '离线模式'],
-            [!!model.editForm.auto_restart, (checked) => model.updateEditForm({ auto_restart: checked }), '崩溃守护', '崩溃守护'],
-            [!!model.editForm.auto_start, (checked) => model.updateEditForm({ auto_start: checked }), '面板自启', '面板自启']
-          ])}
+          <div className="grid gap-2 xl:grid-cols-2">
+            <OptionToggle checked={!!model.editForm.offline_mode} onChange={(checked) => model.updateEditForm({ offline_mode: checked })} label="离线模式" ariaLabel="离线模式" />
+            <OptionToggle checked={!!model.editForm.auto_restart} onChange={(checked) => model.updateEditForm({ auto_restart: checked })} label="崩溃守护" ariaLabel="崩溃守护" />
+            <OptionToggle checked={!!model.editForm.auto_start} onChange={(checked) => model.updateEditForm({ auto_start: checked })} label="面板自启" ariaLabel="面板自启" />
+          </div>
           <FormField label="备注">
             <Input value={model.editForm.notes || ''} onChange={(value) => model.updateEditForm({ notes: value })} />
           </FormField>

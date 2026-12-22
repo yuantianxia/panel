@@ -1,6 +1,7 @@
-import { Cpu, Database, MemoryStick, Monitor, Package, RefreshCw, Smartphone, TrendingUp } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Package, RefreshCw, Server, Smartphone, TrendingUp } from 'lucide-react'
+import type { ComponentType, ReactNode } from 'react'
 import { AppBindDialog } from '../../components/AppBindDialog'
-import { Alert, Button, DataTable, Dialog, FormField, Input, PageHeader, Panel, Progress, SelectField, StatCard, StatusPill, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, DataTable, Dialog, FormField, Input, Panel, Progress, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
 import { EChart, lineChartOption, networkChartOption } from '../../components/kit/EChart'
 import { themeStore } from '../../app/stores/theme'
 import { useStore } from '../../app/stores/react'
@@ -8,6 +9,34 @@ import { fmtBytes, fmtDuration, fmtTime } from '../../utils'
 import { useDashboardModel, TRAFFIC_PROVIDERS, type DiskRow, type ProcessRow, type TrafficPackage } from './useDashboardModel'
 
 const fix = (value?: number) => value == null ? '-' : value.toFixed(1)
+
+type MetricTone = 'default' | 'accent' | 'success' | 'warning' | 'danger'
+
+function DashboardMetric({ title, value, hint, icon: Icon, tone = 'default', progress }: {
+  title: ReactNode
+  value: ReactNode
+  hint?: ReactNode
+  icon: ComponentType<{ className?: string }>
+  tone?: MetricTone
+  progress?: number
+}) {
+  const valueClass = tone === 'danger' ? 'text-danger' : tone === 'warning' ? 'text-warning' : tone === 'success' ? 'text-success' : 'text-foreground'
+  const barClass = tone === 'danger' ? 'bg-danger' : tone === 'warning' ? 'bg-warning' : tone === 'success' ? 'bg-success' : 'bg-accent'
+  return (
+    <div className="group relative overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-[var(--card-shadow)] transition duration-200 hover:-translate-y-0.5 hover:border-accent hover:shadow-lg">
+      <div className="relative flex items-center justify-between gap-3">
+        <span className="grid size-9 place-items-center rounded-xl bg-surface-secondary text-accent"><Icon className="size-4" /></span>
+        <span className="text-[11px] font-medium text-muted">{title}</span>
+      </div>
+      <p className={'relative mt-4 truncate text-[26px] font-semibold tracking-tight tabular-nums ' + valueClass}>{value}</p>
+      <p className="relative mt-1 truncate text-xs text-muted" title={typeof hint === 'string' ? hint : undefined}>{hint}</p>
+      <div className="relative mt-3 h-1 overflow-hidden rounded-full bg-surface-tertiary">
+        {progress == null ? <div className="h-full w-1/3 rounded-full bg-border" /> : <div className={'h-full rounded-full ' + barClass} style={{ width: Math.min(100, Math.max(0, progress)) + '%' }} />}
+      </div>
+      <div className="pointer-events-none absolute -bottom-10 -right-8 size-28 rounded-full bg-accent-soft opacity-40 transition-transform duration-300 group-hover:scale-125" />
+    </div>
+  )
+}
 
 export default function DashboardPage() {
   const model = useDashboardModel()
@@ -42,35 +71,72 @@ export default function DashboardPage() {
   }
   const trafficStatus = (pkg: TrafficPackage) => pkg.status === 'NETWORK_NORMAL' ? { tone: 'ok' as const, text: '正常' } : pkg.status ? { tone: 'warn' as const, text: pkg.status } : null
   const trafficProviderMeta = TRAFFIC_PROVIDERS.find((p) => p.value === model.trafficForm.provider)
+  const healthSurface = {
+    ok: 'border-success/25 bg-success-soft',
+    warn: 'border-warning/30 bg-warning-soft',
+    danger: 'border-danger/30 bg-danger-soft',
+    neutral: 'border-border bg-surface-secondary'
+  } as const
+  const healthIcon = {
+    ok: 'bg-success text-white',
+    warn: 'bg-warning text-white',
+    danger: 'bg-danger text-white',
+    neutral: 'bg-surface-tertiary text-muted'
+  } as const
 
   return (
-    <main className="flex min-w-0 flex-col gap-4">
-      <PageHeader title="仪表盘" description="实时资源指标、运行概览与健康状态" actions={<div className="flex flex-wrap items-center gap-2"><SelectField ariaLabel="监控对象" className="w-[240px]" options={monitorOptions} value={model.nodeSel} onChange={(value) => model.setNodeSel(String(value))} /><Button size="sm" icon={Smartphone} onClick={() => model.setBindDlg(true)}>绑定 APP</Button></div>} />
-      <Panel dense>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3"><StatusPill label={model.health.text} tone={model.health.tone} /><span className="text-xs text-muted">{model.remote ? '远程节点 · Agent 每 15 秒上报一次' : '本机（面板所在服务器）· 每 3 秒采样'}{!model.remote && model.host.uptime ? ` · 已运行 ${fmtDuration(model.host.uptime)}` : ''}{model.remote && model.current.time ? ` · 最近上报 ${fmtTime(model.current.time)}` : ''}</span></div>
+    <main className="flex min-w-0 flex-col gap-5 pb-6">
+      <section className="relative overflow-hidden rounded-[24px] border border-border bg-surface shadow-[var(--card-shadow)]">
+        <div className="pointer-events-none absolute -right-16 -top-24 size-72 rounded-full bg-accent/10 blur-3xl" />
+        <div className="relative flex flex-wrap items-start justify-between gap-4 border-b border-separator px-5 py-4 xl:px-6">
+          <div className="min-w-0">
+            <div className="mb-2 flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-accent"><span className="size-1.5 rounded-full bg-accent" />系统总览</div>
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">仪表盘</h1>
+            <p className="mt-1 text-sm text-muted">实时掌握服务器资源、网络活动和运行健康度</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <SelectField ariaLabel="监控对象" className="w-[240px]" options={monitorOptions} value={model.nodeSel} onChange={(value) => model.setNodeSel(String(value))} />
+            <Button size="sm" icon={Smartphone} onClick={() => model.setBindDlg(true)}>绑定 APP</Button>
+          </div>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <StatusPill label={`CPU ${fix(model.current.cpu)}%`} tone={model.pctTone(model.current.cpu)} />
-          <StatusPill label={`内存 ${fix(model.current.mem_pct)}%`} tone={model.pctTone(model.current.mem_pct)} />
-          <StatusPill label={`负载 ${model.current.load1 != null ? model.current.load1.toFixed(2) : '-'}`} tone={model.loadTone} />
-          {!model.remote && model.diskMax != null ? <StatusPill label={`磁盘 ${model.diskMax}%`} tone={model.pctTone(model.diskMax)} /> : null}
+        <div className="relative grid items-center gap-3 px-5 py-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(420px,.8fr)] xl:px-6">
+          <div className={'rounded-2xl border p-4 ' + healthSurface[model.health.tone]}>
+            <div className="flex items-start gap-3">
+              <span className={'grid size-10 shrink-0 place-items-center rounded-xl shadow-sm ' + healthIcon[model.health.tone]}><Activity className="size-5" /></span>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-muted">系统健康度</p>
+                <div className="mt-1 flex flex-wrap items-center gap-2"><h2 className="text-lg font-semibold text-foreground">{model.health.text}</h2><StatusPill label={model.remote ? '远程节点' : '本机'} tone={model.remote ? 'info' : 'ok'} /></div>
+                <p className="mt-1 text-xs leading-5 text-muted">{model.remote ? 'Agent 每 15 秒上报一次基础指标' : '本机每 3 秒采样一次资源指标'}{!model.remote && model.host.uptime ? ' · 已运行 ' + fmtDuration(model.host.uptime) : ''}{model.remote && model.current.time ? ' · 最近上报 ' + fmtTime(model.current.time) : ''}</p>
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">CPU</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.cpu)}%</p></div>
+            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">内存</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.mem_pct)}%</p></div>
+            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">负载</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{model.current.load1 != null ? model.current.load1.toFixed(2) : '—'}</p></div>
+            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">磁盘</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{!model.remote && model.diskMax != null ? model.diskMax + '%' : '—'}</p></div>
+          </div>
         </div>
-        {model.remote ? <p className="mt-3 text-xs text-muted">远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。</p> : null}
-      </Panel>
+        {model.remote ? <div className="relative border-t border-separator px-5 py-2.5 text-xs text-muted xl:px-6">远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。</div> : null}
+      </section>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard title="CPU 使用率" value={model.loaded ? `${fix(model.current.cpu)}%` : '—'} icon={Cpu} tone={(model.current.cpu || 0) > 85 ? 'danger' : 'default'} hint="实时占用 · 阈值 85% 告警" />
-        <StatCard title="内存" value={fmtBytes(model.current.mem_used)} icon={MemoryStick} tone={(model.current.mem_pct || 0) > 85 ? 'danger' : 'default'} hint={`共 ${fmtBytes(model.current.mem_total)} · 使用率 ${fix(model.current.mem_pct)}%`} />
-        <StatCard title="1 分钟负载" value={model.current.load1 != null ? model.current.load1.toFixed(2) : '-'} icon={TrendingUp} tone={model.loadTone === 'ok' ? 'default' : model.loadTone === 'warn' ? 'warning' : 'danger'} hint={`网络 ↓ ${fmtBytes(model.current.recv)}/s · ↑ ${fmtBytes(model.current.sent)}/s`} />
-        <StatCard title="系统环境" value={[model.host.platform, model.host.platform_version].filter(Boolean).join(' ') || '-'} icon={Monitor} hint={model.remote ? `远程节点 · ${model.host.hostname || '-'}` : `${model.host.hostname || '本机'}${model.host.kernel_version ? ` · 内核 ${model.host.kernel_version} (${model.host.kernel_arch})` : ''}`} />
+      <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+        <DashboardMetric title="CPU 使用率" value={model.loaded ? fix(model.current.cpu) + '%' : '—'} hint="实时占用 · 阈值 85% 告警" icon={Cpu} tone={(model.current.cpu || 0) > 85 ? 'danger' : 'accent'} progress={model.current.cpu} />
+        <DashboardMetric title="内存使用" value={fmtBytes(model.current.mem_used)} hint={'总量 ' + fmtBytes(model.current.mem_total) + ' · 使用率 ' + fix(model.current.mem_pct) + '%'} icon={MemoryStick} tone={(model.current.mem_pct || 0) > 85 ? 'danger' : 'success'} progress={model.current.mem_pct} />
+        <DashboardMetric title="1 分钟负载" value={model.current.load1 != null ? model.current.load1.toFixed(2) : '—'} hint={'网络 ↓ ' + fmtBytes(model.current.recv) + '/s · ↑ ' + fmtBytes(model.current.sent) + '/s'} icon={Gauge} tone={model.loadTone === 'ok' ? 'accent' : model.loadTone === 'warn' ? 'warning' : 'danger'} />
+        <DashboardMetric title="系统环境" value={[model.host.platform, model.host.platform_version].filter(Boolean).join(' ') || '—'} hint={model.remote ? '远程节点 · ' + (model.host.hostname || '—') : (model.host.hostname || '本机') + (model.host.kernel_version ? ' · 内核 ' + model.host.kernel_version + (model.host.kernel_arch ? ' (' + model.host.kernel_arch + ')' : '') : '')} icon={Server} />
       </div>
 
-      <div className="grid min-w-0 gap-4 xl:grid-cols-2">
-        <Panel title="CPU / 内存走势" description="实时曲线 · 百分比" icon={Cpu}><EChart label="CPU 与内存走势" option={cpuOption} /></Panel>
-        <Panel title="网络流量" description="下载 / 上传 每秒速率" icon={TrendingUp}><EChart label="网络流量走势" option={netOption} /></Panel>
+      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(360px,.65fr)]">
+        <Panel title="资源趋势" description="CPU 与内存 · 最近 120 个采样点" icon={Activity} actions={<div className="flex items-center gap-1.5 text-[11px] text-muted"><span className="size-2 rounded-full bg-accent" />CPU <span className="ml-1 size-2 rounded-full bg-success" />内存</div>}><EChart height={248} label="CPU 与内存走势" option={cpuOption} /></Panel>
+        <Panel title="网络活动" description="下载 / 上传 · 每秒速率" icon={TrendingUp} actions={<StatusPill label="实时" tone="info" />}>
+          <EChart height={205} label="网络流量走势" option={netOption} />
+          <div className="grid grid-cols-2 gap-2 border-t border-separator pt-3">
+            <div className="rounded-xl bg-surface-secondary px-3 py-2.5"><div className="flex items-center gap-1.5 text-xs text-muted"><ArrowDown className="size-3.5 text-accent" />下载</div><p className="mt-1 font-mono text-sm font-semibold">{fmtBytes(model.current.recv)}/s</p></div>
+            <div className="rounded-xl bg-surface-secondary px-3 py-2.5"><div className="flex items-center gap-1.5 text-xs text-muted"><ArrowUp className="size-3.5 text-warning" />上传</div><p className="mt-1 font-mono text-sm font-semibold">{fmtBytes(model.current.sent)}/s</p></div>
+          </div>
+        </Panel>
       </div>
-
       {/* 云功能卡片：仅当监控对象受支持（本机识别为三家云厂，或已手动配置凭据）时显示 */}
       {model.traffic?.supported ? (
       <Panel title="流量包详情" description={model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'} icon={Package}
@@ -104,9 +170,9 @@ export default function DashboardPage() {
       </Panel>
       ) : null}
 
-      {!model.remote ? <div className="grid min-w-0 gap-4 xl:grid-cols-2">
-        <Panel title="磁盘" description={model.diskDesc} icon={Database} flush><DataTable columns={diskColumns} rows={model.disks} rowKey={(row) => row.mount} emptyTitle="未检测到磁盘信息" ariaLabel="磁盘用量" /></Panel>
-        <Panel title="CPU 占用 Top 进程" description="按当前占用排序" icon={Cpu} flush><DataTable columns={processColumns} rows={model.procs} rowKey={(row) => String(row.pid)} emptyTitle="暂无进程数据" ariaLabel="Top 进程" /></Panel>
+      {!model.remote ? <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,.9fr)_minmax(0,1.1fr)]">
+        <Panel title="存储空间" description={model.diskDesc} icon={HardDrive} actions={model.diskMax != null ? <StatusPill label={'最高 ' + model.diskMax + '%'} tone={model.pctTone(model.diskMax)} /> : null} flush><DataTable columns={diskColumns} rows={model.disks} rowKey={(row) => row.mount} emptyTitle="未检测到磁盘信息" ariaLabel="磁盘用量" /></Panel>
+        <Panel title="高占用进程" description="按当前 CPU 占用排序" icon={Cpu} actions={<StatusPill label={model.procs.length + ' 个进程'} tone="neutral" />} flush><DataTable columns={processColumns} rows={model.procs} rowKey={(row) => String(row.pid)} emptyTitle="暂无进程数据" ariaLabel="Top 进程" /></Panel>
       </div> : null}
 
       <Dialog open={model.trafficDlg} onOpenChange={model.setTrafficDlg} title="流量包查询配置" width={520} okText="保存" confirmLoading={model.trafficSaving} onOk={() => void model.saveTraffic()}>

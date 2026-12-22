@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { ArrowDown, ArrowUp, Link2, Monitor, Plus, Server, Settings, Upload, X } from 'lucide-react'
 import { FilePick } from '../Setting/FilePick'
-import { Alert, Button, DataTable, Dialog, Drawer, EmptyState, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, RadioGroup, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, Dialog, Drawer, EmptyState, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, RadioGroup, SelectField, TextAreaField } from '../../components/kit'
 import type { HostInfo, TermTab } from './term-session'
 import { useTerminalModel, type HostForm } from './useTerminalModel'
 
@@ -14,50 +14,82 @@ export default function TerminalPage() {
     return () => cancelAnimationFrame(frame)
   }, [model.fullscreen, model.activeId, model.sessions])
 
-  const hostColumns: DataTableColumn<HostRow>[] = [
-    { key: 'host', header: '主机', width: 320, cell: (row) => <div className="flex min-w-0 flex-col gap-1.5"><button type="button" className="text-left font-semibold text-foreground hover:text-accent" onClick={() => row.__local ? model.openLocal() : model.openHost(row)}>{row.name || row.host}</button>{row.__local ? <span className="truncate text-xs text-muted">面板所在服务器 · 本地 PTY，无需 SSH 凭据</span> : <span className="truncate font-mono text-xs text-muted">{row.username}@{row.host}:{row.port}</span>}</div> },
-    { key: 'auth', header: '认证', width: 130, cell: (row) => <StatusPill label={row.__local ? '本地 Shell' : row.auth_type === 'key' ? '私钥' : '密码'} tone={row.__local ? 'ok' : 'info'} /> },
-    { key: 'sort', header: '排序', width: 96, cell: (row) => row.__local ? <span className="text-muted">—</span> : <div className="flex gap-1"><Button size="sm" type="ghost" icon={ArrowUp} ariaLabel="上移" disabled={model.hosts.findIndex((host) => host.id === row.id) <= 0} onClick={() => void model.moveHost(model.hosts.findIndex((host) => host.id === row.id), -1)} /><Button size="sm" type="ghost" icon={ArrowDown} ariaLabel="下移" disabled={model.hosts.findIndex((host) => host.id === row.id) >= model.hosts.length - 1} onClick={() => void model.moveHost(model.hosts.findIndex((host) => host.id === row.id), 1)} /></div> },
-    { key: 'actions', header: '操作', width: 200, align: 'end', cell: (row) => <div className="flex justify-end gap-1"><Button type="text" size="sm" onClick={() => row.__local ? model.openLocal() : model.openHost(row)}>连接</Button>{!row.__local ? <><Button type="text" size="sm" onClick={() => model.openEdit(row)}>编辑</Button><Button type="danger-ghost" size="sm" onClick={() => void model.removeHost(row)}>删除</Button></> : null}</div> }
-  ]
+  const activeSession = model.sessions.current.get(model.activeId)
+  const activeTab = model.tabs.find((tab) => tab.id === model.activeId)
+
+  const isHostActive = (row: HostRow) => row.__local ? activeSession?.mode === 'local' : activeSession?.hostId === row.id
+  const openHost = (row: HostRow) => row.__local ? model.openLocal() : model.openHost(row)
+  const mainClass = model.fullscreen
+    ? 'fixed inset-0 z-50 flex min-w-0 flex-col gap-3 bg-background p-4'
+    : 'flex h-[calc(100dvh-126px)] min-h-[640px] min-w-0 flex-col gap-3'
 
   return (
-    <main className="flex min-w-0 flex-col gap-4">
-      <PageHeader title="Web 终端" description="多标签同时管理多台服务器；会话经登录态鉴权，全部操作审计。" actions={<div className="flex gap-2"><Button size="sm" icon={Link2} onClick={model.openQuick}>快速连接</Button><Button size="sm" type="primary" icon={Plus} onClick={model.openAdd}>新增主机</Button></div>} />
-      <Panel title="SSH 主机" description={model.hostDesc} icon={Server}>
-        <DataTable columns={hostColumns} rows={model.hostRows} rowKey={(row) => String(row.id)} emptyTitle="本机 Shell" ariaLabel="SSH 主机" />
-        {!model.hosts.length ? <p className="text-xs text-muted">还没有收藏主机：点「新增主机」收藏常用 SSH；「快速连接」可不保存临时使用；本机 Shell 始终可用。</p> : null}
-      </Panel>
+    <main className={mainClass}>
+      <PageHeader title="Web 终端" description="多主机会话集中管理 · 登录态鉴权 · 操作全程审计" actions={<div className="flex gap-2"><Button size="sm" icon={Link2} onClick={model.openQuick}>快速连接</Button><Button size="sm" type="primary" icon={Plus} onClick={model.openAdd}>新增主机</Button></div>} />
+      <section className={model.fullscreen ? 'grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-3' : 'grid min-h-0 min-w-0 flex-1 grid-cols-[252px_minmax(0,1fr)] gap-3'}>
+        {!model.fullscreen ? <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-separator bg-surface shadow-[var(--card-shadow)]">
+          <header className="flex items-center justify-between border-b border-separator px-3.5 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent"><Server className="size-4" /></span>
+              <div className="min-w-0"><h2 className="text-sm font-semibold text-foreground">连接主机</h2><p className="text-xs text-muted">{model.hosts.length} 台已收藏</p></div>
+            </div>
+            <Button size="sm" type="ghost" icon={Plus} ariaLabel="新增 SSH 主机" title="新增 SSH 主机" onClick={model.openAdd} />
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+            <HostCard row={model.hostRows[0]} active={isHostActive(model.hostRows[0])} onConnect={openHost} />
+            <div className="mb-2 mt-4 flex items-center justify-between px-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">SSH 收藏</span>
+              <span className="font-mono text-[11px] text-muted">{String(model.hosts.length).padStart(2, '0')}</span>
+            </div>
+            {model.hosts.length ? <div className="flex flex-col gap-1.5">{model.hosts.map((host, index) => <HostCard key={host.id} row={host} active={isHostActive(host)} index={index} count={model.hosts.length} onConnect={openHost} onMove={model.moveHost} onEdit={model.openEdit} onRemove={model.removeHost} />)}</div> : <div className="mx-1 rounded-xl border border-dashed border-separator px-3 py-3 text-xs leading-5 text-muted">收藏常用 SSH 主机，或使用顶部「快速连接」临时登录。</div>}
+          </div>
+          <footer className="border-t border-separator px-3.5 py-2.5 text-[11px] leading-4 text-muted">凭据由面板加密保管 · 会话单独审计</footer>
+        </aside> : null}
 
-      <Panel title="终端会话" description={model.sessionDesc} icon={Monitor} actions={<div className="flex flex-wrap items-center gap-2">
-        <SelectField ariaLabel="终端配色" className="w-28" options={model.themeOptions} value={model.themeName} onChange={(value) => model.applyTheme(String(value))} />
-        <Button size="sm" title="Ctrl+Shift+C" onClick={model.copySelection}>复制</Button>
-        <Button size="sm" title="Ctrl+Shift+V / 右键" onClick={() => void model.pasteClipboard()}>粘贴</Button>
-        <Button size="sm" title="Ctrl+Shift+K" onClick={model.clearTerminal}>清屏</Button>
-        <Button size="sm" ariaLabel="减小字号" onClick={() => model.changeFont(-1)}>A-</Button>
-        <span className="font-mono text-xs text-muted">{model.fontSize}px</span>
-        <Button size="sm" ariaLabel="增大字号" onClick={() => model.changeFont(1)}>A+</Button>
-        <Button size="sm" title="Ctrl+Shift+F" onClick={() => model.setFullscreen((current) => !current)}>{model.fullscreen ? '退出全屏' : '全屏'}</Button>
-      </div>}>
-        <div className="flex gap-1 overflow-x-auto border-b border-separator pb-2" role="tablist">
-          {model.tabs.map((tab) => <div key={tab.id} role="tab" tabIndex={0} aria-selected={tab.id === model.activeId} onClick={() => model.activate(tab.id)} onKeyDown={(event) => { if (event.key === 'Enter') model.activate(tab.id) }} className={`flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm ${tab.id === model.activeId ? 'border-accent bg-accent-soft text-foreground' : 'border-separator text-muted hover:bg-surface-secondary'}`}>
-            <span className={`size-2 rounded-full ${tab.status === 'connected' ? 'bg-success' : tab.status === 'connecting' ? 'bg-warning' : 'bg-muted'}`} />
-            <span>{tab.title}</span>
-            <button type="button" aria-label={`关闭 ${tab.title}`} className="rounded p-0.5 hover:bg-surface-tertiary" onClick={(event) => { event.stopPropagation(); model.closeTab(tab.id) }}><X className="size-3" /></button>
-          </div>)}
-          {!model.tabs.length ? <span className="px-2 py-2 text-xs text-muted">没有打开的终端</span> : null}
-        </div>
-        <div className="relative min-h-[300px] overflow-hidden rounded-lg border border-separator" style={{ height: model.termHeight, background: model.paneBg }}>
-          {model.tabs.map((tab) => <TerminalPane key={tab.id} session={model.sessions.current.get(tab.id)} active={tab.id === model.activeId} background={model.paneBg} />)}
-          {!model.tabs.length ? <div className="absolute inset-0 flex flex-col justify-center bg-surface px-4"><EmptyState title="没有打开的终端" description="从上方主机列表点「连接」，或使用「快速连接」临时连接；本机 Shell 始终可用。" /></div> : null}
-        </div>
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {model.keyItems.map((key) => <Button key={key.label} size="sm" className="min-w-14 font-mono" title={key.title} onClick={() => model.sendKey(key)}>{key.label}</Button>)}
-          <Button size="sm" className="min-w-14" icon={Settings} ariaLabel="自定义快捷键条" title="自定义快捷键条" onClick={model.openKeys} />
-        </div>
-        <p className="text-xs text-muted">选中自动复制 · 右键复制/粘贴 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+Shift+F 全屏 · Ctrl+Shift+K 清屏 · 空闲 10 分钟提醒、15 分钟自动断开</p>
-      </Panel>
+        <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-separator bg-surface shadow-[var(--card-shadow)]">
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-separator px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-surface-secondary text-foreground"><Monitor className="size-4" /></span>
+              <div className="min-w-0"><div className="flex items-center gap-2"><h2 className="text-sm font-semibold text-foreground">终端工作区</h2><span className={activeTab?.status === 'connected' ? 'rounded-full bg-success/10 px-2 py-0.5 text-[10px] font-medium text-success' : activeTab?.status === 'connecting' ? 'rounded-full bg-warning/10 px-2 py-0.5 text-[10px] font-medium text-warning' : 'rounded-full bg-surface-secondary px-2 py-0.5 text-[10px] font-medium text-muted'}>{activeTab ? (activeTab.status === 'connected' ? '已连接' : activeTab.status === 'connecting' ? '连接中' : '已断开') : '未连接'}</span></div><p className="truncate text-xs text-muted">{activeTab ? activeTab.title + ' · ' + (activeSession?.hostLabel || 'Shell') : '从左侧选择主机，或快速连接 SSH'}</p></div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <SelectField ariaLabel="终端配色" className="w-28" options={model.themeOptions} value={model.themeName} onChange={(value) => model.applyTheme(String(value))} />
+              <span className="mx-1 h-5 w-px bg-separator" />
+              <Button size="sm" type="ghost" title="复制选中内容 · Ctrl+Shift+C" onClick={model.copySelection}>复制</Button>
+              <Button size="sm" type="ghost" title="粘贴 · Ctrl+Shift+V" onClick={() => void model.pasteClipboard()}>粘贴</Button>
+              <Button size="sm" type="ghost" title="清屏 · Ctrl+Shift+K" onClick={model.clearTerminal}>清屏</Button>
+              <span className="ml-1 flex items-center gap-1 rounded-lg border border-separator px-1">
+                <Button size="sm" type="ghost" ariaLabel="减小字号" onClick={() => model.changeFont(-1)}>A−</Button>
+                <span className="min-w-8 text-center font-mono text-[11px] text-muted">{model.fontSize}px</span>
+                <Button size="sm" type="ghost" ariaLabel="增大字号" onClick={() => model.changeFont(1)}>A+</Button>
+              </span>
+              <Button size="sm" type="ghost" title="Ctrl+Shift+F" onClick={() => model.setFullscreen((current) => !current)}>{model.fullscreen ? '退出全屏' : '全屏'}</Button>
+            </div>
+          </header>
 
+          <div className="flex min-h-11 shrink-0 items-end gap-1 overflow-x-auto border-b border-separator bg-surface-secondary/40 px-2 pt-1.5" role="tablist" aria-label="终端会话">
+            {model.tabs.map((tab) => <div key={tab.id} role="tab" tabIndex={0} aria-selected={tab.id === model.activeId} onClick={() => model.activate(tab.id)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); model.activate(tab.id) } }} className={'flex h-9 max-w-56 shrink-0 cursor-pointer items-center gap-2 rounded-t-lg border border-b-0 px-3 text-xs font-medium transition-colors ' + (tab.id === model.activeId ? 'border-separator bg-surface text-foreground' : 'border-transparent text-muted hover:bg-surface-tertiary hover:text-foreground')}>
+              <span className={'size-2 shrink-0 rounded-full ' + (tab.status === 'connected' ? 'bg-success' : tab.status === 'connecting' ? 'bg-warning' : 'bg-muted')} />
+              <span className="truncate">{tab.title}</span>
+              <button type="button" aria-label={'关闭 ' + tab.title} className="ml-1 grid size-5 shrink-0 place-items-center rounded hover:bg-surface-tertiary" onClick={(event) => { event.stopPropagation(); model.closeTab(tab.id) }}><X className="size-3" /></button>
+            </div>)}
+            {!model.tabs.length ? <span className="px-2 pb-2 text-xs text-muted">尚无打开的会话</span> : null}
+          </div>
+
+          <div className="relative min-h-[320px] flex-1 overflow-hidden" style={{ background: model.paneBg }}>
+            {model.tabs.map((tab) => <TerminalPane key={tab.id} session={model.sessions.current.get(tab.id)} active={tab.id === model.activeId} background={model.paneBg} />)}
+            {!model.tabs.length ? <div className="absolute inset-0 flex items-center justify-center bg-surface px-6"><EmptyState title="终端已就绪" description="选择左侧主机建立 SSH 会话，或使用顶部快速连接。面板所在服务器的本机 Shell 始终可用。" /></div> : null}
+          </div>
+
+          <div className="flex min-h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-t border-separator px-3 py-1.5">
+            <span className="mr-1 shrink-0 text-[11px] font-medium text-muted">快捷键</span>
+            {model.keyItems.map((key) => <Button key={key.label} size="sm" type="ghost" className="shrink-0 font-mono text-xs" title={key.title} onClick={() => model.sendKey(key)}>{key.label}</Button>)}
+            <span className="mx-1 h-5 w-px shrink-0 bg-separator" />
+            <Button size="sm" type="ghost" icon={Settings} ariaLabel="自定义快捷键条" title="自定义快捷键条" onClick={model.openKeys} />
+            <span className="ml-auto hidden shrink-0 text-[11px] text-muted xl:inline">Alt+1–9 切换会话 · 空闲 10 分钟提醒，15 分钟自动断开</span>
+          </div>
+        </section>
+      </section>
       <Drawer open={model.dlgOpen} title={model.dlgTitle} width={680} onOpenChange={model.setDlgOpen} footer={<><Button type="text" onClick={() => model.setDlgOpen(false)}>取消</Button><Button type="primary" onClick={() => void model.dlgOk()}>{model.dlg.mode === 'quick' ? '连接' : '保存'}</Button></>}>
         <Panel title="连接信息" dense>
           <FormField label="类型"><RadioGroup label="连接类型" value={model.dlg.mode} onChange={(value) => model.updateDlg('mode', value as HostForm['mode'])} options={[{ value: 'quick', label: '临时连接（不保存）' }, { value: 'new', label: '保存为收藏' }, ...(model.dlg.mode === 'edit' ? [{ value: 'edit', label: '编辑收藏' }] : [])]} /></FormField>
@@ -87,6 +119,24 @@ export default function TerminalPage() {
   )
 }
 
+function HostCard({ row, active, index, count, onConnect, onMove, onEdit, onRemove }: { row: HostRow; active: boolean; index?: number; count?: number; onConnect: (row: HostRow) => void; onMove?: (index: number, direction: number) => Promise<void>; onEdit?: (host: HostInfo) => void; onRemove?: (host: HostInfo) => Promise<void> }) {
+  const HostIcon = row.__local ? Monitor : Server
+  return <article className={'rounded-xl border p-2 transition-colors ' + (active ? 'border-accent/50 bg-accent-soft/60' : 'border-transparent bg-surface-secondary/50 hover:border-separator hover:bg-surface-secondary')}>
+    <button type="button" className="flex w-full min-w-0 items-start gap-2.5 text-left" onClick={() => onConnect(row)}>
+      <span className={'mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg ' + (active ? 'bg-accent text-accent-foreground' : 'bg-surface text-muted')}><HostIcon className="size-4" /></span>
+      <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-semibold text-foreground">{row.name || row.host}</span><span className="mt-0.5 block truncate font-mono text-[10px] text-muted">{row.__local ? '面板主机 · local PTY' : row.username + '@' + row.host + ':' + row.port}</span></span>
+      <span className={'mt-1.5 size-2 shrink-0 rounded-full ' + (active ? 'bg-success' : 'bg-muted/50')} title={active ? '当前会话' : '未连接'} />
+    </button>
+    <div className="mt-2 flex items-center justify-between gap-1 pl-10">
+      <span className="text-[10px] text-muted">{row.__local ? '无需 SSH 凭据' : row.auth_type === 'key' ? 'SSH 私钥' : 'SSH 密码'}</span>
+      <div className="flex items-center gap-0.5">
+        {!row.__local && index !== undefined && count !== undefined && onMove ? <><Button size="sm" type="ghost" className="size-6 min-w-0 px-0" icon={ArrowUp} ariaLabel={'上移 ' + (row.name || row.host)} disabled={index <= 0} onClick={() => void onMove(index, -1)} /><Button size="sm" type="ghost" className="size-6 min-w-0 px-0" icon={ArrowDown} ariaLabel={'下移 ' + (row.name || row.host)} disabled={index >= count - 1} onClick={() => void onMove(index, 1)} /></> : null}
+        {!row.__local && onEdit ? <Button size="sm" type="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => onEdit(row)}>编辑</Button> : null}
+        {!row.__local && onRemove ? <Button size="sm" type="danger-ghost" className="h-6 px-1.5 text-[11px]" onClick={() => void onRemove(row)}>删除</Button> : null}
+      </div>
+    </div>
+  </article>
+}
 function TerminalPane({ session, active, background }: { session?: TermTab; active: boolean; background: string }) {
   const element = useRef<HTMLDivElement>(null)
   useEffect(() => {

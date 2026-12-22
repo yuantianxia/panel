@@ -200,7 +200,6 @@ export function useTerminalModel() {
     copySelection, pasteClipboard, clearTerminal, changeFont, applyTheme, setFullscreen, sendKey, openKeys, setKeysOpen, setKeysDraft, saveKeys,
     themeOptions: Object.entries(THEMES).map(([value, theme]) => ({ value, label: theme.name })),
     paneBg: (THEMES[themeName] || THEMES.dark).bg,
-    termHeight: fullscreen ? 'calc(100vh - 320px)' : '52vh',
     hostDesc: hosts.length ? `已收藏 ${hosts.length} 台 · 凭据云端 AES 加密存储，点击即开新标签连接；支持上/下移排序` : '本机 Shell 始终可用；收藏主机凭据云端 AES 加密存储',
     sessionDesc: tabs.length ? `${tabs.length} 个会话 · 多标签并行 · 会话经登录态鉴权，操作全部审计` : '多标签并行 · 会话经登录态鉴权，操作全部审计'
   }

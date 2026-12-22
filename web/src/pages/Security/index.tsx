@@ -18,6 +18,14 @@ export default function SecurityPage() {
   const model = useSecurityModel()
   const scan = model.scan
   const settingsRef = useRef<HTMLDivElement | null>(null)
+  const presetOptions = Array.from(
+    new Map([
+      ['custom', { label: '自定义', value: 'custom' }],
+      ...model.presets
+        .filter((preset: any) => preset?.key)
+        .map((preset: any) => [String(preset.key), { label: preset.name, value: String(preset.key) }] as const)
+    ]).values()
+  )
   const goSettings = () => {
     settingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -223,7 +231,7 @@ export default function SecurityPage() {
                     <SelectField
                       className="w-64"
                       ariaLabel="厂商预置"
-                      options={[{ label: '自定义', value: 'custom' }, ...model.presets.map((p: any) => ({ label: p.name, value: p.key }))]}
+                      options={presetOptions}
                       value={model.aiForm.preset}
                       onChange={(value) => { model.updateAiForm('preset', Array.isArray(value) ? '' : value); model.applyPreset() }}
                     />

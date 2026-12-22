@@ -41,8 +41,8 @@ function Sec({ title, action, children }: { title: ReactNode; action?: ReactNode
 }
 
 // 旧 .store-card：目录卡片（发丝线 + hover 边框加深，不加阴影）
-function StoreCard({ children }: { children: ReactNode }) {
-  return <article className="flex min-w-0 flex-col gap-2 rounded-2xl bg-surface shadow-[var(--card-shadow)] p-3 hover:border-field-border">{children}</article>
+function StoreCard({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <article className={["flex min-w-0 flex-col gap-2 rounded-2xl bg-surface shadow-[var(--card-shadow)] p-3 hover:border-field-border", className].filter(Boolean).join(' ')}>{children}</article>
 }
 
 function CardHead({ icon, children }: { icon: string; children: ReactNode }) {
@@ -54,17 +54,17 @@ function CardHead({ icon, children }: { icon: string; children: ReactNode }) {
   )
 }
 
-function CardTitle({ name, version }: { name: ReactNode; version?: ReactNode }) {
+function CardTitle({ name, version, prominent = false }: { name: ReactNode; version?: ReactNode; prominent?: boolean }) {
   return (
     <div className="flex min-w-0 items-baseline gap-1.5">
-      <b className="min-w-0 truncate text-sm font-semibold">{name}</b>
+      <b className={['min-w-0 truncate font-semibold', prominent ? 'text-base' : 'text-sm'].join(' ')}>{name}</b>
       {version != null && version !== '' ? <span className="shrink-0 font-mono text-[11px] text-muted">{version}</span> : null}
     </div>
   )
 }
 
-function CardDesc({ text }: { text: ReactNode }) {
-  return <p className="m-0 line-clamp-2 min-h-[38px] text-xs leading-relaxed text-foreground/80">{text}</p>
+function CardDesc({ text, prominent = false }: { text: ReactNode; prominent?: boolean }) {
+  return <p className={`m-0 line-clamp-2 leading-relaxed text-foreground/80 ${prominent ? 'min-h-11 text-sm' : 'min-h-[38px] text-xs'}`}>{text}</p>
 }
 
 export default function SoftStorePage() {
@@ -218,17 +218,17 @@ export default function SoftStorePage() {
   ]
 
   return (
-    <main className="relative flex min-w-0 flex-col gap-4">
+    <main className="relative flex min-w-0 flex-col gap-5">
       <PageHeader title="软件商店" description="浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。" />
 
       {/* 顶部命令栏：搜索 + 分类/来源过滤 + 全局动作 */}
       <Panel dense>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+        <div className="flex flex-col gap-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+            <div className="relative w-full sm:w-[300px]">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
               <Input
-                className="w-[260px] pl-8"
+                className="w-full pl-9"
                 value={model.keyword}
                 onChange={(value) => { model.setKeyword(value); appsPager.reset(); rtPager.reset() }}
                 placeholder="搜索软件、脚本或运行时"
@@ -237,12 +237,16 @@ export default function SoftStorePage() {
             </div>
             {model.storeTab === 'apps' ? (
               <>
-                <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => { model.setCatFilter(value); appsPager.reset() }} />
-                <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => { model.setSourceFilter(value); appsPager.reset() }} />
+                <div className="max-w-full overflow-x-auto">
+                  <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => { model.setCatFilter(value); appsPager.reset() }} />
+                </div>
+                <div className="max-w-full overflow-x-auto">
+                  <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => { model.setSourceFilter(value); appsPager.reset() }} />
+                </div>
               </>
             ) : null}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-2">
             {model.storeTab === 'apps' ? <Button size="sm" type="ghost" onClick={() => model.openScriptDlg()}>上传脚本</Button> : null}
             {model.storeTab === 'sources' ? <Button size="sm" type="primary" onClick={() => model.openSrcDlg()}>添加仓库源</Button> : null}
             <Button size="sm" loading={model.refreshing} icon={RefreshCw} onClick={() => void model.refreshAllSources()}>刷新</Button>
@@ -250,7 +254,9 @@ export default function SoftStorePage() {
         </div>
       </Panel>
 
-      <Segmented value={model.storeTab} onChange={(value) => model.setStoreTab(value)} options={storeTabs} />
+      <div className="max-w-full overflow-x-auto">
+        <Segmented value={model.storeTab} onChange={(value) => model.setStoreTab(value)} options={storeTabs} />
+      </div>
 
       {/* ============ Tab 1 应用商店 ============ */}
       {model.storeTab === 'apps' ? (
@@ -261,9 +267,9 @@ export default function SoftStorePage() {
           actions={<StatusPill label={`显示 ${model.filteredTemplates.length} / ${model.templates.length}`} tone="neutral" />}
         >
           {model.filteredTemplates.length ? (
-            <div className="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+            <div className="grid min-w-0 content-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,280px))]">
               {appsPager.slice(model.filteredTemplates).map((t) => (
-                <StoreCard key={String(t.key)}>
+                <StoreCard key={String(t.key)} className="min-h-[176px] gap-2.5 border border-separator/70 p-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/30">
                   <CardHead icon={t.icon || (t.name || '?').slice(0, 1)}><Chip>{sourceLabel(t)}</Chip></CardHead>
                   <CardTitle name={t.name} version={t.version ? `v${t.version}` : undefined} />
                   <div className="flex flex-wrap items-center gap-1">

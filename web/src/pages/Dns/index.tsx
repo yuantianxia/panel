@@ -1,5 +1,5 @@
-import { Crosshair, FileText, RefreshCw, Upload } from 'lucide-react'
-import { Alert, Button, DataTable, Dialog, Drawer, FormField, Input, NumberField, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
+import { Activity, Cloud, FileText, Globe, Plus, RefreshCw, ShieldCheck, Upload } from 'lucide-react'
+import { Alert, Button, DataTable, Dialog, Drawer, EmptyState, FormField, Input, NumberField, Panel, PasswordInput, Segmented, SelectField, StatCard, StatusPill, TextAreaField, type DataTableColumn } from '../../components/kit'
 import { fmtTime, CDN_CRED_GROUPS, IMPORT_PLACEHOLDER, TYPE_META, useDnsModel, type CdnCredStatus, type DNSAccount, type DNSLog, type DNSRecord, type ImportItem } from './useDnsModel'
 
 const tabs = [{ label: '解析账户', value: 'accounts' as const }, { label: '解析记录', value: 'records' as const }, { label: '解析日志', value: 'logs' as const }]
@@ -7,6 +7,10 @@ const actionNames: Record<string, string> = { create: '新建', update: '更新'
 
 export default function DnsPage() {
   const model = useDnsModel()
+  const supportedProviderCount = model.providers.filter((provider) => provider.supported).length
+  const successLogCount = model.logs.filter((row) => row.status === 'success').length
+  const failureLogCount = model.logs.filter((row) => row.status !== 'success').length
+  const currentAccount = model.accounts.find((account) => String(account.id) === model.recAccountId)
   const accountColumns: DataTableColumn<DNSAccount>[] = [
     { key: 'name', header: '名称', width: 160, cell: (row) => <b>{row.name}</b> },
     { key: 'provider', header: '服务商', width: 180, cell: (row) => <StatusPill label={model.providerName(row.provider)} tone="info" /> },
@@ -47,34 +51,87 @@ export default function DnsPage() {
   const groupStatus = (id: string): CdnCredStatus => (model.cdnStatus as Record<string, CdnCredStatus>)[id] || {}
 
   return (
-    <main className="flex min-w-0 flex-col gap-4">
-      <PageHeader title="域名解析" description="多云服务商解析账户与解析记录管理" actions={<Segmented options={tabs} value={model.tab} onChange={(value) => model.setTab(value as typeof model.tab)} />} />
+    <main className="flex min-w-0 flex-col gap-4 pb-6">
+      <section className="relative overflow-hidden rounded-[24px] border border-border bg-surface shadow-[var(--card-shadow)]">
+        <div className="pointer-events-none absolute -right-14 -top-24 size-64 rounded-full bg-accent/10 blur-3xl" />
+        <div className="relative flex flex-wrap items-center justify-between gap-4 px-5 py-4 xl:px-6">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="mt-1 grid size-11 shrink-0 place-items-center rounded-2xl bg-accent-soft text-accent"><Globe className="size-5" /></span>
+            <div className="min-w-0">
+              <div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-accent"><span className="size-1.5 rounded-full bg-accent" />DNS 工作区</div>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">域名解析</h1>
+              <p className="mt-1 text-sm text-muted">统一管理多云解析账户、DNS 记录与操作留痕</p>
+            </div>
+          </div>
+          <div className="relative flex flex-wrap items-center gap-2">
+            <StatusPill label="凭据加密存储" tone="ok" />
+            <Button size="sm" icon={ShieldCheck} onClick={model.openCdnCfg}>CDN 凭据</Button>
+            <Button size="sm" type="primary" icon={Plus} onClick={model.openAddAccount}>添加解析账户</Button>
+          </div>
+        </div>
+        <div className="relative flex flex-wrap items-center justify-between gap-3 border-t border-separator bg-surface-secondary/40 px-5 py-2.5 xl:px-6">
+          <Segmented options={tabs} value={model.tab} onChange={(value) => model.setTab(value as typeof model.tab)} />
+          <span className="text-xs text-muted">账户凭据由服务端 AES-GCM 加密保存</span>
+        </div>
+      </section>
 
       {model.tab === 'accounts' ? <>
-        <Panel title="云服务商解析账户" description="托管 DNS API 凭据（AES-GCM 加密落库），供手动解析与建站自动解析使用" icon={Crosshair} flush actions={<div className="flex flex-wrap gap-2"><Button size="sm" onClick={model.openCdnCfg}>CDN 配置</Button><Button size="sm" type="primary" onClick={model.openAddAccount}>添加账户</Button><Button size="sm" icon={RefreshCw} onClick={() => void model.loadAccounts()}>刷新</Button></div>}>
-          <DataTable columns={accountColumns} rows={model.accounts} rowKey={(row) => String(row.id)} loading={model.accLoading} emptyTitle="还没有解析账户" emptyDescription="添加一个云服务商账户后即可管理解析记录、建站自动解析。" ariaLabel="解析账户" />
-        </Panel>
-        <p className="text-xs text-muted">阿里云 / 腾讯云 DNSPod / 华为云 / 百度云 / 火山引擎 / 京东云 / Azure / AWS Route 53 / Cloudflare，均走官方 SDK。</p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <StatCard title="已接入账户" value={model.accLoading ? '…' : model.accounts.length} hint="可用于记录管理与自动解析" icon={Cloud} tone={model.accounts.length ? 'success' : 'default'} />
+          <StatCard title="可用服务商" value={supportedProviderCount || '—'} hint="按服务商 API 能力动态展示" icon={Globe} />
+          <StatCard title="解析操作记录" value={model.logLoading ? '…' : model.logs.length} hint="自动解析与手动操作留痕" icon={Activity} />
+        </div>
+        <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,.75fr)]">
+          <Panel title="解析账户" description="连接云厂商 API 后，在这里验证和管理凭据" icon={Cloud} flush actions={<div className="flex items-center gap-2"><StatusPill label={`${model.accounts.length} 个账户`} tone="neutral" /><Button size="sm" icon={RefreshCw} onClick={() => void model.loadAccounts()}>刷新</Button></div>}>
+            {!model.accounts.length && !model.accLoading ? <div className="p-3"><EmptyState title="还没有解析账户" description="添加云服务商 API 凭据后，即可读取主域名并管理 DNS 记录。" action={<Button size="sm" type="primary" icon={Plus} onClick={model.openAddAccount}>连接服务商</Button>} /></div> : <DataTable columns={accountColumns} rows={model.accounts} rowKey={(row) => String(row.id)} loading={model.accLoading} ariaLabel="解析账户" />}
+          </Panel>
+          <div className="flex min-w-0 flex-col gap-4">
+            <Panel title="快速接入" description="三步开始管理解析记录" icon={ShieldCheck}>
+              <div className="grid gap-3">
+                {[['01', '添加服务商账户', '选择云厂商并填写 API 凭据'], ['02', '测试账户连接', '确认凭据有效并读取主域名'], ['03', '管理 DNS 记录', '新增、修改或批量导入解析记录']].map(([step, title, description]) => <div key={step} className="flex items-start gap-3"><span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-soft font-mono text-[11px] font-semibold text-accent">{step}</span><div className="min-w-0"><p className="text-xs font-semibold text-foreground">{title}</p><p className="mt-0.5 text-xs leading-5 text-muted">{description}</p></div></div>)}
+              </div>
+            </Panel>
+            <Panel title="服务商能力" description="接口支持状态以服务端能力为准" icon={Globe}>
+              {model.providers.length ? <div className="flex max-h-56 flex-col gap-1 overflow-y-auto pr-1">{model.providers.map((provider) => <div key={provider.id} className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 hover:bg-surface-secondary"><span className="min-w-0 truncate text-xs font-medium text-foreground">{provider.name}</span><StatusPill label={provider.supported ? '可用' : '暂不支持'} tone={provider.supported ? 'ok' : 'neutral'} /></div>)}</div> : <p className="text-xs text-muted">正在读取服务商列表…</p>}
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-border bg-surface-secondary/60 p-2.5 text-xs leading-5 text-muted"><ShieldCheck className="mt-0.5 size-4 shrink-0 text-accent" /><span>账户密钥经 AES-GCM 加密存储，仅在服务端调用对应云厂商 API。</span></div>
+            </Panel>
+          </div>
+        </div>
       </> : null}
 
       {model.tab === 'records' ? <>
-        <Panel title="解析记录管理" description="按账户与主域名查看 / 新增 / 修改 / 删除解析记录" icon={Crosshair} flush actions={<div className="flex flex-wrap items-center gap-2">
-          <SelectField filterable className="w-[220px]" options={model.options.accounts} value={model.recAccountId} onChange={(value) => { model.setRecAccountId(String(value)); void model.loadZones(String(value)) }} placeholder="选择解析账户" />
-          <SelectField filterable className="w-[220px]" options={model.options.zones} value={model.recZone} disabled={!model.recAccountId} onChange={(value) => model.setRecZone(String(value))} placeholder="选择主域名" />
-          <Button size="sm" type="primary" disabled={!model.recAccountId || !model.recZone} onClick={model.openAddRecord}>添加记录</Button>
-          <Button size="sm" icon={Upload} disabled={!model.recAccountId || !model.recZone} onClick={model.openImport}>批量导入</Button>
-          <Button size="sm" icon={RefreshCw} disabled={!model.recAccountId || !model.recZone} onClick={() => void model.loadRecords()}>刷新</Button>
-        </div>}>
-          <DataTable columns={recordColumns} rows={model.records} rowKey={(row) => row.id} loading={model.recLoading || model.zoneLoading} emptyTitle="暂无解析记录" emptyDescription="选择账户与主域名后查看记录，或直接添加。" ariaLabel="解析记录" />
+        <div className="grid gap-3 sm:grid-cols-3">
+          <StatCard title="当前账户" value={currentAccount?.name || '未选择'} hint={currentAccount ? model.providerName(currentAccount.provider) : '选择账户以读取主域名'} icon={Cloud} />
+          <StatCard title="当前主域名" value={model.recZone || '—'} hint={model.zoneLoading ? '正在读取主域名' : `${model.zones.length} 个可用主域名`} icon={Globe} />
+          <StatCard title="记录数量" value={model.recLoading ? '…' : model.records.length} hint={`${new Set(model.records.map((row) => row.type)).size} 种记录类型`} icon={Activity} />
+        </div>
+        <Panel title="选择解析范围" description="先选择账户与主域名，再执行记录操作" icon={Globe} actions={currentAccount ? <StatusPill label={model.providerName(currentAccount.provider)} tone="info" /> : null}>
+          <div className="grid items-end gap-3 xl:grid-cols-[minmax(220px,.9fr)_minmax(240px,1fr)_auto]">
+            <FormField label="解析账户"><SelectField filterable className="w-full" options={model.options.accounts} value={model.recAccountId} onChange={(value) => { model.setRecAccountId(String(value)); void model.loadZones(String(value)) }} placeholder="选择解析账户" /></FormField>
+            <FormField label="主域名"><SelectField filterable className="w-full" options={model.options.zones} value={model.recZone} disabled={!model.recAccountId} onChange={(value) => model.setRecZone(String(value))} placeholder={model.zoneLoading ? '正在读取主域名…' : '选择主域名'} /></FormField>
+            <div className="flex flex-wrap items-center gap-2 pb-0.5">
+              <Button size="sm" type="primary" disabled={!model.recAccountId || !model.recZone} icon={Plus} onClick={model.openAddRecord}>添加记录</Button>
+              <Button size="sm" icon={Upload} disabled={!model.recAccountId || !model.recZone} onClick={model.openImport}>批量导入</Button>
+              <Button size="sm" icon={RefreshCw} disabled={!model.recAccountId || !model.recZone} onClick={() => void model.loadRecords()}>刷新</Button>
+            </div>
+          </div>
         </Panel>
-        <p className="text-xs text-muted">支持 {model.curTypes.map((type) => TYPE_META[type]?.label || type).join(' / ')}（随服务商能力动态展示）；服务商侧需已添加主域名。</p>
+        <Panel title="DNS 记录" description={model.recZone ? `正在管理 ${model.recZone} 的解析记录` : '选择解析范围后显示记录'} icon={Activity} flush actions={model.recZone ? <StatusPill label={`${model.records.length} 条记录`} tone="neutral" /> : null}>
+          {!model.accounts.length && !model.accLoading ? <div className="p-3"><EmptyState title="先连接一个解析账户" description="添加服务商凭据后，才能读取主域名和编辑 DNS 记录。" action={<Button size="sm" type="primary" icon={Plus} onClick={model.openAddAccount}>添加账户</Button>} /></div> : <DataTable columns={recordColumns} rows={model.records} rowKey={(row) => row.id} loading={model.recLoading || model.zoneLoading} emptyTitle={model.recZone ? '暂无解析记录' : '选择主域名查看记录'} emptyDescription={model.recZone ? '可以直接添加记录，或从文本批量导入。' : '选择账户后读取主域名，再打开记录列表。'} ariaLabel="解析记录" />}
+        </Panel>
+        <p className="text-xs text-muted">支持记录类型：{model.curTypes.map((type) => TYPE_META[type]?.label || type).join(' / ') || '—'} · 随服务商能力动态展示；服务商侧需已添加主域名。</p>
       </> : null}
 
       {model.tab === 'logs' ? <>
-        <Panel title="解析操作日志" description="建站自动解析与手动操作留痕，失败自动记录原因" icon={FileText} flush actions={<div className="flex gap-2"><Button size="sm" icon={RefreshCw} onClick={() => void model.loadLogs()}>刷新</Button><Button size="sm" type="danger-ghost" disabled={!model.logs.length} onClick={() => void model.clearLogs()}>清空日志</Button></div>}>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <StatCard title="全部操作" value={model.logLoading ? '…' : model.logs.length} hint="当前可查看的解析变更记录" icon={FileText} />
+          <StatCard title="执行成功" value={model.logLoading ? '…' : successLogCount} hint="服务商已接受操作" icon={Activity} tone="success" />
+          <StatCard title="执行失败" value={model.logLoading ? '…' : failureLogCount} hint="可在记录说明中查看原因" icon={ShieldCheck} tone={failureLogCount ? 'warning' : 'default'} />
+        </div>
+        <Panel title="解析操作日志" description="建站自动解析与手动操作留痕，失败记录附带服务商返回原因" icon={FileText} flush actions={<div className="flex items-center gap-2"><StatusPill label={`${model.logs.length} 条记录`} tone="neutral" /><Button size="sm" icon={RefreshCw} onClick={() => void model.loadLogs()}>刷新</Button><Button size="sm" type="danger-ghost" disabled={!model.logs.length} onClick={() => void model.clearLogs()}>清空日志</Button></div>}>
           <DataTable columns={logColumns} rows={model.logs} rowKey={(row, index) => `${row.created_at}-${row.domain}-${index}`} loading={model.logLoading} emptyTitle="暂无解析日志" emptyDescription="建站自动解析与手动解析操作会记录在此。" ariaLabel="解析日志" />
         </Panel>
-        <p className="text-xs text-muted">建站时开启「自动解析」后，绑定域名会自动写入 A 记录指向服务器公网 IP。</p>
+        <div className="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary/50 px-3 py-2.5 text-xs leading-5 text-muted"><Activity className="mt-0.5 size-4 shrink-0 text-accent" /><span>网站开启自动解析后，绑定域名会自动写入 A 记录并指向服务器公网 IP；每次操作结果都会保留在日志中。</span></div>
       </> : null}
 
       <Drawer open={model.accDlg} title={model.accForm.id ? '编辑解析账户' : '添加解析账户'} width={560} busy={model.accSaving} onOpenChange={model.setAccDlg} footer={<><Button type="text" disabled={model.accSaving} onClick={() => model.setAccDlg(false)}>取消</Button><Button type="primary" loading={model.accSaving} disabled={!model.curProvider?.supported} onClick={() => void model.saveAccount()}>保存</Button></>}>

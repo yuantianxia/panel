@@ -1,11 +1,11 @@
 import { Download, RefreshCw, SquareTerminal } from 'lucide-react'
 import {
-  Alert, Button, CodeBlock, DataTable, Descriptions, Drawer, EmptyState, FormField, Input, Panel,
+  Alert, Button, CodeBlock, DataTable, Descriptions, Drawer, EmptyState, FormField, Input,
   SelectField, StatCard, StatusPill, type DataTableColumn
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
 import { ctSections, mountKey, stateLabel, stateTone, type DockerStoreModel } from './useDockerStoreModel'
-import { Chip } from './bits'
+import { Chip, WorkspacePanel } from './bits'
 
 /** 容器详情抽屉：左侧分区导航（旧版 UiTabs tab-position="left"）+ 右侧内容。 */
 export default function ContainerDetailDrawer({ model }: { model: DockerStoreModel }) {
@@ -21,7 +21,7 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
   switch (model.ctSection) {
     case 'status':
       body = (
-        <Panel title="容器状态" dense>
+        <WorkspacePanel title="容器状态" dense>
           <div className="flex flex-col">
             <div className="flex items-baseline justify-between gap-4 border-b border-separator py-2 text-sm last:border-b-0">
               <span className="shrink-0 text-xs text-muted">当前状态</span>
@@ -48,12 +48,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
             <Button onClick={() => void model.detailAct('restart')}>重启</Button>
             <Button icon={SquareTerminal} onClick={() => model.ctTerm({ Names: model.ctDetailName })}>容器终端</Button>
           </div>
-        </Panel>
+        </WorkspacePanel>
       )
       break
     case 'info':
       body = (
-        <Panel title="容器详情" dense>
+        <WorkspacePanel title="容器详情" dense>
           <Descriptions
             columns={1}
             items={[
@@ -86,12 +86,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
               { label: 'IPv6', value: <span className="font-mono">{detail?.ip6 || '--'}</span> }
             ]}
           />
-        </Panel>
+        </WorkspacePanel>
       )
       break
     case 'mounts':
       body = (
-        <Panel title="数据存储卷" flush>
+        <WorkspacePanel title="数据存储卷" flush>
           <DataTable
             ariaLabel="数据存储卷"
             columns={mountColumns}
@@ -101,12 +101,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
             emptyTitle="没有挂载"
             emptyDescription="该容器未声明任何数据卷挂载。"
           />
-        </Panel>
+        </WorkspacePanel>
       )
       break
     case 'stats':
       body = (
-        <Panel title="实时监控" description="容器资源快照（单次采样）" dense>
+        <WorkspacePanel title="实时监控" description="容器资源快照（单次采样）" dense>
           <div className="flex min-w-0 flex-col gap-3">
             <div className="flex justify-end">
               <Button size="sm" icon={RefreshCw} onClick={() => void model.loadCtStats()}>刷新快照</Button>
@@ -124,12 +124,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
               <EmptyState compact title="暂无监控数据" description="点击刷新获取容器资源快照。" />
             )}
           </div>
-        </Panel>
+        </WorkspacePanel>
       )
       break
     case 'logs':
       body = (
-        <Panel title="容器日志" flush>
+        <WorkspacePanel title="容器日志" flush>
           <div className="flex min-w-0 flex-col gap-3 p-3">
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" onClick={() => void model.loadCtLogs(100)}>最近 100 行</Button>
@@ -140,12 +140,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
             </div>
             <CodeBlock code={model.ctLogContent || '暂无日志'} language={`${model.ctDetailName} / logs`} />
           </div>
-        </Panel>
+        </WorkspacePanel>
       )
       break
     case 'proxy':
       body = (
-        <Panel title="反向代理" dense>
+        <WorkspacePanel title="反向代理" dense>
           <div className="flex min-w-0 flex-col gap-3">
             <Alert tone="neutral">
               为该容器发布端口创建域名反代站点（自动在「网站」模块生成 proxy 站点，绑定域名即可访问）。
@@ -184,12 +184,12 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
             ) : null}
             <p className="text-xs text-muted">创建后可在「网站」模块管理该站点（HTTPS/证书/域名）。</p>
           </div>
-        </Panel>
+        </WorkspacePanel>
       )
       break
     default:
       body = (
-        <Panel title="容器终端" dense>
+        <WorkspacePanel title="容器终端" dense>
           <div className="flex flex-col gap-3">
             <Alert tone="neutral">容器终端在「终端」页面打开（独立标签，支持多容器并行）。</Alert>
             <div className="flex items-center gap-2">
@@ -198,7 +198,7 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
               </Button>
             </div>
           </div>
-        </Panel>
+        </WorkspacePanel>
       )
   }
 
@@ -206,20 +206,20 @@ export default function ContainerDetailDrawer({ model }: { model: DockerStoreMod
     <Drawer
       open={model.ctDetailDlg}
       title={model.ctDetailName}
-      width={980}
+      width={1080}
       onOpenChange={model.setCtDetailDlg}
     >
-      <div className="flex min-w-0 flex-col gap-4 lg:flex-row">
-        <nav className="flex flex-wrap gap-1 lg:w-44 lg:shrink-0 lg:flex-col" aria-label="容器详情分区">
+      <div className="flex min-w-0 flex-col gap-5 lg:flex-row">
+        <nav className="flex flex-wrap gap-1 rounded-2xl border border-separator bg-surface-secondary/30 p-2 lg:w-52 lg:shrink-0 lg:flex-col lg:self-start" aria-label="容器详情分区">
           {ctSections.map((s) => (
             <button
               key={s.key}
               type="button"
-              aria-pressed={model.ctSection === s.key}
-              className={`rounded-md px-3 py-1.5 text-start text-sm transition-colors ${
+              aria-current={model.ctSection === s.key ? 'page' : undefined}
+              className={`rounded-xl px-3 py-2.5 text-start text-[13px] font-medium transition-colors ${
                 model.ctSection === s.key
-                  ? 'bg-surface-secondary font-medium text-foreground'
-                  : 'text-muted hover:text-foreground'
+                  ? 'bg-surface text-accent shadow-sm'
+                  : 'text-muted hover:bg-surface-secondary hover:text-foreground'
               }`}
               onClick={() => model.setCtSection(s.key)}
             >

@@ -3,7 +3,7 @@ import {
   Package, Plus, RefreshCw, Save, ScrollText, Search, Server, Settings, SquareTerminal, Store, Trash2
 } from 'lucide-react'
 import {
-  Alert, Button, CardPager, DataTable, DropdownMenu, EmptyState, FormField, Input, PageHeader, Panel, PasswordInput,
+  Alert, Button, CardPager, DataTable, DropdownMenu, EmptyState, FormField, Input, PageHeader, PasswordInput,
   Segmented, StatCard, StatusPill, TextAreaField, useCardPager, type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
@@ -11,7 +11,7 @@ import {
   appKey, imgKey, presetKeys, searchKey, sourceOptions, mirrorPresets, statKey, stateLabel, stateTone,
   topoTone, useDockerStoreModel, type DockerStoreModel
 } from './useDockerStoreModel'
-import { Chip, TemplateAvatar } from './bits'
+import { Chip, TemplateAvatar, WorkspacePanel } from './bits'
 import DeployDrawer from './DeployDrawer'
 import ContainerDetailDrawer from './ContainerDetailDrawer'
 import {
@@ -24,74 +24,75 @@ function AppsTab({ model }: { model: DockerStoreModel }) {
   // 卡片网格前端分页：一页 18 个；关键词/来源筛选变化时回第 1 页
   const tplPager = useCardPager(model.filteredTemplates.length)
   return (
-    <Panel
+    <WorkspacePanel
       title="容器模板"
       description="预设账号密码一键部署，部署时可为镜像选择加速源。"
       icon={Store}
       flush
       actions={
-        <>
-          <div className="relative">
-            <Input
-              value={model.keyword}
-              onChange={(value) => { model.setKeyword(value); tplPager.reset() }}
-              placeholder="搜索容器模板"
-              aria-label="搜索容器模板"
-              className="w-[200px] ps-8"
-            />
-            <Search className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
-          </div>
-          <Segmented
-            value={model.sourceFilter}
-            onChange={(value) => { model.setSourceFilter(value as 'all' | 'builtin' | 'remote'); tplPager.reset() }}
-            options={sourceOptions}
-          />
-          <Button size="sm" disabled={!model.docker.installed || !model.docker.compose} onClick={model.openCustom}>
-            自定义 Compose
-          </Button>
-        </>
+        <Button size="md" type="primary" icon={Plus} disabled={!model.docker.installed || !model.docker.compose} onClick={model.openCustom}>
+          自定义 Compose
+        </Button>
       }
     >
       {model.filteredTemplates.length ? (
         <>
-          <div className="grid gap-4 p-4 pb-0 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-separator bg-surface-secondary/20 px-5 py-4">
+            <div className="relative min-w-[280px] flex-1">
+              <Input
+                value={model.keyword}
+                onChange={(value) => { model.setKeyword(value); tplPager.reset() }}
+                placeholder="按名称、镜像或用途搜索"
+                aria-label="搜索容器模板"
+                className="w-full ps-9"
+              />
+              <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            </div>
+            <Segmented
+              value={model.sourceFilter}
+              onChange={(value) => { model.setSourceFilter(value as 'all' | 'builtin' | 'remote'); tplPager.reset() }}
+              options={sourceOptions}
+            />
+            <span className="text-sm tabular-nums text-muted">显示 {model.filteredTemplates.length} 个模板</span>
+          </div>
+          <div className="grid gap-4 p-5 [grid-template-columns:repeat(auto-fill,minmax(320px,1fr))]">
             {tplPager.slice(model.filteredTemplates).map((t: any) => (
-            <article key={t.key} className="flex min-w-0 flex-col rounded-2xl bg-surface shadow-[var(--card-shadow)]">
-              <div className="flex min-w-0 flex-col gap-2 p-3">
-                <div className="flex items-center gap-2">
-                  <TemplateAvatar text={t.name || '?'} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div className="flex items-center gap-1">
-                      <b className="truncate">{t.name}</b>
-                      {t.version ? <Chip>v{t.version}</Chip> : null}
+              <article key={t.key} className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-separator bg-surface transition duration-200 hover:-translate-y-0.5 hover:border-accent/30 hover:shadow-[var(--card-shadow)]">
+                <div className="flex min-w-0 flex-1 flex-col p-4">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <TemplateAvatar text={t.name || '?'} />
+                    <div className="min-w-0 flex-1 pt-0.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <h3 className="truncate text-base font-semibold text-foreground">{t.name}</h3>
+                        {t.version ? <Chip>{`v${t.version}`}</Chip> : null}
+                      </div>
+                      <span className="mt-1 block truncate font-mono text-xs text-muted">{t.key}</span>
                     </div>
-                    <span className="truncate font-mono text-xs text-muted">{t.key}</span>
                   </div>
+                  <p className="mt-4 line-clamp-3 min-h-[3.75rem] text-[13px] leading-5 text-muted">{t.desc}</p>
                 </div>
-                <p className="min-h-[3.3em] text-xs leading-relaxed text-muted">{t.desc}</p>
-                <div className="flex items-center justify-between gap-2">
-                  <StatusPill label={t.source === 'remote' ? '镜像源' : '内置'} tone={t.source === 'remote' ? 'warn' : 'neutral'} />
+                <footer className="flex items-center justify-between gap-3 border-t border-separator bg-surface-secondary/20 px-4 py-3">
+                  <StatusPill label={t.source === 'remote' ? '第三方模板' : '官方内置'} tone={t.source === 'remote' ? 'warn' : 'neutral'} />
                   <Button
                     type="primary"
-                    size="sm"
+                    size="md"
                     disabled={!model.docker.installed || !model.docker.compose}
                     onClick={() => model.openInstall(t)}
                   >
-                    部署
+                    部署模板
                   </Button>
-                </div>
-              </div>
-            </article>
+                </footer>
+              </article>
             ))}
           </div>
-          <div className="p-4 pt-0">
+          <div className="border-t border-separator px-5 py-4">
             <CardPager pager={tplPager} />
           </div>
         </>
       ) : (
         <EmptyState compact title="没有匹配的模板" description="试试更换关键词，或把来源筛选切回「全部」。" />
       )}
-    </Panel>
+    </WorkspacePanel>
   )
 }
 
@@ -119,7 +120,7 @@ function OverviewTab({ model }: { model: DockerStoreModel }) {
         <StatCard title="容器根目录" value={model.overview?.info?.DockerRootDir || '-'} icon={Folder} />
       </div>
 
-      <Panel
+      <WorkspacePanel
         title="容器资源快照"
         description="docker stats 实时采样"
         icon={Gauge}
@@ -135,9 +136,9 @@ function OverviewTab({ model }: { model: DockerStoreModel }) {
           emptyTitle="暂无采样数据"
           emptyDescription="容器全部停止时没有实时资源占用。"
         />
-      </Panel>
+      </WorkspacePanel>
 
-      <Panel
+      <WorkspacePanel
         title="容器拓扑"
         description="compose 依赖关系"
         icon={Store}
@@ -171,7 +172,7 @@ function OverviewTab({ model }: { model: DockerStoreModel }) {
         ) : (
           <EmptyState compact title="没有编排项目" description="在「应用商店」部署模板后这里会出现依赖关系。" />
         )}
-      </Panel>
+      </WorkspacePanel>
     </div>
   )
 }
@@ -229,7 +230,7 @@ function ContainersTab({ model }: { model: DockerStoreModel }) {
   ]
 
   return (
-    <Panel
+    <WorkspacePanel
       title="容器列表"
       description="全量容器：启停/重启/终端/日志/删除；发布端口的容器即建站类应用"
       icon={Box}
@@ -256,7 +257,7 @@ function ContainersTab({ model }: { model: DockerStoreModel }) {
           </div>
         </div>
       )}
-    </Panel>
+    </WorkspacePanel>
   )
 }
 
@@ -281,7 +282,7 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
     { key: 'official', header: '官方', width: 90, cell: (row) => (row.official ? <StatusPill label="OFFICIAL" tone="ok" /> : null) },
     {
       key: 'actions', header: '操作', width: 110, align: 'end', cell: (row) => (
-        <Button size="sm" type="primary" loading={model.pulling === row.name} onClick={() => void model.pullImage(row.name)}>
+        <Button size="sm" type="primary" disabled={!model.docker?.installed} loading={model.pulling === row.name} onClick={() => void model.pullImage(row.name)}>
           拉取
         </Button>
       )
@@ -290,14 +291,14 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <Panel
+      <WorkspacePanel
         title="本地镜像"
         description="docker images 全量镜像与清理"
         icon={Coins}
         flush
         actions={
           <>
-            <Button size="sm" type="danger-ghost" icon={Trash2} onClick={() => void model.pruneImages()}>清理未使用</Button>
+            <Button size="sm" type="danger-ghost" icon={Trash2} disabled={!model.docker?.installed} onClick={() => void model.pruneImages()}>清理未使用</Button>
             <Button size="sm" icon={RefreshCw} loading={model.imgLoading} onClick={() => void model.loadImages()}>刷新</Button>
           </>
         }
@@ -311,9 +312,9 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
           emptyTitle="没有镜像"
           emptyDescription="部署应用或从下方搜索拉取。"
         />
-      </Panel>
+      </WorkspacePanel>
 
-      <Panel title="线上镜像搜索" description="Docker Hub 搜索，一键拉取到本地" icon={Cloud}>
+      <WorkspacePanel title="线上镜像搜索" description="Docker Hub 搜索，一键拉取到本地" icon={Cloud}>
         <div className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -338,7 +339,7 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
             emptyTitle="输入关键词搜索线上镜像"
           />
         </div>
-      </Panel>
+      </WorkspacePanel>
     </div>
   )
 }
@@ -384,7 +385,7 @@ function ComposeTab({ model }: { model: DockerStoreModel }) {
   ]
 
   return (
-    <Panel
+    <WorkspacePanel
       title="已部署编排"
       description="Compose 实例：凭证/更新/备份/历史/编排编辑"
       icon={Monitor}
@@ -407,7 +408,7 @@ function ComposeTab({ model }: { model: DockerStoreModel }) {
         emptyTitle="还没有编排应用"
         emptyDescription="在「应用商店」部署模板，或部署自定义 Compose。"
       />
-    </Panel>
+    </WorkspacePanel>
   )
 }
 
@@ -432,27 +433,31 @@ function NetworksTab({ model }: { model: DockerStoreModel }) {
   ]
 
   return (
-    <Panel
+    <WorkspacePanel
       title="Docker 网络"
       description="bridge/host/none 为内置网络不可删除"
       icon={Link2}
       flush
       actions={
         <>
-          <Button size="sm" type="primary" onClick={() => model.setNetDlg(true)}>创建网络</Button>
+          <Button size="sm" type="primary" disabled={!model.docker?.installed} onClick={() => model.setNetDlg(true)}>创建网络</Button>
           <Button size="sm" icon={RefreshCw} loading={model.netLoading} onClick={() => void model.loadNetworks()}>刷新</Button>
         </>
       }
     >
-      <DataTable
-        ariaLabel="Docker 网络"
-        columns={columns}
-        rows={model.netRows}
-        rowKey={(row) => String(row.Name)}
-        loading={model.netLoading}
-        emptyTitle="没有网络"
-      />
-    </Panel>
+      {model.docker?.installed === false ? (
+        <EmptyState compact title="Docker 未安装" description="安装 Docker 后即可管理容器网络。" />
+      ) : (
+        <DataTable
+          ariaLabel="Docker 网络"
+          columns={columns}
+          rows={model.netRows}
+          rowKey={(row) => String(row.Name)}
+          loading={model.netLoading}
+          emptyTitle="没有网络"
+        />
+      )}
+    </WorkspacePanel>
   )
 }
 
@@ -474,34 +479,38 @@ function VolumesTab({ model }: { model: DockerStoreModel }) {
   ]
 
   return (
-    <Panel
+    <WorkspacePanel
       title="Docker 存储卷"
       description="数据卷列表与删除（删除前确认容器未使用）"
       icon={HardDrive}
       flush
       actions={<Button size="sm" icon={RefreshCw} loading={model.volLoading} onClick={() => void model.loadVolumes()}>刷新</Button>}
     >
-      <DataTable
-        ariaLabel="Docker 存储卷"
-        columns={columns}
-        rows={model.volRows}
-        rowKey={(row) => String(row.Name)}
-        loading={model.volLoading}
-        emptyTitle="没有存储卷"
-      />
-    </Panel>
+      {model.docker?.installed === false ? (
+        <EmptyState compact title="Docker 未安装" description="安装 Docker 后即可管理存储卷。" />
+      ) : (
+        <DataTable
+          ariaLabel="Docker 存储卷"
+          columns={columns}
+          rows={model.volRows}
+          rowKey={(row) => String(row.Name)}
+          loading={model.volLoading}
+          emptyTitle="没有存储卷"
+        />
+      )}
+    </WorkspacePanel>
   )
 }
 
 /* ================= 镜像仓库 ================= */
 function RegistryTab({ model }: { model: DockerStoreModel }) {
   return (
-    <Panel
+    <WorkspacePanel
       title="镜像仓库登录"
       description="docker login 私有仓库；凭据由本机 credential store 保存，面板不落库"
       icon={Cloud}
       footer={
-        <Button type="primary" loading={model.regLogining} onClick={() => void model.doLogin()}>登录仓库</Button>
+        <Button type="primary" disabled={!model.docker?.installed} loading={model.regLogining} onClick={() => void model.doLogin()}>登录仓库</Button>
       }
     >
       <div className="flex max-w-[760px] min-w-0 flex-col gap-3">
@@ -522,7 +531,7 @@ function RegistryTab({ model }: { model: DockerStoreModel }) {
           登录成功后即可从该仓库拉取私有镜像（配合「镜像」页直接输入完整镜像地址拉取）。
         </Alert>
       </div>
-    </Panel>
+    </WorkspacePanel>
   )
 }
 
@@ -530,12 +539,12 @@ function RegistryTab({ model }: { model: DockerStoreModel }) {
 function SettingsTab({ model }: { model: DockerStoreModel }) {
   const liveMirrors: string[] = model.mirrorInfo.live_mirrors || []
   return (
-    <Panel
+    <WorkspacePanel
       title="镜像源配置（daemon.json）"
       description="加速镜像源与私有仓库白名单"
       icon={Settings}
       footer={
-        <Button type="primary" loading={model.mirrorSaving} onClick={() => void model.saveMirrors()}>
+        <Button type="primary" disabled={!model.docker?.installed} loading={model.mirrorSaving} onClick={() => void model.saveMirrors()}>
           保存并重启 Docker
         </Button>
       }
@@ -580,7 +589,7 @@ function SettingsTab({ model }: { model: DockerStoreModel }) {
           <span className="font-mono text-sm text-foreground/70">{model.mirrorInfo.path}</span>
         </FormField>
       </div>
-    </Panel>
+    </WorkspacePanel>
   )
 }
 
@@ -608,6 +617,11 @@ const tabLabels: Record<string, string> = {
   settings: '镜像源设置'
 }
 
+const tabIcons: Record<string, typeof Store> = {
+  apps: Store, overview: Gauge, containers: Box, images: Coins, compose: Monitor,
+  networks: Link2, volumes: HardDrive, registry: Cloud, settings: Settings
+}
+
 function tabCount(model: DockerStoreModel, value: string): number {
   if (value === 'apps') return model.templates.length
   if (value === 'containers') return model.ctRows.length
@@ -622,53 +636,63 @@ export default function DockerStorePage() {
   const model = useDockerStoreModel()
 
   return (
-    <main className="flex min-w-0 flex-col gap-4">
+    <main className="flex min-w-0 flex-col gap-5">
       <PageHeader
         title="Docker 容器管理"
-        description="统一管理容器模板、运行状态、镜像、网络、存储卷和 Compose 编排。"
+        description="容器应用、运行状态、镜像、网络与持久化数据的统一工作区。"
       />
 
-      {/* 引擎状态条：安装结论 + 全局动作 */}
-      <Panel dense>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <StatusPill
-              label={model.docker.installed ? '引擎 已安装' : '引擎 未安装'}
-              tone={model.docker.installed ? 'ok' : 'danger'}
-            />
-            <StatusPill
-              label={model.docker.compose ? 'compose 就绪' : 'compose 缺失'}
-              tone={model.docker.compose ? 'ok' : 'warn'}
-            />
-            <span className="text-xs text-muted">
-              模板 {model.templates.length} · 编排实例 {model.apps.length}
-              {!model.docker.installed ? ' · 先安装 Docker 才能部署模板与编排' : ''}
-            </span>
+      {/* 引擎状态与全局动作 */}
+      <section className="rounded-2xl border border-separator bg-surface px-5 py-4 shadow-[var(--card-shadow)]">
+        <div className="flex flex-wrap items-center justify-between gap-5">
+          <div className="flex min-w-0 flex-1 items-center gap-4">
+            <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-accent-soft text-accent"><Box className="size-6" /></span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">Docker 引擎</h2>
+                <StatusPill label={model.docker.installed ? '已安装' : '未安装'} tone={model.docker.installed ? 'ok' : 'danger'} />
+                <StatusPill label={model.docker.compose ? 'Compose 就绪' : 'Compose 缺失'} tone={model.docker.compose ? 'ok' : 'warn'} />
+                {model.docker.installed && model.srvVersion !== '-' ? <span className="font-mono text-xs text-muted">v{model.srvVersion}</span> : null}
+              </div>
+              <p className="mt-1 text-[13px] leading-5 text-muted">
+                {model.docker.installed
+                  ? `模板 ${model.templates.length} 个 · 已部署编排 ${model.apps.length} 个`
+                  : '安装 Docker 后即可部署模板、管理容器并编排服务。'}
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {!model.docker.installed ? (
-              <Button type="primary" size="sm" loading={model.installing} onClick={() => void model.installDocker()}>
-                安装 Docker
-              </Button>
+              <Button type="primary" size="md" icon={Download} loading={model.installing} onClick={() => void model.installDocker()}>安装 Docker</Button>
             ) : (
-              <Button type="danger-ghost" size="sm" loading={model.uninstalling} onClick={() => void model.uninstallDocker()}>
-                卸载 Docker
-              </Button>
+              <Button type="danger-ghost" size="md" loading={model.uninstalling} onClick={() => void model.uninstallDocker()}>卸载 Docker</Button>
             )}
-            <Button size="sm" icon={RefreshCw} loading={model.loading} onClick={() => void model.refreshCurrent()}>刷新</Button>
+            <Button size="md" icon={RefreshCw} loading={model.loading} onClick={() => void model.refreshCurrent()}>刷新状态</Button>
           </div>
         </div>
-      </Panel>
+      </section>
 
-      <div className="overflow-x-auto pb-1">
-        <Segmented
-          value={model.tab}
-          onChange={(value) => model.onTab(value)}
-          options={tabs.map((t) => ({
-            value: t.value,
-            label: t.hasCount ? `${tabLabels[t.value]}（${tabCount(model, t.value)}）` : tabLabels[t.value]
-          }))}
-        />
+      <div className="overflow-x-auto rounded-2xl border border-separator bg-surface p-2 shadow-[var(--card-shadow)]">
+        <nav aria-label="Docker 管理功能" className="flex min-w-max items-center gap-1">
+          {tabs.map((tab) => {
+            const Icon = tabIcons[tab.value]
+            const active = model.tab === tab.value
+            const count = tab.hasCount ? tabCount(model, tab.value) : null
+            return (
+              <button
+                key={tab.value}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => model.onTab(tab.value)}
+                className={`inline-flex h-11 items-center gap-2 rounded-xl px-3.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${active ? 'bg-accent-soft text-accent shadow-sm' : 'text-muted hover:bg-surface-secondary hover:text-foreground'}`}
+              >
+                <Icon className="size-4 shrink-0" />
+                <span>{tabLabels[tab.value]}</span>
+                {count !== null ? <span className={`min-w-5 rounded-full px-1.5 py-0.5 text-center text-[11px] tabular-nums ${active ? 'bg-surface text-accent' : 'bg-surface-secondary text-muted'}`}>{count}</span> : null}
+              </button>
+            )
+          })}
+        </nav>
       </div>
 
       {model.tab === 'apps' ? <AppsTab model={model} /> : null}

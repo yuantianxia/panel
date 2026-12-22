@@ -15,6 +15,10 @@ export const appKey = (r: any, i: number) => String(r?.app?.id ?? r?.app?.name ?
 export const historyKey = (r: any, i: number) => `${r?.at ?? ''}:${i}`
 export const mountKey = (r: any, i: number) => `${r?.source ?? ''}:${r?.destination ?? ''}:${i}`
 
+function listPayload(value: unknown): any[] {
+  return Array.isArray(value) ? value : []
+}
+
 const STATE_LABEL: Record<string, string> = {
   running: '运行中',
   exited: '已退出',
@@ -330,7 +334,7 @@ export function useDockerStoreModel() {
   const loadContainers = async () => {
     setCtLoading(true)
     try {
-      setContainers(await api.get('/apps/docker/containers'))
+      setContainers(listPayload(await api.get('/apps/docker/containers')))
     } catch {
       setContainers([])
     } finally {
@@ -341,7 +345,7 @@ export function useDockerStoreModel() {
   const loadImages = async () => {
     setImgLoading(true)
     try {
-      setImages(await api.get('/apps/docker/images'))
+      setImages(listPayload(await api.get('/apps/docker/images')))
     } catch {
       setImages([])
     } finally {
@@ -361,7 +365,7 @@ export function useDockerStoreModel() {
       setTopology([])
     }
     try {
-      setStatsRows((await api.get('/apps/docker/stats')) as any[])
+      setStatsRows(listPayload(await api.get('/apps/docker/stats')))
     } catch {
       setStatsRows([])
     } finally {
@@ -372,7 +376,7 @@ export function useDockerStoreModel() {
   const loadNetworks = async () => {
     setNetLoading(true)
     try {
-      setNetRows((await api.get('/apps/docker/networks')) as any[])
+      setNetRows(listPayload(await api.get('/apps/docker/networks')))
     } catch {
       setNetRows([])
     } finally {
@@ -383,7 +387,7 @@ export function useDockerStoreModel() {
   const loadVolumes = async () => {
     setVolLoading(true)
     try {
-      setVolRows((await api.get('/apps/docker/volumes')) as any[])
+      setVolRows(listPayload(await api.get('/apps/docker/volumes')))
     } catch {
       setVolRows([])
     } finally {
@@ -423,7 +427,7 @@ export function useDockerStoreModel() {
     setNetMembersDlg(true)
     setNetMembersLoading(true)
     try {
-      setNetMembers((await api.get(`/apps/docker/networks/${encodeURIComponent(name)}/members`)) as any[])
+      setNetMembers(listPayload(await api.get(`/apps/docker/networks/${encodeURIComponent(name)}/members`)))
     } catch {
       setNetMembers([])
     } finally {

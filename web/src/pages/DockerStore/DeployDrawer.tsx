@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { ChevronDown } from 'lucide-react'
-import { Button, Drawer, DrawerFooter, FormField, Input, Panel, PasswordInput, SelectField } from '../../components/kit'
+import { ChevronDown, Settings } from 'lucide-react'
+import { Button, Drawer, DrawerFooter, FormField, Input, PasswordInput, SelectField } from '../../components/kit'
 import {
   cpuSelectOptions, genPass, isSecretKey, memSelectOptions, networkModeOptions, restartOptions,
   type DockerStoreModel
 } from './useDockerStoreModel'
+import { WorkspacePanel } from './bits'
 
 /** 部署抽屉（安装选项）：基本信息 / 资源限制 / 高级选项折叠 / 模板参数。 */
 export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
@@ -15,7 +16,7 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
     <Drawer
       open={model.dlg}
       title={`部署 ${model.cur?.name || ''}`}
-      width={680}
+      width={760}
       onOpenChange={model.setDlg}
       footer={
         <DrawerFooter onClose={() => model.setDlg(false)}>
@@ -25,8 +26,8 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
         </DrawerFooter>
       }
     >
-      <div className="flex min-w-0 flex-col gap-3">
-        <Panel title="基本信息" dense>
+      <div className="flex min-w-0 flex-col gap-4">
+        <WorkspacePanel title="基本信息" dense>
           <div className="flex min-w-0 flex-col gap-3">
             <FormField label="实例名称">
               <Input value={model.instName} onChange={model.setInstName} placeholder="如 my-redis" />
@@ -43,9 +44,9 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
               />
             </FormField>
           </div>
-        </Panel>
+        </WorkspacePanel>
 
-        <Panel title="资源限制（可选）" description="对应用内每个容器生效（compose mem_limit/cpus）；留空不限制" dense>
+        <WorkspacePanel title="资源限制（可选）" description="对应用内每个容器生效（compose mem_limit/cpus）；留空不限制" dense>
           <div className="grid gap-3 sm:grid-cols-2">
             <FormField label="CPU 限额">
               <SelectField
@@ -66,19 +67,22 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
               />
             </FormField>
           </div>
-        </Panel>
+        </WorkspacePanel>
 
-        <div>
+        <section className="overflow-hidden rounded-2xl border border-separator bg-surface">
           <button
             type="button"
-            className="inline-flex items-center gap-1 text-sm text-muted hover:text-foreground"
+            aria-expanded={showAdv}
             onClick={() => setShowAdv((current) => !current)}
+            className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-secondary/40"
           >
-            <ChevronDown className={`size-4 transition-transform ${showAdv ? '' : '-rotate-90'}`} />高级选项
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-surface-tertiary text-muted"><Settings className="size-4" /></span>
+            <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-foreground">高级选项</span><span className="mt-0.5 block text-xs text-muted">容器重启策略与网络模式</span></span>
+            <ChevronDown className={`size-4 text-muted transition-transform ${showAdv ? 'rotate-180' : ''}`} />
           </button>
           {showAdv ? (
-            <div className="mt-3 flex min-w-0 flex-col gap-3">
-              <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-4 border-t border-separator bg-surface-secondary/20 p-4">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <FormField label="重启策略">
                   <SelectField
                     value={model.instRestart}
@@ -103,10 +107,10 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
               </p>
             </div>
           ) : null}
-        </div>
+        </section>
 
         {params.length ? (
-          <Panel title="参数" dense>
+          <WorkspacePanel title="参数" dense>
             <div className="flex min-w-0 flex-col gap-3">
               {params.map((p) => (
                 <FormField key={p.key} label={p.label} required={!!p.required}>
@@ -132,7 +136,7 @@ export default function DeployDrawer({ model }: { model: DockerStoreModel }) {
                 </FormField>
               ))}
             </div>
-          </Panel>
+          </WorkspacePanel>
         ) : null}
       </div>
     </Drawer>
