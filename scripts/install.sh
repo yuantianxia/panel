@@ -124,6 +124,8 @@ fi
 chmod +x "$INSTALL_DIR/clupanel.tmp"
 mv -f "$INSTALL_DIR/clupanel.tmp" "$INSTALL_DIR/clupanel"
 chmod +x "$INSTALL_DIR/clupanel"
+# 注册命令行入口：任意目录可直接运行 clupanel（clupanel cp 打开命令行管理菜单）
+ln -sf "$INSTALL_DIR/clupanel" /usr/local/bin/clupanel 2>/dev/null || true
 
 # ---- 2. 生成基础配置（首装才生成；已有配置尊重现状） ----
 CONFIG_EXISTED=0
@@ -371,5 +373,6 @@ else
 fi
 echo " 移动 APP: 登录面板 → 系统设置 → 移动 APP 扫码绑定"
 echo " 服务管理: systemctl {status|restart|stop} $SERVICE"
+echo " 命令行管理: clupanel cp（启停/改端口/改安全入口/重置密码/日志/升级）"
 echo " 配置文件: $INSTALL_DIR/config.yaml"
 echo "=============================================="

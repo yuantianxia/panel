@@ -223,30 +223,28 @@ export default function SoftStorePage() {
 
       {/* 顶部命令栏：搜索 + 分类/来源过滤 + 全局动作 */}
       <Panel dense>
-        <div className="flex flex-col gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-            <div className="relative w-full sm:w-[300px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
-              <Input
-                className="w-full pl-9"
-                value={model.keyword}
-                onChange={(value) => { model.setKeyword(value); appsPager.reset(); rtPager.reset() }}
-                placeholder="搜索软件、脚本或运行时"
-                aria-label="搜索软件、脚本或运行时"
-              />
-            </div>
-            {model.storeTab === 'apps' ? (
-              <>
-                <div className="max-w-full overflow-x-auto">
-                  <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => { model.setCatFilter(value); appsPager.reset() }} />
-                </div>
-                <div className="max-w-full overflow-x-auto">
-                  <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => { model.setSourceFilter(value); appsPager.reset() }} />
-                </div>
-              </>
-            ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-[280px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <Input
+              className="w-full pl-9"
+              value={model.keyword}
+              onChange={(value) => { model.setKeyword(value); appsPager.reset(); rtPager.reset() }}
+              placeholder="搜索软件、脚本或运行时"
+              aria-label="搜索软件、脚本或运行时"
+            />
           </div>
-          <div className="ml-auto flex items-center gap-2">
+          {model.storeTab === 'apps' ? (
+            <>
+              <div className="max-w-full overflow-x-auto">
+                <Segmented options={model.catOptions} value={model.catFilter} onChange={(value) => { model.setCatFilter(value); appsPager.reset() }} />
+              </div>
+              <div className="max-w-full overflow-x-auto">
+                <Segmented options={model.sourceFilterOptions} value={model.sourceFilter} onChange={(value) => { model.setSourceFilter(value); appsPager.reset() }} />
+              </div>
+            </>
+          ) : null}
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {model.storeTab === 'apps' ? <Button size="sm" type="ghost" onClick={() => model.openScriptDlg()}>上传脚本</Button> : null}
             {model.storeTab === 'sources' ? <Button size="sm" type="primary" onClick={() => model.openSrcDlg()}>添加仓库源</Button> : null}
             <Button size="sm" loading={model.refreshing} icon={RefreshCw} onClick={() => void model.refreshAllSources()}>刷新</Button>
@@ -267,7 +265,7 @@ export default function SoftStorePage() {
           actions={<StatusPill label={`显示 ${model.filteredTemplates.length} / ${model.templates.length}`} tone="neutral" />}
         >
           {model.filteredTemplates.length ? (
-            <div className="grid min-w-0 content-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,280px))]">
+            <div className="grid min-w-0 content-start gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
               {appsPager.slice(model.filteredTemplates).map((t) => (
                 <StoreCard key={String(t.key)} className="min-h-[176px] gap-2.5 border border-separator/70 p-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-accent/30">
                   <CardHead icon={t.icon || (t.name || '?').slice(0, 1)}><Chip>{sourceLabel(t)}</Chip></CardHead>

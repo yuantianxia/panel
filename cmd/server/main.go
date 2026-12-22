@@ -51,6 +51,24 @@ import (
 )
 
 func main() {
+	// bt 式子命令分发：clupanel cp / version / help；不带子命令时按面板服务启动
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "cp", "menu", "cli":
+			runCLIMenu()
+			return
+		case "version", "-v", "--version":
+			fmt.Println("clupanel", core.Version)
+			return
+		case "help", "-h", "--help":
+			fmt.Println("用法: clupanel [-c 配置路径] [子命令]\n" +
+				"不带子命令: 启动面板服务（systemd ExecStart 用法）\n" +
+				"  cp        命令行管理菜单（启停/改端口/改入口/重置密码/日志/升级；兼容别名 menu）\n" +
+				"  version   查看面板版本\n" +
+				"  help      显示本帮助")
+			return
+		}
+	}
 	cfgPath := flag.String("c", "config.yaml", "配置文件路径")
 	flag.Parse()
 

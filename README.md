@@ -53,7 +53,7 @@ curl -fsSL https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/uninstall.sh |
 | `/opt/clupanel/certs/` | 面板证书与 CA |
 | `/opt/clupanel/logs/` | 运行日志 |
 
-服务管理：`systemctl {status|restart|stop} clupanel`。回滚升级：`cp /opt/clupanel/clupanel.bak-<时间戳> /opt/clupanel/clupanel && systemctl restart clupanel`。
+服务管理：`systemctl {status|restart|stop} clupanel`，或运行 `clupanel cp` 打开命令行管理菜单（启停/改端口/改安全入口/重置密码/日志/升级）。回滚升级：`cp /opt/clupanel/clupanel.bak-<时间戳> /opt/clupanel/clupanel && systemctl restart clupanel`。
 
 ### 系统要求
 

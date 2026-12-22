@@ -23,6 +23,7 @@ done
 systemctl disable --now clupanel 2>/dev/null || true
 rm -f /etc/systemd/system/clupanel.service
 rm -f /etc/systemd/journald.conf.d/90-clupanel.conf
+rm -f /usr/local/bin/clupanel
 systemctl daemon-reload
 
 remove_owned_runtime_link() {
