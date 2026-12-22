@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -26,10 +27,16 @@ const cliService = "clupanel"
 // upgradeScriptURL 与 README「命令行升级」一致：按架构下载并校验 SHA256 后替换二进制
 const upgradeScriptURL = "https://cnb.cool/hanyuxin/panel/-/git/raw/main/scripts/install.sh"
 
-var cliStdin = bufio.NewReader(os.Stdin)
+var (
+	cliStdin   = bufio.NewReader(os.Stdin)
+	cliCfgFile string
+)
 
 // cliConfigPath 解析菜单用的配置文件路径：环境变量 > 安装目录 > 当前目录。
 func cliConfigPath() string {
+	if cliCfgFile != "" {
+		return cliCfgFile
+	}
 	if p := os.Getenv("CLUPANEL_CONFIG"); p != "" {
 		return p
 	}
@@ -39,8 +46,24 @@ func cliConfigPath() string {
 	return "config.yaml"
 }
 
+// anchorCLICWD 把进程工作目录切到配置文件所在目录（与 systemd WorkingDirectory 一致）。
+// 否则在 /root 下运行菜单时 config.Load 会把 data_dir: data 解析成 /root/data，
+// 改端口后 Save 再把它写回 config.yaml，重启后面板就会读错数据库目录。
+func anchorCLICWD() error {
+	p := cliConfigPath()
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	cliCfgFile = abs
+	return os.Chdir(filepath.Dir(abs))
+}
+
 // runCLIMenu 命令行管理菜单主循环（clupanel cp；兼容别名 clupanel menu）。
 func runCLIMenu() {
+	if err := anchorCLICWD(); err != nil {
+		fmt.Println("定位配置目录失败:", err)
+	}
 	for {
 		fmt.Println(`
 ===============================================
@@ -52,7 +75,7 @@ func runCLIMenu() {
  (4) 查看面板运行状态      (9) 查看面板运行日志
  (5) 查看面板信息          (10) 命令行升级面板
  (0) 退出
-===============================================""`)
+===============================================`)
 		fmt.Print("请输入命令编号: ")
 		line, err := cliStdin.ReadString('\n')
 		if err != nil {
