@@ -58,23 +58,42 @@ export interface SavedCustomDir {
   google_relay_token?: string
 }
 
+// normalizeDirKey 目录去重口径：协议/主机忽略大小写、去掉末尾斜杠等书写差异；
+// Google 中继的两个等价路径（/google 与 /acme/google/directory）归并到同一键，
+// 避免同一 directory 因粘贴写法不同被存成两条
+function normalizeDirKey(raw: string): string {
+  const text = raw.trim()
+  try {
+    const url = new URL(text)
+    url.protocol = url.protocol.toLowerCase()
+    url.hostname = url.hostname.toLowerCase()
+    if (isGoogleRelayDirectory(url.toString())) return 'https://acme.hanyuxin.cv/google'
+    if (url.pathname.length > 1 && url.pathname.endsWith('/')) url.pathname = url.pathname.slice(0, -1)
+    return url.toString()
+  } catch { return text.toLowerCase() }
+}
+
 function loadCustomDirs(): SavedCustomDir[] {
   try {
     const arr = JSON.parse(safeGetItem(CUSTOM_DIRS_KEY, '[]'))
     if (!Array.isArray(arr)) return []
-    const out: SavedCustomDir[] = []
+    // 按归一化目录去重，保留最后一次出现（最新保存的完整配置），修复历史重复条目
+    const seen = new Map<string, SavedCustomDir>()
     for (const item of arr as any[]) {
       const dir = typeof item === 'string' ? item.trim() : typeof item?.dir === 'string' ? item.dir.trim() : ''
       if (!dir) continue
-      out.push({
+      const entry: SavedCustomDir = {
         dir,
         email: typeof item?.email === 'string' ? item.email : undefined,
         eab_kid: typeof item?.eab_kid === 'string' ? item.eab_kid : undefined,
         eab_hmac: typeof item?.eab_hmac === 'string' ? item.eab_hmac : undefined,
         google_relay_token: typeof item?.google_relay_token === 'string' ? item.google_relay_token : undefined
-      })
+      }
+      const key = normalizeDirKey(dir)
+      seen.delete(key)
+      seen.set(key, entry)
     }
-    return out
+    return [...seen.values()]
   } catch { return [] }
 }
 
@@ -90,9 +109,10 @@ function initialIssue(): IssueForm {
 function isGoogleRelayDirectory(raw: string): boolean {
   try {
     const url = new URL(raw.trim())
+    const path = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname
     return url.protocol === 'https:' && url.hostname.toLowerCase() === 'acme.hanyuxin.cv' &&
       !url.port && !url.username && !url.password && !url.search && !url.hash &&
-      (url.pathname === '/google' || url.pathname === '/acme/google/directory')
+      (path === '/google' || path === '/acme/google/directory')
   } catch { return false }
 }
 
@@ -284,9 +304,10 @@ export function useCertsModel() {
   })
   const updateDNSField = (key: string, value: string) => setIssue((current) => ({ ...current, dns_fields: { ...current.dns_fields, [key]: value } }))
 
-  // rememberCustomDir 把一条完整配置收录进本地记忆（按目录 URL 去重、上限 10 条）
+  // rememberCustomDir 把一条完整配置收录进本地记忆（按归一化目录去重、上限 10 条）
   const rememberCustomDir = (entry: SavedCustomDir) => setCustomDirs((current) => {
-    const next = [...current.filter((item) => item.dir !== entry.dir), entry].slice(-MAX_CUSTOM_DIRS)
+    const key = normalizeDirKey(entry.dir)
+    const next = [...current.filter((item) => normalizeDirKey(item.dir) !== key), entry].slice(-MAX_CUSTOM_DIRS)
     safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
     return next
   })
