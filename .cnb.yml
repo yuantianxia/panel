@@ -30,7 +30,9 @@ main:
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
             NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
-            GO_PROXY: https://goproxy.cn,direct
+            # 腾讯云 goproxy（灰度中，mirrors.tencent.com/go/）：统一域名在 VPC 内自动走内网；
+            # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
+            GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
           - /go/pkg/mod
           - /root/.cache/go-build
@@ -53,7 +55,9 @@ main:
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
             NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
-            GO_PROXY: https://goproxy.cn,direct
+            # 腾讯云 goproxy（灰度中，mirrors.tencent.com/go/）：统一域名在 VPC 内自动走内网；
+            # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
+            GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
           - /root/.npm
       stages:
@@ -77,7 +81,9 @@ main:
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
             NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
-            GO_PROXY: https://goproxy.cn,direct
+            # 腾讯云 goproxy（灰度中，mirrors.tencent.com/go/）：统一域名在 VPC 内自动走内网；
+            # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
+            GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
           - /go/pkg/mod
           - /root/.cache/go-build
@@ -115,7 +121,9 @@ $:
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
             NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
-            GO_PROXY: https://goproxy.cn,direct
+            # 腾讯云 goproxy（灰度中，mirrors.tencent.com/go/）：统一域名在 VPC 内自动走内网；
+            # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
+            GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
           - /go/pkg/mod
           - /root/.cache/go-build

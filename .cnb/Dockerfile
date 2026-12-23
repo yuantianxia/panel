@@ -28,6 +28,8 @@ RUN case "$(uname -m)" in \
  && node --version \
  && npm --version
 
-# GOPROXY 置空等价于未设置，Go 取默认 proxy.golang.org,direct；CNB 注入 goproxy.cn
-# （腾讯云软件源未提供 Go module proxy，/goproxy 404）。
+# GOPROXY 置空等价于未设置，Go 取默认 proxy.golang.org,direct。
+# 腾讯云 goproxy 灰度中（mirrors.tencent.com/go/ 或 mirrors.cloud.tencent.com/go/）：
+# CNB 经 buildArgs 注入统一域名（VPC 内自动走内网）并串联 goproxy.cn 回退、direct 兜底；
+# 该代理支持 sumdb 转发（/sumdb/sum.golang.org/supported → 200），冷启动校验无需直连 sum.golang.org。
 ENV GOPROXY=${GO_PROXY}
