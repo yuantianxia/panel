@@ -1,5 +1,6 @@
 import { Switch } from '@heroui/react/switch'
 import { Copy, FileText, Monitor, Store } from 'lucide-react'
+import { DiskMountPanel } from './DiskMountPanel'
 import type { ReactNode } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, Search, Server } from '../../app/icons'
 import {
@@ -80,7 +81,8 @@ export default function SoftStorePage() {
     { value: 'scripts', label: `脚本管理（${model.customScripts.length}）` },
     { value: 'sources', label: `应用源（${model.appSources.length}）` },
     { value: 'runtime', label: `运行环境（${model.runtimes.length}）` },
-    { value: 'installed', label: `已安装（${model.apps.length}）` }
+    { value: 'installed', label: `已安装（${model.apps.length}）` },
+    { value: 'disks', label: '硬盘挂载' }
   ]
 
   const procItems: DropdownMenuItem[] = [
@@ -222,7 +224,7 @@ export default function SoftStorePage() {
       <PageHeader title="软件商店" description="浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。" />
 
       {/* 顶部命令栏：搜索 + 分类/来源过滤 + 全局动作 */}
-      <Panel dense>
+      {model.storeTab !== 'disks' ? <Panel dense>
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-full sm:w-[280px]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
@@ -250,7 +252,7 @@ export default function SoftStorePage() {
             <Button size="sm" loading={model.refreshing} icon={RefreshCw} onClick={() => void model.refreshAllSources()}>刷新</Button>
           </div>
         </div>
-      </Panel>
+      </Panel> : null}
 
       <div className="max-w-full overflow-x-auto">
         <Segmented value={model.storeTab} onChange={(value) => model.setStoreTab(value)} options={storeTabs} />
@@ -276,7 +278,7 @@ export default function SoftStorePage() {
                   </div>
                   <CardDesc text={t.desc || '（暂无描述）'} />
                   <div className="mt-auto flex items-center gap-2 pt-1">
-                    <Button type="primary" block className="min-w-0 flex-1" onClick={() => void model.openInstall(t)}>安装</Button>
+                    <Button type="primary" block className="min-w-0 flex-1" onClick={() => void model.openInstall(t)}>{t.kind === 'module' ? '打开管理' : '安装'}</Button>
                     {t.source === 'local' ? (
                       <Button onClick={() => void model.editScript(String(t.key).replace('custom:', ''))}>编辑</Button>
                     ) : null}
@@ -432,6 +434,8 @@ export default function SoftStorePage() {
           />
         </Panel>
       ) : null}
+
+      {model.storeTab === 'disks' ? <DiskMountPanel /> : null}
 
       {/* 安装抽屉 */}
       <Drawer

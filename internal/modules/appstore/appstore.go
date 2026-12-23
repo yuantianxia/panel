@@ -1642,6 +1642,8 @@ func (m *Module) Start() error {
 func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g := api.Group("/apps")
 	g.GET("/templates", m.listTemplates)
+	g.GET("/disks", m.listDisks)
+	admin.POST("/apps/disks/mount", m.mountDisk)
 	g.GET("/versions", m.listVersions)
 	g.GET("/mirrors", listMirrors)
 	g.GET("/soft-sources", m.listSoftSourcesView)
@@ -2075,7 +2077,8 @@ func (m *Module) listTemplates(c *gin.Context) {
 	// 模板的 Gen/Native 为函数字段，JSON 不支持，输出 DTO；
 	// 合并顺序：内置 → 仓库源（多源按序去重）→ 本地三方脚本包（custom: 前缀）
 	ghAccel := core.GetSetting(m.db, core.KGithubAccel)
-	out := make([]gin.H, 0, len(templates))
+	out := make([]gin.H, 0, len(templates)+1)
+	out = append(out, diskModuleTemplate())
 	for _, t := range templates {
 		item := gin.H{"key": t.Key, "name": t.Name, "desc": t.Desc, "kind": t.Kind, "params": t.Params, "source": "builtin", "default_version": t.DefaultVersion}
 		if t.Kind == "package" {
@@ -2086,7 +2089,7 @@ func (m *Module) listTemplates(c *gin.Context) {
 		}
 		out = append(out, item)
 	}
-	seen := map[string]bool{}
+	seen := map[string]bool{"disk-mount": true}
 	for _, t := range templates {
 		seen[t.Key] = true
 	}
@@ -2313,6 +2316,10 @@ func (m *Module) install(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
+		return
+	}
+	if key, _, _ := strings.Cut(req.AppKey, "@"); key == "disk-mount" {
+		core.Err(c, 400, "请打开硬盘挂载模块，无需安装脚本")
 		return
 	}
 	progress := installProgress{Stage: "等待安装任务", Status: "running", updatedAt: time.Now()}

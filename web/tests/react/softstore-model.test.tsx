@@ -31,6 +31,18 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 describe('软件商店安装进度', () => {
+  it('硬盘挂载模块直接打开管理，不进入安装流程', async () => {
+    const { result, unmount } = renderHook(() => useSoftStoreModel())
+    await advance(0)
+    const requests = apiMock.get.mock.calls.length
+    await act(async () => { await result.current.openInstall({ key: 'disk-mount', name: '硬盘挂载', kind: 'module', params: [] }) })
+    expect(result.current.storeTab).toBe('disks')
+    expect(result.current.dlg).toBe(false)
+    expect(apiMock.get).toHaveBeenCalledTimes(requests)
+    expect(apiMock.post).not.toHaveBeenCalled()
+    unmount()
+  })
+
   it('轮询真实阶段，阻止重复提交与关闭，成功后展示公网登录地址并停止轮询', async () => {
     const install = deferred<any>()
     const login = { login_url: 'http://203.0.113.9:9876/', login_user: 'admin' }

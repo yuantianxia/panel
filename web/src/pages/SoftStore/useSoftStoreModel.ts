@@ -3,7 +3,7 @@ import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 
 // ---- 类型 ----
-export type StoreTab = 'apps' | 'scripts' | 'sources' | 'runtime' | 'installed'
+export type StoreTab = 'apps' | 'scripts' | 'sources' | 'runtime' | 'installed' | 'disks'
 export type SourceFilter = 'all' | 'builtin' | 'remote' | 'local'
 export type RtFilterMode = 'common' | 'lts' | 'all'
 
@@ -157,7 +157,7 @@ export interface AppConfigFile {
   modified: string
 }
 
-export const kindLabel = (k: string) => ({ native: '二进制', package: '系统包', compose: '容器', script: '脚本' } as Record<string, string>)[k] || k
+export const kindLabel = (k: string) => ({ native: '二进制', package: '系统包', compose: '容器', script: '脚本', module: '内置模块' } as Record<string, string>)[k] || k
 export const sourceLabel = (t: AppTemplate) => (t.source === 'builtin' ? '内置' : t.source === 'local' ? '本地脚本' : t.source_name || '仓库')
 export const isSecretParam = (k: string) => String(k || '').includes('pass') || k === 'password'
 export const paramOptions = (p: ScriptParam) => (p.options || []).map((o: any) => ({ label: o.label, value: String(o.value) }))
@@ -707,6 +707,10 @@ export function useSoftStoreModel() {
 
   const openInstall = async (t: AppTemplate) => {
     if (deployingRef.current) return
+    if (t.kind === 'module' && t.key === 'disk-mount') {
+      setStoreTab('disks')
+      return
+    }
     setInstallProgress(null)
     const seq = ++installSeq.current
     setCur(t)
