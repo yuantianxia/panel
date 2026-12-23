@@ -2,50 +2,87 @@
 # 发布协议见 scripts/panel-release.mjs：Git ref CAS 锁（不超时抢占），版本单调，附件全量验算，
 # main + 锁原子 CAS 回写后才提升 latest、清理严格旧版本。仅保留最新 1 个面板 Release，APP 不动。
 # 已有旧 tag 的流水线文件不会被此改动追溯替换：上线前必须停止旧发布任务，旧 tag 重跑须使用此新版配置。
+#
+# 提速（2026-12）：
+# - docker.build 自定义镜像预置 Node（.cnb/Dockerfile，versionBy 以 Dockerfile 内容为版本）：
+#   流水线不再有 node-runtime 下载/校验/解包阶段，镜像仅在变更时重建一次。
+# - 镜像源仅 CNB 构建时经 buildArgs 注入腾讯云内网地址（mirrors.tencentyun.com，支持 https）：
+#   Node 分发包走 nodejs-release，npm 走 /npm/，Go 走 goproxy.cn（腾讯云无 Go module proxy）；
+#   Dockerfile 缺省参数为官方源，本地/其他环境构建不受影响。
+# - docker.volumes 持久化 Go 模块/构建缓存与 npm 缓存（cow 卷默认类型，流水线成功后合并、
+#   失败不污染缓存；仅节点内有效）。
+# - main/auto_tag 的 go 门与前端门拆成两条并行 Pipeline（各自独立工作区与缓存卷）。
+#   main.push 拆分后 go build 在 go-gate 内嵌的是提交对象里的 dist——干净重建差异由
+#   frontend-gate 单独报告，发布语义由 tag_push 的串行 all 门兜底，不受影响。
+# - tag_push 发布流水线保持单条串行 `ci-gate.mjs all`：干净重建替换 web/dist 后必须
+#   在同一工作区 go build/发布，拆分会破坏“发布二进制始终嵌入当前源码”的协议，不可拆。
 main:
   push:
-    - name: quality-gate
+    go-gate:
       runner:
         cpus: 4
       docker:
-        image: golang:1.26.11
+        build:
+          dockerfile: .cnb/Dockerfile
+          versionBy:
+            - .cnb/Dockerfile
+          # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
+          buildArgs:
+            NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
+            NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
+            GO_PROXY: https://goproxy.cn,direct
+        volumes:
+          - /go/pkg/mod
+          - /root/.cache/go-build
       stages:
-        - name: node-runtime
-          # 官方 Node 22.23.5 固定版本及 SHA256（.tar.gz，免 xz）；来源：
-          # https://nodejs.org/dist/v22.23.5/SHASUMS256.txt （2026-12-03 核对）
-          # golang:1.26.11 镜像自带 curl/tar/git 但无 xz（实测 tar.xz 解包失败）；摘要不符直接失败。
-          script: &node-runtime |
-            set -eu
-            case "$(uname -m)" in
-              x86_64) NODE_ARCH=x64; NODE_SHA=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 ;;
-              aarch64) NODE_ARCH=arm64; NODE_SHA=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3 ;;
-              *) echo "unsupported Node runner architecture"; exit 1 ;;
-            esac
-            NODE_TMP=$(mktemp -d)
-            trap 'rm -rf "$NODE_TMP"' EXIT
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-$NODE_ARCH.tar.gz" -o "$NODE_TMP/node.tar.gz"
-            printf '%s  %s\n' "$NODE_SHA" "$NODE_TMP/node.tar.gz" | sha256sum -c -
-            tar -xzf "$NODE_TMP/node.tar.gz" -C /usr/local --strip-components=1
-            node --version
-            npm --version
-            go version
-        - name: regression-and-build
+        - name: go-gate
           script: |
             set -eu
             cd "$CNB_BUILD_WORKSPACE"
             cd "$(git rev-parse --show-toplevel)"
-            node scripts/ci-gate.mjs all
+            node scripts/ci-gate.mjs go
+    frontend-gate:
+      runner:
+        cpus: 4
+      docker:
+        build:
+          dockerfile: .cnb/Dockerfile
+          versionBy:
+            - .cnb/Dockerfile
+          # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
+          buildArgs:
+            NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
+            NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
+            GO_PROXY: https://goproxy.cn,direct
+        volumes:
+          - /root/.npm
+      stages:
+        - name: frontend-gate
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            cd "$(git rev-parse --show-toplevel)"
+            node scripts/ci-gate.mjs frontend
 
   auto_tag:
     - name: verified-auto-tag
       runner:
         cpus: 4
       docker:
-        image: golang:1.26.11
+        build:
+          dockerfile: .cnb/Dockerfile
+          versionBy:
+            - .cnb/Dockerfile
+          # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
+          buildArgs:
+            NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
+            NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
+            GO_PROXY: https://goproxy.cn,direct
+        volumes:
+          - /go/pkg/mod
+          - /root/.cache/go-build
+          - /root/.npm
       stages:
-        - name: node-runtime
-          script: *node-runtime
         - name: quality-gate
           script: |
             set -eu
@@ -70,10 +107,20 @@ $:
       runner:
         cpus: 4
       docker:
-        image: golang:1.26.11
+        build:
+          dockerfile: .cnb/Dockerfile
+          versionBy:
+            - .cnb/Dockerfile
+          # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
+          buildArgs:
+            NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
+            NPM_REGISTRY: https://mirrors.tencentyun.com/npm/
+            GO_PROXY: https://goproxy.cn,direct
+        volumes:
+          - /go/pkg/mod
+          - /root/.cache/go-build
+          - /root/.npm
       stages:
-        - name: node-runtime
-          script: *node-runtime
         - name: gate-build-and-publish
           script: |
             set -eu

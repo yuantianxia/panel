@@ -121,21 +121,32 @@ export async function frontendGate(root, run = command) {
 }
 async function main() {
   const mode = process.argv[2] || 'all';
-  if (!['all', 'frontend'].includes(mode)) throw new Error('usage: node scripts/ci-gate.mjs [all|frontend]');
+  // go / frontend 为拆分模式：供流水线把两侧门禁放到并行 Pipeline 各自独立执行；
+  // all 保持原顺序（node 测试 → go vet/test → 前端干净重建替换 dist → go build 嵌入最终 dist）。
+  if (!['all', 'go', 'frontend'].includes(mode)) throw new Error('usage: node scripts/ci-gate.mjs [all|go|frontend]');
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  // P0-1：先验提交对象——坏字节在覆盖 dist 之前就拒绝发布。
-  await verifyCommittedDist(root);
-  if (mode === 'all') {
-    await command(process.execPath, ['--test', 'scripts/panel-release.test.mjs', 'scripts/safety.test.mjs'], { cwd: root, inherit: true });
+  const goTests = async () => {
     // REL-05：补齐此前静默缺失的检查——桌面端嵌入资产冒烟测试（app.test.cjs）
+    await command(process.execPath, ['--test', 'scripts/panel-release.test.mjs', 'scripts/safety.test.mjs'], { cwd: root, inherit: true });
     await command(process.execPath, ['--test', 'internal/desktop/ui/app.test.cjs'], { cwd: root, inherit: true });
     await command('go', ['vet', './...'], { cwd: root, inherit: true });
     await command('go', ['test', './...'], { cwd: root, inherit: true });
+  };
+  const goBuild = () => command('go', ['build', './...'], { cwd: root, env: { CGO_ENABLED: '0' }, inherit: true });
+  // P0-1：先验提交对象——坏字节在覆盖 dist 之前就拒绝发布。
+  await verifyCommittedDist(root);
+  if (mode === 'frontend') {
+    await frontendGate(root);
+    // P0-1：干净重建（或替换后）的最终嵌入目录在 go build 前再验一次。
+    await verifyDistDir(root);
+  } else {
+    await goTests();
+    if (mode === 'all') {
+      await frontendGate(root);
+      await verifyDistDir(root);
+    }
+    await goBuild();
   }
-  await frontendGate(root);
-  // P0-1：干净重建（或替换后）的最终嵌入目录在 go build 前再验一次。
-  await verifyDistDir(root);
-  if (mode === 'all') await command('go', ['build', './...'], { cwd: root, env: { CGO_ENABLED: '0' }, inherit: true });
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error(error.message); process.exitCode = 1; });
