@@ -41,56 +41,6 @@
       }
     },
     {
-      "key": "disk-mount",
-      "name": "硬盘挂载与持久化",
-      "desc": "将数据盘挂载到指定目录并写入 /etc/fstab（UUID + nofail）实现开机持久化。设备需为空盘或已有 ext4/xfs 文件系统：已有文件系统直接挂载不改动数据；无已知文件系统的盘必须显式授权「格式化」参数才会 mkfs，否则拒绝操作以防误删数据（授权后也仅对确认空闲的设备生效）。所需工具（lsblk/wipefs/mkfs.ext4 等）需预先安装，脚本不自动安装软件包。会修改 /etc/fstab（写入前自动备份），幂等可重复执行。",
-      "kind": "script",
-      "version": "1.1.0",
-      "category": "运维工具",
-      "icon": "💽",
-      "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/disk-mount.sh",
-      "script_sha256": "dc65b5760f56198c2070369b4100260690cd85c41974e8be15f11d7b6a18976a",
-      "params": [
-        {
-          "key": "disk",
-          "label": "目标设备（如 /dev/vdb 或分区 /dev/vdb1）",
-          "def": "",
-          "required": true
-        },
-        {
-          "key": "mount_point",
-          "label": "挂载点（如 /data）",
-          "def": "/data",
-          "required": true
-        },
-        {
-          "key": "fs_type",
-          "label": "文件系统（ext4/xfs，仅格式化时生效）",
-          "def": "ext4"
-        },
-        {
-          "key": "options",
-          "label": "挂载参数（fstab 第 4 列）",
-          "def": "defaults,nofail"
-        },
-        {
-          "key": "format",
-          "label": "授权格式化（无已知文件系统的空盘才需要；数据不可恢复）",
-          "def": "0",
-          "options": [
-            {
-              "label": "否（默认，安全）",
-              "value": "0"
-            },
-            {
-              "label": "是，授权格式化空盘",
-              "value": "1"
-            }
-          ]
-        }
-      ]
-    },
-    {
       "key": "bind-dns-panel",
       "name": "BIND DNS 运维面板",
       "desc": "BIND 集中运维后台（Node.js 22 + Fastify + Vue3）：域名/解析记录/DNSSEC/主备节点/监控告警。调用仓库官方安装器部署到 /opt/bind-panel（systemd 单元 bind-panel，默认端口 16723），装后商店「登录信息」直接查看地址与账号，端口自动放行（ufw/firewalld；云服务器安全组需自行放行）；卸载应用不删服务，服务器侧可用仓库自带 uninstall.sh。",
