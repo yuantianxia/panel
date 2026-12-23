@@ -1,256 +1,393 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { AxiosError } from 'axios'
 import api from '../../api'
-import { confirmBox, promptBox, toast } from '../../feedback'
-
-export type DbEngine = 'mysql' | 'pg'
-export interface DBConfig { host: string; port: number; user: string; password: string; ssl_mode?: string }
-export interface MySQLUser { user: string; host: string; system?: boolean }
-export interface MySQLData { dbs: Array<{ name: string }>; users: MySQLUser[] }
-export interface PGData { dbs: string[]; users: string[] }
-export interface BackupFile { file: string; size: number; time: string }
+import { confirmBox, toast } from '../../feedback'
+import { useOptionalPage } from '../../app/page'
+import type {
+  BackupFile, DBConfig, DbEngine, EngineOverview, EngineSubTab, GrantScope, MysqlDBInfo, MysqlUser,
+  PageTab, PgDBInfo, PgUser, PrivPreset, RawCronTask, ScheduleItem, UserRef
+} from './types'
+import { defaultScheduleName, parseBackupTask } from './utils'
 
 const defaultMySQL: DBConfig = { host: '127.0.0.1', port: 3306, user: 'root', password: '' }
 const defaultPG: DBConfig = { host: '127.0.0.1', port: 5432, user: 'postgres', password: '', ssl_mode: 'disable' }
 
-export function fmtSize(size: number): string {
-  if (size >= 1048576) return `${(size / 1048576).toFixed(1)} MB`
-  if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${size} B`
+export interface CreateUserInput {
+  name: string
+  host: string
+  password: string
+  db: string
+  preset: PrivPreset
+  superuser: boolean
+  createdb: boolean
+}
+
+export interface GrantInput {
+  user: string
+  host: string
+  db: string
+  preset: PrivPreset
+}
+
+export interface ScheduleInput {
+  id: number
+  name: string
+  engine: DbEngine
+  database: string
+  spec: string
+  keep: number
+}
+
+function errMsg(err: unknown, fallback: string): string {
+  const ax = err as AxiosError<{ msg?: string }>
+  return ax?.response?.data?.msg || (err as Error)?.message || fallback
 }
 
 export function useDatabasesModel() {
-  const [engine, setEngine] = useState<'mysql' | 'pg' | 'backup'>('mysql')
+  const page = useOptionalPage()
+  const initialQuery = page?.route.query.engine
+  const initialTab: PageTab = initialQuery === 'pg' || initialQuery === 'backup' ? initialQuery : 'mysql'
+  const [tab, setTab] = useState<PageTab>(initialTab)
+  const [subTab, setSubTab] = useState<EngineSubTab>('databases')
+
   const [mysql, setMySQL] = useState<DBConfig>({ ...defaultMySQL })
   const [pg, setPG] = useState<DBConfig>({ ...defaultPG })
-  const [mysqlData, setMySQLData] = useState<MySQLData>({ dbs: [], users: [] })
-  const [pgData, setPGData] = useState<PGData>({ dbs: [], users: [] })
-  const [backupDb, setBackupDb] = useState('')
-  const [backupFiles, setBackupFiles] = useState<BackupFile[]>([])
-  const [backupRunning, setBackupRunning] = useState(false)
-  const [bkLoading, setBkLoading] = useState(false)
-  const [dbStatus, setDBStatus] = useState<{ mysql?: { installed?: boolean }; pg?: { installed?: boolean } }>({})
-  const [mysqlMissing, setMySQLMissing] = useState(false)
-  const [pgMissing, setPGMissing] = useState(false)
-  const [probeError, setProbeError] = useState('') // WEB-21：探测失败区别于未安装
-  const [installingDb, setInstallingDb] = useState<string | false>(false)
-  const [dataLoading, setDataLoading] = useState(false)
+  const mysqlRef = useRef({ mysql, pg })
+  mysqlRef.current = { mysql, pg }
+  const [overview, setOverview] = useState<Partial<Record<DbEngine, EngineOverview>>>({})
+  const [mysqlData, setMySQLData] = useState<{ dbs: MysqlDBInfo[]; users: MysqlUser[] }>({ dbs: [], users: [] })
+  const [pgData, setPGData] = useState<{ dbs: PgDBInfo[]; users: PgUser[] }>({ dbs: [], users: [] })
+  const [dataLoading, setDataLoading] = useState<Record<DbEngine, boolean>>({ mysql: false, pg: false })
+  const seqRef = useRef<Record<DbEngine, number>>({ mysql: 0, pg: 0 })
 
-  const loadBackups = async () => {
-    setBkLoading(true)
-    try { setBackupFiles(await api.get('/dbmgr/backup/list') as BackupFile[]) } finally { setBkLoading(false) }
-  }
-  const runBackup = async () => {
-    const index = backupDb.indexOf(':')
-    if (index < 0) return toast.warning('请先选择要备份的数据库')
-    const selectedEngine = backupDb.slice(0, index)
-    const database = backupDb.slice(index + 1)
-    setBackupRunning(true)
-    try {
-      const result = await api.post('/dbmgr/backup', { engine: selectedEngine, database }, { timeout: 1200000 }) as { file?: string }
-      toast.success('备份完成：' + (result.file || ''))
-      void loadBackups()
-    } finally { setBackupRunning(false) }
-  }
-  const downloadBackup = (row: BackupFile) => window.open('/api/dbmgr/backup/download?file=' + encodeURIComponent(row.file))
-  const deleteBackup = async (row: BackupFile) => {
-    try { await confirmBox({ title: '删除备份', content: `确认删除备份「${row.file}」？`, danger: true }) } catch { return }
-    await api.delete('/dbmgr/backup', { params: { file: row.file } })
-    toast.success('已删除')
-    void loadBackups()
-  }
-
-  const loadCfg = async () => {
-    const config = await api.get('/dbmgr/config') as { mysql?: Partial<DBConfig>; pg?: Partial<DBConfig> }
-    // 后端返回真实密码，供「显示密码」查看（保存原样回传，服务端不依赖哨兵）
-    setMySQL((current) => ({ ...current, ...config.mysql }))
-    setPG((current) => ({ ...current, ...config.pg }))
-  }
-  const saveCfg = async (selected: DbEngine) => {
-    if (selected === 'mysql') await api.post('/dbmgr/mysql-config', { ...mysql })
-    else await api.post('/dbmgr/pg-config', { ...pg })
-    toast.success('已保存')
-  }
-  const testConn = async (selected: DbEngine) => {
-    await saveCfg(selected)
-    await api.post('/dbmgr/test', { engine: selected })
-    toast.success('连接成功')
-  }
-
-  const loadData = async (selected: DbEngine = engine === 'pg' ? 'pg' : 'mysql', status?: typeof dbStatus) => {
-    // status 显式传入：初始化/安装链里 setDBStatus 后同链闭包仍是旧值（stale closure）
-    const statusNow = status ?? dbStatus
-    setDataLoading(true)
-    try {
-      if (selected === 'mysql') {
-        if (!statusNow.mysql?.installed) { setMySQLMissing(true); return }
-        setMySQLMissing(false)
-        try {
-          // 后端返回纯字符串数组（SHOW DATABASES），规范成 {name} 供表格渲染
-          const databases = await api.get('/dbmgr/mysql/databases') as string[] & { installed?: boolean }
-          if (databases && typeof databases === 'object' && databases.installed === false) { setMySQLMissing(true); return }
-          setMySQLData({ dbs: (databases as string[]).map((name) => ({ name })), users: [] })
-          const users = await api.get('/dbmgr/mysql/users') as MySQLUser[]
-          setMySQLData((current) => ({ ...current, users }))
-          setProbeError('')
-        } catch (error) {
-          // WEB-21：网络/权限失败区别于未安装——保留连接配置与重试，不诱导重装
-          setProbeError((error as Error).message || '数据库查询失败')
-        }
-      } else {
-        if (!statusNow.pg?.installed) { setPGMissing(true); return }
-        setPGMissing(false)
-        try {
-          const databases = await api.get('/dbmgr/pg/databases') as string[] & { installed?: boolean }
-          if (databases && typeof databases === 'object' && databases.installed === false) { setPGMissing(true); return }
-          setPGData({ dbs: databases, users: [] })
-          const users = await api.get('/dbmgr/pg/users') as string[]
-          setPGData((current) => ({ ...current, users }))
-          setProbeError('')
-        } catch (error) {
-          setProbeError((error as Error).message || '数据库查询失败')
-        }
-      }
-    } finally { setDataLoading(false) }
-  }
-
-  // WEB-21：故障/未运行时保留连接配置与重新探测入口——错误端口、403、网络失败
-  // 均可在不重装情况下恢复管理（不诱导以重装解决网络问题）。
-  const openConfig = () => {
-    setMySQLMissing(false)
-    setPGMissing(false)
-    setProbeError('')
-    void loadStatus().then(() => { void loadData() })
-  }
-  const loadStatus = async () => {
-    // 返回本次结果供同链后续调用使用（闭包里的 dbStatus 是旧的）
-    try { const status = await api.get('/dbmgr/status') as typeof dbStatus; setDBStatus(status); return status } catch { setDBStatus({}); return {} }
-  }
-  const changeEngine = (next: 'mysql' | 'pg' | 'backup') => {
-    setEngine(next)
-    if (next !== 'backup') void loadData(next)
-  }
-  const installDb = async (kind: 'mysql' | 'mariadb') => {
-    setInstallingDb(kind)
-    try {
-      const result = await api.post('/dbmgr/install-' + kind, {}, { timeout: 1500000 }) as { message?: string }
-      toast.success(result?.message || '安装完成')
-      const status = await loadStatus()
-      await loadCfg()
-      await loadData('mysql', status)
-    } finally { setInstallingDb(false) }
-  }
-
-  // repairMysql 一键修复 MySQL root 认证（Error 1045/1698）：经 unix socket 免密通道
-  // 设 root 密码并写入面板连接配置。适用软件商店/系统包安装的 MySQL 或密码被外部改动。
+  const [installing, setInstalling] = useState<string | null>(null)
   const [repairing, setRepairing] = useState(false)
+  const [connOpen, setConnOpen] = useState(false)
+  const [connEngine, setConnEngine] = useState<DbEngine>('mysql')
+  const [uninstallOpen, setUninstallOpen] = useState(false)
+  const [uninstallEngine, setUninstallEngine] = useState<DbEngine>('mysql')
+
+  const [dbDialogOpen, setDbDialogOpen] = useState(false)
+  const [userDialogOpen, setUserDialogOpen] = useState(false)
+  const [pwdTarget, setPwdTarget] = useState<UserRef | null>(null)
+  const [grantTarget, setGrantTarget] = useState<{ engine: DbEngine; user: string; host: string; db: string; lockedUser: boolean } | null>(null)
+
+  const [backups, setBackups] = useState<BackupFile[]>([])
+  const [backupsLoading, setBackupsLoading] = useState(false)
+  const [backingUpDb, setBackingUpDb] = useState<string | null>(null)
+  const [restoreTarget, setRestoreTarget] = useState<BackupFile | null>(null)
+
+  const [schedules, setSchedules] = useState<ScheduleItem[]>([])
+  const [schedulesLoading, setSchedulesLoading] = useState(false)
+  const [scheduleDialog, setScheduleDialog] = useState<{ open: boolean; editing: ScheduleItem | null; preset?: { engine: DbEngine; database: string } }>({ open: false, editing: null })
+
+  const loadConfig = useCallback(async () => {
+    const cfg = await api.get('/dbmgr/config', { silent: true }) as { mysql?: Partial<DBConfig>; pg?: Partial<DBConfig> }
+    const mergedMysql = { ...mysqlRef.current.mysql, ...cfg.mysql }
+    const mergedPg = { ...mysqlRef.current.pg, ...cfg.pg }
+    setMySQL(mergedMysql)
+    setPG(mergedPg)
+    return { mysql: mergedMysql, pg: mergedPg }
+  }, [])
+
+  const refreshEngine = useCallback(async (engine: DbEngine, withConfig = false) => {
+    const seq = ++seqRef.current[engine]
+    setDataLoading((cur) => ({ ...cur, [engine]: true }))
+    try {
+      if (withConfig) await loadConfig()
+      const ov = await api.get('/dbmgr/overview', { params: { engine }, silent: true }) as EngineOverview
+      if (seq !== seqRef.current[engine]) return
+      setOverview((cur) => ({ ...cur, [engine]: ov }))
+      if (!ov.connected) return
+      if (engine === 'mysql') {
+        const [dbs, users] = await Promise.all([
+          api.get('/dbmgr/mysql/databases', { silent: true }) as Promise<MysqlDBInfo[]>,
+          api.get('/dbmgr/mysql/users', { silent: true }) as Promise<MysqlUser[]>
+        ])
+        if (seq !== seqRef.current[engine]) return
+        setMySQLData({ dbs: dbs || [], users: users || [] })
+      } else {
+        const [dbs, users] = await Promise.all([
+          api.get('/dbmgr/pg/databases', { silent: true }) as Promise<PgDBInfo[]>,
+          api.get('/dbmgr/pg/users', { silent: true }) as Promise<PgUser[]>
+        ])
+        if (seq !== seqRef.current[engine]) return
+        setPGData({ dbs: dbs || [], users: users || [] })
+      }
+    } catch (err) {
+      if (seq !== seqRef.current[engine]) return
+      setOverview((cur) => ({ ...cur, [engine]: { engine, listening: false, connected: false, addr: '', error: errMsg(err, '连接数据库失败') } }))
+    } finally {
+      if (seq === seqRef.current[engine]) setDataLoading((cur) => ({ ...cur, [engine]: false }))
+    }
+  }, [loadConfig])
+
+  const loadBackups = useCallback(async () => {
+    setBackupsLoading(true)
+    try { setBackups((await api.get('/dbmgr/backup/list', { silent: true }) as BackupFile[]) || []) }
+    catch { /* 列表加载失败由拦截器或手动刷新反馈 */ }
+    finally { setBackupsLoading(false) }
+  }, [])
+
+  const loadSchedules = useCallback(async () => {
+    setSchedulesLoading(true)
+    try {
+      const all = (await api.get('/tasks', { silent: true }) as RawCronTask[]) || []
+      setSchedules(all.map(parseBackupTask).filter((x): x is ScheduleItem => x !== null))
+    } catch { /* 忽略静默加载失败 */ } finally { setSchedulesLoading(false) }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshEngine('mysql', true)
+      void refreshEngine('pg')
+      void loadBackups()
+      void loadSchedules()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [refreshEngine, loadBackups, loadSchedules])
+
+  const changeTab = (next: PageTab) => {
+    setTab(next)
+    if (page) void page.replaceQuery({ ...page.route.query, engine: next })
+    if (next !== 'backup') {
+      void refreshEngine(next)
+      void loadConfig()
+    } else {
+      void loadBackups()
+      void loadSchedules()
+      void refreshEngine('mysql')
+      void refreshEngine('pg')
+    }
+  }
+
+  const saveConfig = async (engine: DbEngine, cfg: DBConfig) => {
+    if (engine === 'mysql') {
+      await api.post('/dbmgr/mysql-config', cfg)
+      setMySQL(cfg)
+    } else {
+      await api.post('/dbmgr/pg-config', cfg)
+      setPG(cfg)
+    }
+    toast.success('连接配置已保存')
+    await refreshEngine(engine)
+  }
+
+  const testConnection = async (engine: DbEngine, cfg: DBConfig) => {
+    try {
+      return await api.post('/dbmgr/test', { engine, config: cfg }, { silent: true }) as { ok: boolean; latency_ms: number; version?: string }
+    } catch (err) {
+      throw new Error(errMsg(err, '连接失败'))
+    }
+  }
+
   const repairMysql = async () => {
     setRepairing(true)
     try {
       const result = await api.post('/dbmgr/mysql-repair', {}) as { message?: string }
       toast.success(result?.message || 'root 认证已修复')
-      const status = await loadStatus()
-      await loadCfg()
-      await loadData('mysql', status)
+      const cfg = await loadConfig()
+      await refreshEngine('mysql')
+      return cfg.mysql
     } finally { setRepairing(false) }
   }
-  const uninstallDb = async (selected: 'mysql' | 'postgresql') => {
-    const label = selected === 'mysql' ? 'MySQL/MariaDB' : 'PostgreSQL'
-    try { await confirmBox({ title: '卸载服务', content: `确认卸载 ${label} 服务？数据库管理功能将不可用。`, danger: true }) } catch { return }
-    let removeData = false
+
+  const installDb = async (kind: 'mysql' | 'mariadb' | 'postgresql') => {
+    setInstalling(kind)
     try {
-      await confirmBox({ title: '删除数据', content: '是否同时删除数据目录（/var/lib 下全部库文件，不可恢复）？', okText: '删除数据', cancelText: '保留数据', danger: true })
-      removeData = true
-    } catch { removeData = false }
-    setInstallingDb('uninstall')
+      const engine: DbEngine = kind === 'postgresql' ? 'pg' : 'mysql'
+      const result = await api.post('/dbmgr/install-' + kind, {}, { timeout: 1500000 }) as { message?: string }
+      toast.success(result?.message || '安装完成')
+      await loadConfig()
+      await refreshEngine(engine)
+      void refreshEngine('mysql')
+    } finally { setInstalling(null) }
+  }
+
+  const uninstallDb = async (engine: DbEngine, removeData: boolean) => {
+    setInstalling('uninstall')
     try {
-      const result = await api.post('/dbmgr/uninstall', { engine: selected, remove_data: removeData }, { timeout: 620000 }) as { message?: string }
+      const kind = engine === 'mysql' ? 'mysql' : 'postgresql'
+      const result = await api.post('/dbmgr/uninstall', { engine: kind, remove_data: removeData }, { timeout: 620000 }) as { message?: string }
       toast.success(result?.message || '卸载完成')
-      const status = await loadStatus()
-      await loadCfg()
-      await loadData(selected === 'mysql' ? 'mysql' : 'pg', status)
-    } finally { setInstallingDb(false) }
+      await loadConfig()
+      await refreshEngine(engine)
+    } finally { setInstalling(null) }
   }
 
-  const ask = async (title: string, content: string, value = ''): Promise<string | null> => {
-    try { return (await promptBox({ title, content, value })).value } catch { return null }
-  }
-  const askPwd = async (): Promise<string | null> => {
-    try { return (await promptBox({ title: '创建用户', content: '输入密码（至少 6 位）', type: 'password' })).value } catch { return null }
-  }
-  const createDb = async (selected: DbEngine) => {
-    const name = await ask('创建数据库', '输入数据库名（字母数字下划线）')
-    if (!name) return
-    await api.post(`/dbmgr/${selected}/databases`, { name })
-    toast.success('已创建')
-    void loadData(selected)
-  }
-  const dropDb = async (selected: DbEngine, name: string) => {
-    try { await confirmBox({ title: '高危操作', content: `确认删除数据库「${name}」？数据不可恢复！`, danger: true }) } catch { return }
-    await api.delete(`/dbmgr/${selected}/databases/${encodeURIComponent(name)}`)
-    void loadData(selected)
-  }
-  const createUser = async (selected: DbEngine) => {
-    const name = await ask('创建用户', selected === 'mysql' ? '输入用户名' : '输入角色名')
-    if (!name) return
-    const password = await askPwd()
-    if (!password) return
-    if (selected === 'mysql') {
-      const host = await ask('访问主机', '允许连接的主机（% 为任意）', '%')
-      if (host == null) return
-      await api.post('/dbmgr/mysql/users', { name, host, password })
-    } else await api.post('/dbmgr/pg/users', { name, password })
-    toast.success('已创建')
-    void loadData(selected)
-  }
-  const dropUser = async (selected: DbEngine, row: string | MySQLUser) => {
-    const label = selected === 'mysql' ? `${(row as MySQLUser).user}@${(row as MySQLUser).host}` : String(row)
-    try { await confirmBox({ title: '确认', content: `确认删除用户「${label}」？`, danger: true }) } catch { return }
-    if (selected === 'mysql') {
-      const user = row as MySQLUser
-      // host 常见 %（任意主机），裸 % 进路径是非法编码、HTTP/2 直接断流报 Network Error，必须 encodeURIComponent
-      await api.delete(`/dbmgr/mysql/users/${encodeURIComponent(user.user)}/${encodeURIComponent(user.host)}`)
-    } else await api.delete(`/dbmgr/pg/users/${encodeURIComponent(String(row))}`)
-    void loadData(selected)
-  }
-  const grant = async (selected: DbEngine) => {
-    const user = await ask('授权', '输入用户名')
-    if (!user) return
-    const db = await ask('授权', '输入数据库名')
-    if (!db) return
-    if (selected === 'mysql') {
-      const host = await ask('用户主机', '用户的主机（如 % 或 localhost）', '%')
-      if (host == null) return
-      await api.post('/dbmgr/mysql/grant', { user, host, db })
-    } else await api.post('/dbmgr/pg/grant', { user, db })
-    toast.success('已授权')
+  const createDb = async (engine: DbEngine, input: { name: string; charset: string; collation: string; owner: string }) => {
+    if (engine === 'mysql') {
+      await api.post('/dbmgr/mysql/databases', { name: input.name, charset: input.charset, collation: input.collation })
+    } else {
+      await api.post('/dbmgr/pg/databases', { name: input.name, owner: input.owner || undefined })
+    }
+    toast.success(`数据库「${input.name}」已创建`)
+    await refreshEngine(engine)
   }
 
-  useEffect(() => {
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      void loadBackups()
-      void (async () => {
-        const status = await loadStatus()
-        if (cancelled) return
-        await loadCfg()
-        if (cancelled) return
-        await loadData('mysql', status)
-      })()
-    }, 0)
-    return () => { cancelled = true; window.clearTimeout(timer) }
-    // 初始化仅执行一次；后续状态变更由显式操作触发对应加载函数。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const dropDb = async (engine: DbEngine, name: string) => {
+    const extra = engine === 'pg' ? '（将先断开该库现有连接后删除）' : ''
+    try {
+      await confirmBox({ title: '删除数据库', content: `确认永久删除数据库「${name}」${extra}？库内全部数据不可恢复，建议先备份！`, okText: '永久删除', danger: true })
+    } catch { return }
+    await api.delete(`/dbmgr/${engine}/databases/${encodeURIComponent(name)}`)
+    toast.success(`已删除数据库「${name}」`)
+    await refreshEngine(engine)
+  }
+
+  const createUser = async (engine: DbEngine, input: CreateUserInput) => {
+    if (engine === 'mysql') {
+      await api.post('/dbmgr/mysql/users', { name: input.name, host: input.host, password: input.password, db: input.db || undefined, preset: input.preset })
+    } else {
+      await api.post('/dbmgr/pg/users', { name: input.name, password: input.password, superuser: input.superuser, createdb: input.createdb })
+      if (input.db) await api.post('/dbmgr/pg/grant', { user: input.name, db: input.db, preset: input.preset })
+    }
+    toast.success(`用户「${input.name}」已创建`)
+    await refreshEngine(engine)
+  }
+
+  const changePassword = async (target: UserRef, password: string) => {
+    if (target.engine === 'mysql') {
+      const res = await api.post('/dbmgr/mysql/users/password', { name: target.name, host: target.host || '%', password }) as { config_updated?: boolean }
+      toast.success(res.config_updated ? '密码已修改，并已同步更新面板连接配置' : '密码已修改')
+      if (res.config_updated) await loadConfig()
+    } else {
+      const res = await api.post('/dbmgr/pg/users/password', { name: target.name, password }) as { config_updated?: boolean }
+      toast.success(res.config_updated ? '密码已修改，并已同步更新面板连接配置' : '密码已修改')
+      if (res.config_updated) await loadConfig()
+    }
+  }
+
+  const fetchMysqlGrants = useCallback(async (user: string, host: string) => {
+    return await api.get('/dbmgr/mysql/grants', { params: { user, host }, silent: true }) as { grants: string[]; scopes: GrantScope[] }
   }, [])
 
-  const svc = engine === 'mysql'
-    ? { tone: mysqlMissing ? 'warn' as const : 'ok' as const, label: mysqlMissing ? 'MySQL / MariaDB 未运行' : 'MySQL / MariaDB 已就绪' }
-    : engine === 'pg'
-      ? { tone: pgMissing ? 'warn' as const : 'ok' as const, label: pgMissing ? 'PostgreSQL 未运行' : 'PostgreSQL 已就绪' }
-      : { tone: 'neutral' as const, label: `${backupFiles.length} 个备份文件` }
+  const submitGrant = async (engine: DbEngine, input: GrantInput) => {
+    if (engine === 'mysql') {
+      await api.post('/dbmgr/mysql/grant', { user: input.user, host: input.host, db: input.db, preset: input.preset })
+    } else {
+      await api.post('/dbmgr/pg/grant', { user: input.user, db: input.db, preset: input.preset })
+    }
+    toast.success('权限已授予')
+    await refreshEngine(engine)
+  }
+
+  const revokeGrant = async (input: { user: string; host: string; db: string }) => {
+    await api.post('/dbmgr/mysql/revoke', input)
+    toast.success('已收回该范围权限')
+  }
+
+  const dropUser = async (engine: DbEngine, name: string, host = '%') => {
+    const label = engine === 'mysql' ? `${name}@${host}` : name
+    try {
+      await confirmBox({ title: '删除用户', content: `确认删除用户「${label}」？其持有的授权将一并失效。`, okText: '删除用户', danger: true })
+    } catch { return }
+    if (engine === 'mysql') {
+      await api.delete(`/dbmgr/mysql/users/${encodeURIComponent(name)}/${encodeURIComponent(host)}`)
+    } else {
+      await api.delete(`/dbmgr/pg/users/${encodeURIComponent(name)}`)
+    }
+    toast.success(`已删除「${label}」`)
+    await refreshEngine(engine)
+  }
+
+  const runBackup = async (engine: DbEngine, database: string) => {
+    if (!database) { toast.warning('请选择要备份的数据库'); return }
+    setBackingUpDb(`${engine}:${database}`)
+    try {
+      const result = await api.post('/dbmgr/backup', { engine, database }, { timeout: 1500000 }) as { file?: string }
+      toast.success('备份完成：' + (result.file || ''))
+      await loadBackups()
+    } finally { setBackingUpDb(null) }
+  }
+
+  const downloadBackup = (row: BackupFile) => window.open('/api/dbmgr/backup/download?file=' + encodeURIComponent(row.file))
+
+  const deleteBackup = async (row: BackupFile) => {
+    try { await confirmBox({ title: '删除备份文件', content: `确认删除备份「${row.file}」？`, okText: '删除', danger: true }) } catch { return }
+    await api.delete('/dbmgr/backup', { params: { file: row.file } })
+    toast.success('备份已删除')
+    await loadBackups()
+  }
+
+  const confirmRestore = async (row: BackupFile) => {
+    await api.post('/dbmgr/backup/restore', { file: row.file, force: true }, { timeout: 1500000 })
+    toast.success('数据库恢复完成')
+    await refreshEngine(row.engine === 'pg' ? 'pg' : 'mysql')
+  }
+
+  const saveSchedule = async (input: ScheduleInput) => {
+    const params = JSON.stringify({ engine: input.engine, database: input.database, keep: input.keep })
+    const editing = scheduleDialog.editing
+    if (input.id > 0 && editing) {
+      await api.put(`/tasks/${input.id}`, {
+        ...editing.raw,
+        name: input.name || defaultScheduleName(input.engine, input.database),
+        type: 'backup_db',
+        spec: input.spec,
+        command: '',
+        params,
+        timeout_sec: editing.raw.timeout_sec ?? 0,
+        concurrent: editing.raw.concurrent ?? false,
+        notify_fail: editing.raw.notify_fail ?? 0
+      })
+      toast.success('定时备份计划已更新')
+    } else {
+      await api.post('/tasks', {
+        name: input.name || defaultScheduleName(input.engine, input.database),
+        type: 'backup_db',
+        spec: input.spec,
+        command: '',
+        params,
+        timeout_sec: 0,
+        concurrent: false,
+        notify_fail: 0,
+        enabled: true
+      })
+      toast.success('定时备份计划已创建并启用')
+    }
+    await loadSchedules()
+  }
+
+  const toggleSchedule = async (row: ScheduleItem) => {
+    await api.post(`/tasks/${row.id}/toggle`)
+    await loadSchedules()
+  }
+
+  const runSchedule = async (row: ScheduleItem) => {
+    await api.post(`/tasks/${row.id}/run`)
+    toast.info(`已触发「${row.name}」，稍后刷新查看结果`)
+    window.setTimeout(() => { void loadSchedules(); void loadBackups() }, 4000)
+  }
+
+  const removeSchedule = async (row: ScheduleItem) => {
+    try { await confirmBox({ title: '删除定时备份', content: `确认删除定时任务「${row.name}」？已生成的备份文件不会被删除。`, okText: '删除', danger: true }) } catch { return }
+    await api.delete(`/tasks/${row.id}`)
+    toast.success('定时计划已删除')
+    await loadSchedules()
+  }
+
+  const copyText = (text: string, tip = '已复制') => {
+    void navigator.clipboard?.writeText(text).then(() => toast.success(tip))
+  }
+
+  const activeEngine: DbEngine = tab === 'pg' ? 'pg' : 'mysql'
+  const activeOverview = tab === 'backup' ? undefined : overview[activeEngine]
 
   return {
-    engine, changeEngine, mysql, setMySQL, pg, setPG, mysqlData, pgData, dataLoading, svc, mysqlMissing, pgMissing, probeError, openConfig, installingDb,
-    backupDb, setBackupDb, backupFiles, backupRunning, bkLoading, runBackup, loadBackups, downloadBackup, deleteBackup,
-    saveCfg, testConn, loadData, installDb, uninstallDb, createDb, dropDb, createUser, dropUser, grant, repairing, repairMysql
+    tab, changeTab, subTab, setSubTab, activeEngine, activeOverview, overview,
+    mysql, pg, dataLoading,
+    mysqlData, pgData, refreshEngine, saveConfig, testConnection,
+    installing, installDb, uninstallDb, uninstallOpen, setUninstallOpen, openUninstall: (engine: DbEngine) => { setUninstallEngine(engine); setUninstallOpen(true) }, uninstallEngine,
+    repairing, repairMysql,
+    connOpen, setConnOpen, connEngine, openConnection: (engine: DbEngine) => { setConnEngine(engine); setConnOpen(true) },
+    dbDialogOpen, setDbDialogOpen, createDb,
+    userDialogOpen, setUserDialogOpen, createUser,
+    pwdTarget, setPwdTarget, changePassword,
+    grantTarget, setGrantTarget, fetchMysqlGrants, submitGrant, revokeGrant,
+    dropDb, dropUser,
+    backups, backupsLoading, backingUpDb, runBackup, downloadBackup, deleteBackup, restoreTarget, setRestoreTarget, confirmRestore,
+    schedules, schedulesLoading, scheduleDialog, setScheduleDialog, saveSchedule, toggleSchedule, runSchedule, removeSchedule, loadBackups, loadSchedules,
+    copyText
   }
 }

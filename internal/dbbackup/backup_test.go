@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,16 @@ func TestParse(t *testing.T) {
 		if _, ok := Parse(s); ok {
 			t.Errorf("accepted %s", s)
 		}
+	}
+}
+
+func TestMysqlDumpScript(t *testing.T) {
+	s := mysqlDumpScript("127.0.0.1", 3306, "root", "p'w", "shop", "/tmp/x.sql.gz")
+	if !strings.Contains(s, `--set-gtid-purged=OFF`) || !strings.Contains(s, `--no-tablespaces`) {
+		t.Fatalf("missing capability flags in script: %s", s)
+	}
+	if !strings.Contains(s, "export MYSQL_PWD='p'\\''w'") {
+		t.Fatalf("password not shell-quoted: %s", s)
 	}
 }
 

@@ -83,6 +83,14 @@ func Parse(name string) (File, bool) {
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
+func mysqlDumpScript(host string, port int, user, password, database, tmp string) string {
+	return "set -o pipefail\nexport MYSQL_PWD=" + quote(password) + "\n" +
+		"GTID_OPT=\"\"\nif mysqldump --help 2>/dev/null | grep -q -- \"--set-gtid-purged\"; then GTID_OPT=\"--set-gtid-purged=OFF\"; fi\n" +
+		"TSPACE_OPT=\"\"\nif mysqldump --help 2>/dev/null | grep -q -- \"--no-tablespaces\"; then TSPACE_OPT=\"--no-tablespaces\"; fi\n" +
+		fmt.Sprintf("mysqldump -h %s -P %d -u %s --single-transaction --routines $GTID_OPT $TSPACE_OPT --databases %s | gzip > %s",
+			quote(host), port, quote(user), quote(database), quote(tmp))
+}
+
 func Create(ctx context.Context, db *gorm.DB, dir string, req Request) (File, error) {
 	return publish(ctx, dir, req, time.Now(), func(ctx context.Context, tmp string) error {
 		var cfg struct {
@@ -110,8 +118,7 @@ func Create(ctx context.Context, db *gorm.DB, dir string, req Request) (File, er
 			if cfg.User == "" {
 				cfg.User = "root"
 			}
-			script = fmt.Sprintf("set -o pipefail\nexport MYSQL_PWD=%s\nmysqldump -h %s -P %d -u %s --single-transaction --routines --databases %s | gzip > %s",
-				quote(cfg.Password), quote(cfg.Host), cfg.Port, quote(cfg.User), quote(req.Database), quote(tmp))
+			script = mysqlDumpScript(cfg.Host, cfg.Port, cfg.User, cfg.Password, req.Database, tmp)
 		} else {
 			if cfg.Port == 0 {
 				cfg.Port = 5432
