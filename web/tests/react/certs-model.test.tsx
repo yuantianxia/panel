@@ -279,3 +279,110 @@ describe('立即续期与自动续期徽标', () => {
     expect(issuePhase(130, false)).toContain('CA 签发')
   })
 })
+
+describe('ACME 配置管理（服务端加密存储与签发复用）', () => {
+  it('应用已保存的自定义 Google 中继配置后，留空密文即可携带 profile_id 签发', async () => {
+    const savedProfile = {
+      id: 11,
+      name: 'Google 中继生产',
+      ca: 'custom',
+      ca_dir: 'https://acme.hanyuxin.cv/google',
+      email: 'ops@example.com',
+      eab_kid: 'kid-123',
+      has_eab_hmac: true,
+      has_relay_token: true,
+      default_challenge: 'http01',
+      default_dns_account_id: 0,
+      staging: false,
+      is_default: true
+    }
+    apiMock.get.mockImplementation((url: string) => {
+      if (url === '/certs/acme-profiles') return [savedProfile]
+      if (url === '/certs/cas') return [
+        { id: 'letsencrypt', name: "Let's Encrypt", has_staging: true },
+        { id: 'custom', name: '自定义 ACME 目录', eab: true }
+      ]
+      return defaultGet(url)
+    })
+
+    const result = await openDrawer()
+    expect(result.current.activeProfileId).toBe(11)
+    expect(result.current.issue.ca).toBe('custom')
+    expect(result.current.issue.ca_dir).toBe('https://acme.hanyuxin.cv/google')
+    expect(result.current.issue.eab_hmac).toBe('')
+    expect(result.current.issue.google_relay_token).toBe('')
+
+    act(() => { result.current.updateIssue('domains', 'app.example.com') })
+    await act(async () => { await result.current.doIssue() })
+
+    const issueCall = apiMock.post.mock.calls.find(([url]) => url === '/certs/issue')
+    expect(issueCall).toBeTruthy()
+    expect(issueCall?.[1]).toMatchObject({
+      profile_id: 11,
+      ca: 'custom',
+      ca_dir: 'https://acme.hanyuxin.cv/google',
+      eab_kid: 'kid-123'
+    })
+    expect(issueCall?.[1].eab_hmac || '').toBe('')
+    expect(issueCall?.[1].google_relay_token || '').toBe('')
+  })
+
+  it('从申请表单保存为新 ACME 配置并触发目录连通测试', async () => {
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === '/certs/acme-profiles/probe') {
+        return Promise.resolve({ ok: true, latency_ms: 42, external_account_required: true })
+      }
+      if (url === '/certs/acme-profiles') {
+        return Promise.resolve({ id: 21, name: '内网 step-ca', ca: 'custom', ca_dir: 'https://ca.internal/directory' })
+      }
+      return Promise.resolve({})
+    })
+    const result = await openDrawer()
+    act(() => {
+      result.current.updateIssue('ca', 'custom')
+      result.current.updateIssue('ca_dir', 'https://ca.internal/directory')
+      result.current.updateIssue('email', 'sec@example.com')
+      result.current.updateIssue('eab_kid', 'k1')
+      result.current.updateIssue('eab_hmac', 'secret-hmac')
+    })
+    await act(async () => { await result.current.probeCurrentDirectory() })
+    expect(result.current.probeResult).toMatchObject({ ok: true, latency_ms: 42, external_account_required: true })
+
+    act(() => { result.current.openSaveCurrentAsProfile() })
+    expect(result.current.profileDlg).toBe(true)
+    act(() => { result.current.updateProfileDraft('name', '内网 step-ca') })
+    await act(async () => { await result.current.submitProfile() })
+
+    const createCall = apiMock.post.mock.calls.find(([url]) => url === '/certs/acme-profiles')
+    expect(createCall?.[1]).toMatchObject({
+      name: '内网 step-ca',
+      ca: 'custom',
+      ca_dir: 'https://ca.internal/directory',
+      email: 'sec@example.com',
+      eab_kid: 'k1',
+      eab_hmac: 'secret-hmac'
+    })
+  })
+
+  it('一键迁移旧版 localStorage 自定义 ACME 目录并清空旧缓存', async () => {
+    window.localStorage.setItem('wm_acme_custom_dirs', JSON.stringify([
+      { dir: 'https://acme.hanyuxin.cv/google', eab_kid: 'old-kid', eab_hmac: 'old-hmac', google_relay_token: 'old-tok' }
+    ]))
+    const { result } = renderHook(() => useCertsModel())
+    await flush()
+    expect(result.current.legacyCustomDirs).toHaveLength(1)
+
+    await act(async () => { await result.current.migrateLegacyCustomDirs() })
+    const createCall = apiMock.post.mock.calls.find(([url]) => url === '/certs/acme-profiles')
+    expect(createCall?.[1]).toMatchObject({
+      ca: 'custom',
+      ca_dir: 'https://acme.hanyuxin.cv/google',
+      eab_kid: 'old-kid',
+      eab_hmac: 'old-hmac',
+      google_relay_token: 'old-tok'
+    })
+    expect(result.current.legacyCustomDirs).toHaveLength(0)
+    expect(window.localStorage.getItem('wm_acme_custom_dirs')).toBe('[]')
+    window.localStorage.removeItem('wm_acme_custom_dirs')
+  })
+})

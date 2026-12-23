@@ -25,3 +25,7 @@ export function usePage(): PageProps {
   if (!value) throw new Error('usePage must be used inside PageProvider')
   return value
 }
+
+export function useOptionalPage(): PageProps | null {
+  return useContext(PageContext)
+}

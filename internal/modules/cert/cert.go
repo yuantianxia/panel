@@ -179,6 +179,7 @@ func New(db *gorm.DB, dataDir string) *Module {
 		slog.Warn("Google ACME 网关令牌加密初始化失败", "err", m.googleRelayKeyErr)
 	}
 	m.http01Probe = m.probeHTTP01Serving
+	m.ensureProfileSchema()
 	return m
 }
 
@@ -209,6 +210,12 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("", m.list)
 	g.GET("/dns-providers", dnsProvidersMeta)
 	g.GET("/cas", casMeta)
+	g.GET("/acme-profiles", m.listAcmeProfiles)
+	g.POST("/acme-profiles", m.createAcmeProfile)
+	g.PUT("/acme-profiles/:id", m.updateAcmeProfile)
+	g.DELETE("/acme-profiles/:id", m.deleteAcmeProfile)
+	g.POST("/acme-profiles/:id/default", m.setDefaultAcmeProfile)
+	g.POST("/acme-profiles/probe", m.probeAcmeDirectory)
 	g.POST("/upload", m.upload)
 	g.POST("/issue", m.issue)
 	g.POST("/issue-account", m.issueAccount)
@@ -1463,8 +1470,9 @@ func (m *Module) issue(c *gin.Context) {
 		Domains          []string          `binding:"required"`
 		Email            string            `binding:"required,email"`
 		Staging          bool              `json:"staging"`
-		CA               string            `json:"ca"`     // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
-		CADir            string            `json:"ca_dir"` // ca=custom 时的 ACME 目录 URL
+		ProfileID        uint              `json:"profile_id"` // 可选：引用已保存的 ACME 配置，缺省凭据从服务端密文读取
+		CA               string            `json:"ca"`         // letsencrypt（默认）| zerossl | google | sslcom | litessl | custom
+		CADir            string            `json:"ca_dir"`     // ca=custom 时的 ACME 目录 URL
 		EABKid           string            `json:"eab_kid"`
 		EABHmac          string            `json:"eab_hmac"`
 		GoogleRelayToken string            `json:"google_relay_token"`
@@ -1478,6 +1486,30 @@ func (m *Module) issue(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
+	}
+	if req.ProfileID > 0 {
+		prof, storedHmac, storedRelay, err := m.resolveProfileSecrets(req.ProfileID, req.CA, req.CADir)
+		if err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+		if prof != nil {
+			if strings.TrimSpace(req.CA) == "" {
+				req.CA = prof.CA
+			}
+			if req.CA == "custom" && strings.TrimSpace(req.CADir) == "" {
+				req.CADir = prof.CADir
+			}
+			if strings.TrimSpace(req.EABKid) == "" && req.CA == prof.CA {
+				req.EABKid = prof.EABKid
+			}
+			if strings.TrimSpace(req.EABHmac) == "" && storedHmac != "" {
+				req.EABHmac = storedHmac
+			}
+			if strings.TrimSpace(req.GoogleRelayToken) == "" && storedRelay != "" {
+				req.GoogleRelayToken = storedRelay
+			}
+		}
 	}
 	caSpec := FindCA(req.CA)
 	effDir, err := effectiveACMEDirectory(caSpec, req.Staging, req.CADir)
@@ -1556,6 +1588,9 @@ func (m *Module) issue(c *gin.Context) {
 	if issueErr != nil {
 		core.Err(c, 500, issueErr.Error())
 		return
+	}
+	if req.ProfileID > 0 {
+		m.touchProfileUsed(req.ProfileID)
 	}
 	core.OK(c, gin.H{"domain": req.Domains[0], "dir": absPath(dir)})
 }

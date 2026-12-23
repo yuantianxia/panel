@@ -25,7 +25,7 @@ export function Input({ value, onChange, error, className, ...props }: InputProp
       aria-describedby={describedBy}
       aria-invalid={invalid}
       aria-required={required}
-      className={error ? 'border-danger ring-danger/20' : className}
+      className={`${className ?? ''}${error ? ' border-danger ring-danger/20' : ''}`.trim() || undefined}
     />
   )
 }
@@ -41,7 +41,7 @@ export function PasswordInput({ value, onChange, error, className, ...props }: I
         error={error}
         type={visible ? 'text' : 'password'}
         autoComplete={props.autoComplete ?? 'new-password'}
-        className={`pr-10 ${className ?? ''}`}
+        className={`w-full pr-10 ${className ?? ''}`}
       />
       <button
         type="button"
