@@ -144,3 +144,32 @@ export function isBuiltinPgUser(name: string): boolean {
 export function engineLabel(engine: string): string {
   return engine === 'pg' ? 'PostgreSQL' : 'MySQL'
 }
+
+export const DEFAULT_EXPORT_DIR = '/var/backups/clupanel'
+export const EXPORT_STORAGE_KEY = 'clupanel.db.exportDir'
+
+export function normalizeExportDir(raw: string): string {
+  return raw.trim().replace(/\/+$/, '') || DEFAULT_EXPORT_DIR
+}
+
+export function exportFolderHref(dir: string): string {
+  return `/files?path=${encodeURIComponent(normalizeExportDir(dir))}`
+}
+
+export function exportDownloadUrl(dir: string, file: string): string {
+  return `/api/dbmgr/export/download?dir=${encodeURIComponent(normalizeExportDir(dir))}&file=${encodeURIComponent(file)}`
+}
+
+export function sqlFileNameError(name: string): string {
+  const n = name.trim()
+  if (!n) return '请选择 SQL 文件'
+  const lower = n.toLowerCase()
+  if (!lower.endsWith('.sql') && !lower.endsWith('.sql.gz')) return '仅支持 .sql 或 .sql.gz 文件'
+  return ''
+}
+
+export function stageUploadName(uploadId: string, originalName: string): string {
+  const base = originalName.split(/[\/]/).pop() || 'import.sql'
+  const clean = base.replace(/[^A-Za-z0-9._-]/g, '_')
+  return `${uploadId}-${clean}`.slice(-180)
+}

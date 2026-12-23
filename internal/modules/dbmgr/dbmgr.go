@@ -152,6 +152,10 @@ func (m *Module) Register(api gin.IRouter) {
 	g.GET("/backup/download", m.backupDownload)
 	g.POST("/backup/restore", m.backupRestore)
 	g.DELETE("/backup", m.backupDelete)
+	g.POST("/export", m.exportCreate)
+	g.GET("/export/list", m.exportList)
+	g.GET("/export/download", m.exportDownload)
+	g.POST("/import", m.importSQL)
 
 	mg := g.Group("/mysql")
 	mg.GET("/databases", m.mysqlList)

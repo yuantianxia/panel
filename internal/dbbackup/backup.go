@@ -83,12 +83,66 @@ func Parse(name string) (File, bool) {
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
-func mysqlDumpScript(host string, port int, user, password, database, tmp string) string {
+func mysqlDumpScript(host string, port int, user, password, database, tmp string, includeCreateDB bool) string {
+	dbArg := quote(database)
+	if includeCreateDB {
+		dbArg = "--databases " + dbArg
+	}
 	return "set -o pipefail\nexport MYSQL_PWD=" + quote(password) + "\n" +
 		"GTID_OPT=\"\"\nif mysqldump --help 2>/dev/null | grep -q -- \"--set-gtid-purged\"; then GTID_OPT=\"--set-gtid-purged=OFF\"; fi\n" +
 		"TSPACE_OPT=\"\"\nif mysqldump --help 2>/dev/null | grep -q -- \"--no-tablespaces\"; then TSPACE_OPT=\"--no-tablespaces\"; fi\n" +
-		fmt.Sprintf("mysqldump -h %s -P %d -u %s --single-transaction --routines $GTID_OPT $TSPACE_OPT --databases %s | gzip > %s",
-			quote(host), port, quote(user), quote(database), quote(tmp))
+		fmt.Sprintf("mysqldump -h %s -P %d -u %s --single-transaction --routines $GTID_OPT $TSPACE_OPT %s | gzip > %s",
+			quote(host), port, quote(user), dbArg, quote(tmp))
+}
+
+// CreateExport 导出单库内容（不含 CREATE DATABASE / USE），便于跨库名导入或恢复到新库。
+func CreateExport(ctx context.Context, db *gorm.DB, dir string, req Request) (File, error) {
+	return publish(ctx, dir, req, time.Now(), func(ctx context.Context, tmp string) error {
+		var cfg struct {
+			Host, User, Password string
+			Port                 int
+			SSLMode              string `json:"ssl_mode"`
+		}
+		key := core.KMysqlCfg
+		if req.Engine == "pg" {
+			key = core.KPgCfg
+		}
+		if raw := core.GetSetting(db, key); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return fmt.Errorf("数据库配置无效: %w", err)
+			}
+		}
+		if cfg.Host == "" {
+			cfg.Host = "127.0.0.1"
+		}
+		var script string
+		if req.Engine == "mysql" {
+			if cfg.Port == 0 {
+				cfg.Port = 3306
+			}
+			if cfg.User == "" {
+				cfg.User = "root"
+			}
+			script = mysqlDumpScript(cfg.Host, cfg.Port, cfg.User, cfg.Password, req.Database, tmp, false)
+		} else {
+			if cfg.Port == 0 {
+				cfg.Port = 5432
+			}
+			if cfg.SSLMode == "" {
+				cfg.SSLMode = "disable"
+			}
+			script = fmt.Sprintf("set -o pipefail\nexport PGPASSWORD=%s\nexport PGSSLMODE=%s\npg_dump -h %s -p %d -U %s -d %s | gzip > %s",
+				quote(cfg.Password), quote(cfg.SSLMode), quote(cfg.Host), cfg.Port, quote(cfg.User), quote(req.Database), quote(tmp))
+		}
+		out, code, err := execx.RunShellContext(ctx, "db:export", script)
+		if err != nil {
+			if len(out) > 600 {
+				out = out[len(out)-600:]
+			}
+			return fmt.Errorf("导出失败(exit %d): %w %s", code, err, strings.TrimSpace(out))
+		}
+		return nil
+	})
 }
 
 func Create(ctx context.Context, db *gorm.DB, dir string, req Request) (File, error) {
@@ -118,7 +172,7 @@ func Create(ctx context.Context, db *gorm.DB, dir string, req Request) (File, er
 			if cfg.User == "" {
 				cfg.User = "root"
 			}
-			script = mysqlDumpScript(cfg.Host, cfg.Port, cfg.User, cfg.Password, req.Database, tmp)
+			script = mysqlDumpScript(cfg.Host, cfg.Port, cfg.User, cfg.Password, req.Database, tmp, true)
 		} else {
 			if cfg.Port == 0 {
 				cfg.Port = 5432

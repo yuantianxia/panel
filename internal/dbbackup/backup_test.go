@@ -27,12 +27,16 @@ func TestParse(t *testing.T) {
 }
 
 func TestMysqlDumpScript(t *testing.T) {
-	s := mysqlDumpScript("127.0.0.1", 3306, "root", "p'w", "shop", "/tmp/x.sql.gz")
-	if !strings.Contains(s, `--set-gtid-purged=OFF`) || !strings.Contains(s, `--no-tablespaces`) {
+	s := mysqlDumpScript("127.0.0.1", 3306, "root", "p'w", "shop", "/tmp/x.sql.gz", true)
+	if !strings.Contains(s, `--set-gtid-purged=OFF`) || !strings.Contains(s, `--no-tablespaces`) || !strings.Contains(s, "--databases 'shop'") {
 		t.Fatalf("missing capability flags in script: %s", s)
 	}
 	if !strings.Contains(s, "export MYSQL_PWD='p'\\''w'") {
 		t.Fatalf("password not shell-quoted: %s", s)
+	}
+	exp := mysqlDumpScript("127.0.0.1", 3306, "root", "p'w", "shop", "/tmp/x.sql.gz", false)
+	if strings.Contains(exp, "--databases") || !strings.Contains(exp, "$TSPACE_OPT 'shop'") {
+		t.Fatalf("export script must not include CREATE DATABASE/USE: %s", exp)
 	}
 }
 

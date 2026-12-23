@@ -70,6 +70,13 @@ export interface BackupFile {
   time: string
 }
 
+export interface ExportResult {
+  file: string
+  dir: string
+  size: number
+  time: string
+}
+
 export interface RawCronTask {
   id: number
   name: string

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Switch } from '@heroui/react/switch'
-import { ChevronDown, Copy, Database as DatabaseIcon, HardDriveDownload, KeyRound, Plus, RefreshCw, Settings, ShieldCheck, TriangleAlert, UserPlus } from 'lucide-react'
+import { ChevronDown, Copy, Database as DatabaseIcon, Download, KeyRound, Plus, RefreshCw, Settings, ShieldCheck, TriangleAlert, Upload, UserPlus } from 'lucide-react'
 import { Button, DataTable, DropdownMenu, Input, PageHeader, Panel, Segmented, StatusPill, type DataTableColumn } from '../../components/kit'
 import { useOptionalPage } from '../../app/page'
 import { useDatabasesModel } from './useDatabasesModel'
@@ -12,6 +12,8 @@ import { GrantDialog, PasswordDialog, UserCreateDialog } from './components/User
 import { RestoreDialog, UninstallDialog } from './components/ServiceOpsDialogs'
 import { BackupCenter } from './components/BackupCenter'
 import { ScheduleDialog } from './components/ScheduleDialog'
+import { ExportDialog } from './components/ExportDialog'
+import { ImportDialog } from './components/ImportDialog'
 
 export default function DatabasesPage() {
   const model = useDatabasesModel()
@@ -83,10 +85,11 @@ export default function DatabasesPage() {
     { key: 'tables', header: '表数量', width: 100, align: 'end', cell: (row) => <span className="font-mono">{row.tables}</span> },
     { key: 'size', header: '占用空间', width: 120, align: 'end', cell: (row) => <span className="font-mono">{fmtSize(row.size_bytes)}</span> },
     {
-      key: 'actions', header: '操作', width: 260, align: 'end',
+      key: 'actions', header: '操作', width: 280, align: 'end',
       cell: (row) => (
         <div className="flex justify-end gap-1">
-          <Button size="sm" type="text" icon={HardDriveDownload} loading={model.backingUpDb === `mysql:${row.name}`} disabled={model.backingUpDb !== null && model.backingUpDb !== `mysql:${row.name}`} onClick={() => void model.runBackup('mysql', row.name)}>备份</Button>
+          <Button size="sm" type="text" icon={Download} onClick={() => model.setExportTarget({ engine: 'mysql', database: row.name })}>导出</Button>
+          <Button size="sm" type="text" icon={Upload} onClick={() => model.setImportTarget({ engine: 'mysql', database: row.name })}>导入</Button>
           <Button size="sm" type="text" icon={ShieldCheck} onClick={() => openGrantForDb(row.name)}>授权</Button>
           <Button size="sm" type="danger-ghost" onClick={() => void model.dropDb('mysql', row.name)}>删除</Button>
         </div>
@@ -109,10 +112,11 @@ export default function DatabasesPage() {
     { key: 'size', header: '占用空间', width: 120, align: 'end', cell: (row) => <span className="font-mono">{fmtSize(row.size_bytes)}</span> },
     { key: 'conn', header: '活跃连接', width: 96, align: 'end', cell: (row) => <span className="font-mono">{row.connections}</span> },
     {
-      key: 'actions', header: '操作', width: 260, align: 'end',
+      key: 'actions', header: '操作', width: 280, align: 'end',
       cell: (row) => (
         <div className="flex justify-end gap-1">
-          <Button size="sm" type="text" icon={HardDriveDownload} loading={model.backingUpDb === `pg:${row.name}`} disabled={model.backingUpDb !== null && model.backingUpDb !== `pg:${row.name}`} onClick={() => void model.runBackup('pg', row.name)}>备份</Button>
+          <Button size="sm" type="text" icon={Download} onClick={() => model.setExportTarget({ engine: 'pg', database: row.name })}>导出</Button>
+          <Button size="sm" type="text" icon={Upload} onClick={() => model.setImportTarget({ engine: 'pg', database: row.name })}>导入</Button>
           <Button size="sm" type="text" icon={ShieldCheck} onClick={() => openGrantForDb(row.name)}>授权</Button>
           {row.name !== 'postgres' ? <Button size="sm" type="danger-ghost" onClick={() => void model.dropDb('pg', row.name)}>删除</Button> : <span className="px-2 text-xs text-muted">系统库</span>}
         </div>
@@ -181,7 +185,7 @@ export default function DatabasesPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="数据库"
-        description="库表与空间概览、用户与权限管理、备份恢复与定时备份"
+        description="库表与空间概览、用户与权限管理、SQL 导入导出（含文件夹直达）、备份恢复与定时备份"
         actions={<Segmented options={[{ label: 'MySQL', value: 'mysql' }, { label: 'PostgreSQL', value: 'pg' }, { label: '备份中心', value: 'backup' }]} value={model.tab} onChange={(v) => model.changeTab(v as 'mysql' | 'pg' | 'backup')} />}
       />
 
@@ -238,6 +242,8 @@ export default function DatabasesPage() {
                 {model.subTab === 'databases' ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="w-56"><Input value={dbQuery} onChange={setDbQuery} placeholder="搜索数据库名…" aria-label="搜索数据库" /></div>
+                    <Button size="sm" icon={Upload} onClick={() => model.setImportTarget({ engine, database: '' })}>导入 SQL</Button>
+                    <Button size="sm" icon={Download} onClick={() => model.setExportTarget({ engine, database: activeDbNames[0] || '' })}>导出</Button>
                     <Button size="sm" type="primary" icon={Plus} onClick={() => model.setDbDialogOpen(true)}>新建数据库</Button>
                   </div>
                 ) : (
@@ -309,6 +315,16 @@ export default function DatabasesPage() {
           pgDbs={pgDbs}
           schedules={model.schedules}
           schedulesLoading={model.schedulesLoading}
+          exportDir={model.exportDir}
+          exportFiles={model.exportFiles}
+          exportFilesLoading={model.exportFilesLoading}
+          onApplyExportDir={model.applyExportDir}
+          onReloadExportFiles={() => void model.loadExportFiles()}
+          onDownloadExport={model.downloadExported}
+          onOpenExportFolder={model.openExportFolder}
+          onImportServerPath={(e, path) => model.setImportTarget({ engine: e, database: '', serverPath: path })}
+          onOpenImport={() => model.setImportTarget({ engine, database: '' })}
+          onOpenExport={() => model.setExportTarget({ engine: model.activeEngine, database: '' })}
           onBackup={(e, db) => void model.runBackup(e, db)}
           onDownload={model.downloadBackup}
           onRestore={(row) => model.setRestoreTarget(row)}
@@ -358,6 +374,23 @@ export default function DatabasesPage() {
       />
       <UninstallDialog open={model.uninstallOpen} engine={model.uninstallEngine} busy={model.installing === 'uninstall'} onClose={() => model.setUninstallOpen(false)} onConfirm={model.uninstallDb} />
       <RestoreDialog target={model.restoreTarget} onClose={() => model.setRestoreTarget(null)} onConfirm={model.confirmRestore} />
+      <ExportDialog
+        target={model.exportTarget}
+        mysqlDbs={mysqlDbs}
+        pgDbs={pgDbs}
+        defaultDir={model.exportDir}
+        onClose={() => model.setExportTarget(null)}
+        onSubmit={model.runExport}
+        onDownload={model.downloadExported}
+        onOpenFolder={model.openExportFolder}
+      />
+      <ImportDialog
+        target={model.importTarget}
+        databases={model.importTarget?.engine === 'pg' ? pgDbs : model.importTarget?.engine === 'mysql' ? mysqlDbs : activeDbNames}
+        backups={model.backups}
+        onClose={() => model.setImportTarget(null)}
+        onSubmit={model.runImport}
+      />
       <ScheduleDialog
         open={model.scheduleDialog.open}
         editing={model.scheduleDialog.editing}

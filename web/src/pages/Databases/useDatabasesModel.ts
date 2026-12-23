@@ -4,10 +4,13 @@ import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
 import { useOptionalPage } from '../../app/page'
 import type {
-  BackupFile, DBConfig, DbEngine, EngineOverview, EngineSubTab, GrantScope, MysqlDBInfo, MysqlUser,
+  BackupFile, DBConfig, DbEngine, EngineOverview, EngineSubTab, ExportResult, GrantScope, MysqlDBInfo, MysqlUser,
   PageTab, PgDBInfo, PgUser, PrivPreset, RawCronTask, ScheduleItem, UserRef
 } from './types'
-import { defaultScheduleName, parseBackupTask } from './utils'
+import {
+  DEFAULT_EXPORT_DIR, EXPORT_STORAGE_KEY, defaultScheduleName, exportDownloadUrl, exportFolderHref,
+  normalizeExportDir, parseBackupTask, stageUploadName
+} from './utils'
 
 const defaultMySQL: DBConfig = { host: '127.0.0.1', port: 3306, user: 'root', password: '' }
 const defaultPG: DBConfig = { host: '127.0.0.1', port: 5432, user: 'postgres', password: '', ssl_mode: 'disable' }
@@ -81,6 +84,16 @@ export function useDatabasesModel() {
   const [schedulesLoading, setSchedulesLoading] = useState(false)
   const [scheduleDialog, setScheduleDialog] = useState<{ open: boolean; editing: ScheduleItem | null; preset?: { engine: DbEngine; database: string } }>({ open: false, editing: null })
 
+  const [exportDir, setExportDirState] = useState<string>(() => {
+    try { return localStorage.getItem(EXPORT_STORAGE_KEY) || DEFAULT_EXPORT_DIR } catch { return DEFAULT_EXPORT_DIR }
+  })
+  const exportDirRef = useRef(exportDir)
+  exportDirRef.current = exportDir
+  const [exportFiles, setExportFiles] = useState<BackupFile[]>([])
+  const [exportFilesLoading, setExportFilesLoading] = useState(false)
+  const [exportTarget, setExportTarget] = useState<{ engine: DbEngine; database: string } | null>(null)
+  const [importTarget, setImportTarget] = useState<{ engine: DbEngine; database: string; serverPath?: string; backupFile?: string } | null>(null)
+
   const loadConfig = useCallback(async () => {
     const cfg = await api.get('/dbmgr/config', { silent: true }) as { mysql?: Partial<DBConfig>; pg?: Partial<DBConfig> }
     const mergedMysql = { ...mysqlRef.current.mysql, ...cfg.mysql }
@@ -137,15 +150,33 @@ export function useDatabasesModel() {
     } catch { /* 忽略静默加载失败 */ } finally { setSchedulesLoading(false) }
   }, [])
 
+  const loadExportFiles = useCallback(async (dir?: string) => {
+    const d = normalizeExportDir(dir ?? exportDirRef.current)
+    setExportFilesLoading(true)
+    try {
+      const res = await api.get('/dbmgr/export/list', { params: { dir: d }, silent: true }) as { files?: BackupFile[] }
+      setExportFiles(res.files || [])
+    } catch { setExportFiles([]) }
+    finally { setExportFilesLoading(false) }
+  }, [])
+
+  const applyExportDir = useCallback((dir: string) => {
+    const clean = normalizeExportDir(dir)
+    setExportDirState(clean)
+    try { localStorage.setItem(EXPORT_STORAGE_KEY, clean) } catch { /* 隐私模式下忽略持久化 */ }
+    void loadExportFiles(clean)
+  }, [loadExportFiles])
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void refreshEngine('mysql', true)
       void refreshEngine('pg')
       void loadBackups()
       void loadSchedules()
+      void loadExportFiles()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [refreshEngine, loadBackups, loadSchedules])
+  }, [refreshEngine, loadBackups, loadSchedules, loadExportFiles])
 
   const changeTab = (next: PageTab) => {
     setTab(next)
@@ -156,6 +187,7 @@ export function useDatabasesModel() {
     } else {
       void loadBackups()
       void loadSchedules()
+      void loadExportFiles()
       void refreshEngine('mysql')
       void refreshEngine('pg')
     }
@@ -371,6 +403,81 @@ export function useDatabasesModel() {
     void navigator.clipboard?.writeText(text).then(() => toast.success(tip))
   }
 
+  const runExport = async (input: { engine: DbEngine; database: string; dir: string }): Promise<ExportResult> => {
+    const dir = normalizeExportDir(input.dir)
+    const res = await api.post('/dbmgr/export', { engine: input.engine, database: input.database, dir }, { timeout: 1500000 }) as ExportResult
+    const result = { ...res, dir: res.dir || dir }
+    applyExportDir(result.dir)
+    await loadBackups()
+    toast.success(`导出完成：${result.file}`)
+    return result
+  }
+
+  const downloadExported = (dir: string, file: string) => {
+    window.open(exportDownloadUrl(dir, file))
+  }
+
+  const openExportFolder = useCallback((dir: string) => {
+    const href = exportFolderHref(dir)
+    if (page) void page.navigate(href)
+    else window.location.href = href
+  }, [page])
+
+  const runImport = async (input: {
+    engine: DbEngine
+    database: string
+    file?: File | null
+    backupFile?: string
+    serverPath?: string
+    createDb: boolean
+    onProgress?: (pct: number, label: string) => void
+  }) => {
+    const onProgress = input.onProgress || (() => {})
+    let uploadedPath: string | undefined
+    if (input.file) {
+      const f = input.file
+      const rawId = (crypto.randomUUID?.() || `${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`).replace(/-/g, '').toLowerCase()
+      const uploadId = rawId.replace(/[^0-9a-f]/g, '0').padEnd(32, '0').slice(0, 32)
+      const name = stageUploadName(uploadId, f.name)
+      const target = `/tmp/${name}`
+      const chunkSize = 5 * 1024 * 1024
+      if (f.size > chunkSize * 4096) throw new Error('上传文件超过 20GB 上限')
+      if (f.size <= 32 * 1024 * 1024) {
+        const form = new FormData()
+        form.append('file', f, name)
+        form.append('path', '/tmp')
+        await api.post('/files/upload', form, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 600000,
+          onUploadProgress: (e) => onProgress(Math.min(80, Math.round(((e.loaded || 0) / (f.size || 1)) * 80)), '正在上传 SQL 文件…')
+        })
+      } else {
+        const total = Math.ceil(f.size / chunkSize)
+        for (let index = 0; index < total; index++) {
+          const blob = f.slice(index * chunkSize, (index + 1) * chunkSize)
+          await api.post(`/files/upload-chunk?path=${encodeURIComponent(target)}&upload_id=${uploadId}&index=${index}&size=${blob.size}`, blob, { headers: { 'Content-Type': 'application/octet-stream' }, timeout: 600000 })
+          onProgress(Math.min(80, Math.round(((index + 1) / total) * 80)), `正在上传分片 ${index + 1}/${total}…`)
+        }
+        await api.post('/files/upload-finish', { path: target, upload_id: uploadId, total, size: f.size }, { timeout: 300000 })
+      }
+      uploadedPath = target
+    }
+    onProgress(88, '正在执行 SQL 导入（大型库可能耗时较长）…')
+    await api.post('/dbmgr/import', {
+      engine: input.engine,
+      database: input.database,
+      file: input.backupFile || undefined,
+      path: uploadedPath || input.serverPath || undefined,
+      create_db: input.createDb,
+      force: true,
+      cleanup: !!uploadedPath
+    }, { timeout: 1800000 })
+    onProgress(100, '导入完成')
+    toast.success(`已导入到数据库「${input.database}」`)
+    await refreshEngine(input.engine)
+    await loadBackups()
+  }
+
   const activeEngine: DbEngine = tab === 'pg' ? 'pg' : 'mysql'
   const activeOverview = tab === 'backup' ? undefined : overview[activeEngine]
 
@@ -388,6 +495,8 @@ export function useDatabasesModel() {
     dropDb, dropUser,
     backups, backupsLoading, backingUpDb, runBackup, downloadBackup, deleteBackup, restoreTarget, setRestoreTarget, confirmRestore,
     schedules, schedulesLoading, scheduleDialog, setScheduleDialog, saveSchedule, toggleSchedule, runSchedule, removeSchedule, loadBackups, loadSchedules,
+    exportDir, applyExportDir, exportFiles, exportFilesLoading, loadExportFiles, exportTarget, setExportTarget, importTarget, setImportTarget,
+    runExport, downloadExported, openExportFolder, runImport,
     copyText
   }
 }
