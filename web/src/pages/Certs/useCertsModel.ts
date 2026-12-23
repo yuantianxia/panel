@@ -43,17 +43,38 @@ export interface IssueForm {
 }
 
 // ---- 自定义 ACME 目录记忆（WEB-06 口径：safe-storage 失败退内存 Map，不引入持久化框架）----
-// wm_acme_custom_dirs：签发成功的自定义目录自动收录为可复用列表（去重、上限 10 条，可手动删除）；
+// wm_acme_custom_dirs：整条配置（目录 URL + 邮箱 + EAB + 网关令牌）收录为可复用列表
+//（去重按目录 URL、上限 10 条，可手动删除），点击条目整条回填后可直接申请；
 // wm_acme_email / wm_acme_ca / wm_acme_cadir：记住上次签发用的邮箱、CA 与目录 URL，重开抽屉免重填。
 const CUSTOM_DIRS_KEY = 'wm_acme_custom_dirs'
 const MAX_CUSTOM_DIRS = 10
 
-function loadCustomDirs(): string[] {
+// SavedCustomDir 一条已保存的自定义目录完整配置；旧版仅存 URL 字符串，加载时兼容为只含目录的条目
+export interface SavedCustomDir {
+  dir: string
+  email?: string
+  eab_kid?: string
+  eab_hmac?: string
+  google_relay_token?: string
+}
+
+function loadCustomDirs(): SavedCustomDir[] {
   try {
     const arr = JSON.parse(safeGetItem(CUSTOM_DIRS_KEY, '[]'))
-    return Array.isArray(arr)
-      ? arr.filter((item): item is string => typeof item === 'string' && !!item.trim()).map((item) => item.trim())
-      : []
+    if (!Array.isArray(arr)) return []
+    const out: SavedCustomDir[] = []
+    for (const item of arr as any[]) {
+      const dir = typeof item === 'string' ? item.trim() : typeof item?.dir === 'string' ? item.dir.trim() : ''
+      if (!dir) continue
+      out.push({
+        dir,
+        email: typeof item?.email === 'string' ? item.email : undefined,
+        eab_kid: typeof item?.eab_kid === 'string' ? item.eab_kid : undefined,
+        eab_hmac: typeof item?.eab_hmac === 'string' ? item.eab_hmac : undefined,
+        google_relay_token: typeof item?.google_relay_token === 'string' ? item.google_relay_token : undefined
+      })
+    }
+    return out
   } catch { return [] }
 }
 
@@ -138,7 +159,7 @@ export function useCertsModel() {
   const [upDlg, setUpDlg] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [issue, setIssue] = useState<IssueForm>(initialIssue)
-  const [customDirs, setCustomDirs] = useState<string[]>(loadCustomDirs)
+  const [customDirs, setCustomDirs] = useState<SavedCustomDir[]>(loadCustomDirs)
   const [dnsProviders, setDnsProviders] = useState<CertDNSProvider[]>([])
   const [dnsAccounts, setDNSAccounts] = useState<DnsAccountRef[]>([])
   const [dnsAccountProviders, setDNSAccountProviders] = useState<Array<{ id: string; name: string }>>([])
@@ -263,9 +284,42 @@ export function useCertsModel() {
   })
   const updateDNSField = (key: string, value: string) => setIssue((current) => ({ ...current, dns_fields: { ...current.dns_fields, [key]: value } }))
 
+  // rememberCustomDir 把一条完整配置收录进本地记忆（按目录 URL 去重、上限 10 条）
+  const rememberCustomDir = (entry: SavedCustomDir) => setCustomDirs((current) => {
+    const next = [...current.filter((item) => item.dir !== entry.dir), entry].slice(-MAX_CUSTOM_DIRS)
+    safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
+    return next
+  })
+
+  // saveCustomDir 手动保存当前填写的自定义目录全部配置（目录/邮箱/EAB/网关令牌），无需等签发成功
+  const saveCustomDir = () => {
+    const dir = issue.ca_dir.trim()
+    if (!dir) return toast.warning('请先填写 ACME 目录 URL')
+    rememberCustomDir({
+      dir,
+      email: issue.email.trim() || undefined,
+      eab_kid: issue.eab_kid.trim() || undefined,
+      eab_hmac: issue.eab_hmac.trim() || undefined,
+      google_relay_token: issue.google_relay_token.trim() || undefined
+    })
+    safeSetItem('wm_acme_cadir', dir)
+    toast.success('已保存该目录的全部配置（含邮箱、EAB 与网关令牌）')
+  }
+
+  // applyCustomDir 点击已保存条目：整条填入（目录/邮箱/EAB/网关令牌），填完可直接申请
+  const applyCustomDir = (entry: SavedCustomDir) => setIssue((current) => ({
+    ...current,
+    ca: 'custom',
+    ca_dir: entry.dir,
+    email: entry.email || current.email,
+    eab_kid: entry.eab_kid || current.eab_kid,
+    eab_hmac: entry.eab_hmac || current.eab_hmac,
+    google_relay_token: isGoogleRelayDirectory(entry.dir) ? (entry.google_relay_token || current.google_relay_token) : ''
+  }))
+
   // removeCustomDir 删除一条已保存的自定义目录（仅本地列表，不影响已签发证书的续期）
   const removeCustomDir = (dir: string) => setCustomDirs((current) => {
-    const next = current.filter((item) => item !== dir)
+    const next = current.filter((item) => item.dir !== dir)
     safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
     return next
   })
@@ -373,16 +427,18 @@ export function useCertsModel() {
           : {})
       }, { timeout: 200000 })
       toast.success('签发成功，证书已加入列表')
-      // 记住本次签发要素：邮箱/CA 恒久记忆；custom 目录 URL 同时收录进可复用列表
+      // 记住本次签发要素：邮箱/CA 恒久记忆；custom 目录把全部配置（含 EAB 与网关令牌）整条收录
       safeSetItem('wm_acme_email', issue.email)
       safeSetItem('wm_acme_ca', issue.ca)
       if (customCA) {
         const dir = issue.ca_dir.trim()
         safeSetItem('wm_acme_cadir', dir)
-        setCustomDirs((current) => {
-          const next = (current.includes(dir) ? current : [...current, dir]).slice(-MAX_CUSTOM_DIRS)
-          safeSetItem(CUSTOM_DIRS_KEY, JSON.stringify(next))
-          return next
+        rememberCustomDir({
+          dir,
+          email: issue.email.trim() || undefined,
+          eab_kid: issue.eab_kid.trim() || undefined,
+          eab_hmac: issue.eab_hmac.trim() || undefined,
+          google_relay_token: issue.google_relay_token.trim() || undefined
         })
       }
       setIssueDialogOpen(false)
@@ -468,7 +524,7 @@ export function useCertsModel() {
 
   return {
     certs, loading, expiringCount, issue, curCA, curDnsFields, isIPCert, isDnsChallenge, challengeOptions, options, needsGoogleRelayToken, requiresEAB,
-    customDirs, removeCustomDir,
+    customDirs, saveCustomDir, applyCustomDir, removeCustomDir,
     dnsAccounts, issueDlg, issuing, issueElapsed, upDlg, uploading, up,
     pf, pfLoading, runPreflight, fillPublicIP,
     deployDlg, deployRow, sites, deploySites, deployForceHTTPS, setDeployForceHTTPS, deploying, deployResults, redeploying,

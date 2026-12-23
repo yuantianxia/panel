@@ -100,16 +100,21 @@ export default function CertsPage() {
           </FormField>
           {model.issue.ca === 'custom' ? (
             <>
-              <FormField label="ACME 目录 URL" help="自建/私有 ACME 服务（step-ca、certify 等）的 directory 地址；服务使用私有 TLS 证书时自动跳过校验；测试环境开关对该目录无效。签发成功后自动保存，下次直接选用。">
-                <Input value={model.issue.ca_dir} onChange={(value) => model.updateIssue('ca_dir', value)} className="font-mono text-xs" placeholder="https://acme.example.com/directory" />
+              <FormField label="ACME 目录 URL" help="自建/私有 ACME 服务（step-ca、certify 等）的 directory 地址；服务使用私有 TLS 证书时自动跳过校验；测试环境开关对该目录无效。点「保存」记住当前全部配置（邮箱、EAB、网关令牌），签发成功后也会自动保存。">
+                <div className="flex items-center gap-2">
+                  <Input value={model.issue.ca_dir} onChange={(value) => model.updateIssue('ca_dir', value)} className="font-mono text-xs" placeholder="https://acme.example.com/directory" />
+                  <Button size="sm" type="text" onClick={model.saveCustomDir}>保存</Button>
+                </div>
               </FormField>
               {!!model.customDirs.length ? (
-                <FormField label="已保存的自定义目录" help="点击填入；删除仅移除本地记忆，不影响已签发证书的自动续期。">
+                <FormField label="已保存的自定义配置" help="点击整条填入（目录、邮箱、EAB、网关令牌），填完即可直接申请；删除仅移除本地记忆，不影响已签发证书的自动续期。">
                   <div className="flex flex-wrap gap-1.5">
-                    {model.customDirs.map((dir) => (
-                      <span key={dir} className="flex items-center gap-1 rounded-md bg-surface-tertiary px-1.5 py-0.5 font-mono text-xs">
-                        <button type="button" className="max-w-72 truncate" title={`填入 ${dir}`} onClick={() => model.updateIssue('ca_dir', dir)}>{dir}</button>
-                        <button type="button" className="text-muted hover:text-danger" title="删除这条记忆" onClick={() => model.removeCustomDir(dir)}>×</button>
+                    {model.customDirs.map((item) => (
+                      <span key={item.dir} className="flex items-center gap-1.5 rounded-md bg-surface-tertiary px-1.5 py-0.5 font-mono text-xs">
+                        <button type="button" className="max-w-72 truncate" title={`填入 ${item.dir} 的全部配置`} onClick={() => model.applyCustomDir(item)}>{item.dir}</button>
+                        {item.eab_kid || item.eab_hmac ? <span className="text-muted">EAB</span> : null}
+                        {item.google_relay_token ? <span className="text-muted">令牌</span> : null}
+                        <button type="button" className="text-muted hover:text-danger" title="删除这条记忆" onClick={() => model.removeCustomDir(item.dir)}>×</button>
                       </span>
                     ))}
                   </div>
