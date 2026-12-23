@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/dl"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/selfcert"
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
@@ -1523,7 +1525,91 @@ type Module struct {
 	// mysqlSetup MySQL/MariaDB 系统包安装完成后的 root 认证引导回调（cmd/server 装配时
 	// 指向 dbmgr.ConfigureMysqlRoot）：发行版默认 root@localhost 走 auth_socket/unix_socket
 	// 免密认证，面板带密码走 TCP 必报 Error 1045——装完必须引导一次并保存连接配置。
-	mysqlSetup func() string
+	mysqlSetup      func() string
+	installations   sync.Map
+	publicIPMu      sync.Mutex
+	publicIPs       []net.IP
+	publicIPChecked time.Time
+}
+
+type installProgress struct {
+	Progress  int    `json:"progress"`
+	Stage     string `json:"stage"`
+	Status    string `json:"status"`
+	updatedAt time.Time
+}
+
+func (m *Module) installProgressInfo(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	value, ok := m.installations.Load(c.Param("token"))
+	if !ok || time.Since(value.(installProgress).updatedAt) > time.Hour {
+		core.OK(c, nil)
+		return
+	}
+	core.OK(c, value)
+}
+
+func isAppPublicIP(ip net.IP) bool {
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	v4 := ip.To4()
+	return v4 == nil || (v4[0] != 0 && !(v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127))
+}
+
+func localLoginURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, false
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return u, strings.EqualFold(host, "localhost") || (ip != nil && !isAppPublicIP(ip))
+}
+
+func replaceLoginHost(u *url.URL, ip net.IP) string {
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(ip.String(), port)
+	} else if ip.To4() == nil {
+		u.Host = "[" + ip.String() + "]"
+	} else {
+		u.Host = ip.String()
+	}
+	return u.String()
+}
+
+func (m *Module) publicLoginURL(c *gin.Context, raw string) string {
+	u, local := localLoginURL(raw)
+	if u == nil {
+		return ""
+	}
+	if !local {
+		return raw
+	}
+	host := (&url.URL{Host: c.Request.Host}).Hostname()
+	if ip := net.ParseIP(host); isAppPublicIP(ip) {
+		return replaceLoginHost(u, ip)
+	}
+	m.publicIPMu.Lock()
+	defer m.publicIPMu.Unlock()
+	if time.Since(m.publicIPChecked) > 5*time.Minute {
+		m.publicIPs = selfcert.PublicIPs()
+		m.publicIPChecked = time.Now()
+	}
+	var ipv6 net.IP
+	for _, ip := range m.publicIPs {
+		if !isAppPublicIP(ip) {
+			continue
+		}
+		if ip.To4() != nil {
+			return replaceLoginHost(u, ip)
+		}
+		ipv6 = ip
+	}
+	if ipv6 != nil {
+		return replaceLoginHost(u, ipv6)
+	}
+	return raw
 }
 
 // SetMySQLSetupHook 注入 MySQL/MariaDB 包安装后的 root 认证引导回调。
@@ -1603,6 +1689,7 @@ func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g.POST("/docker/pull", dockerPull)
 	g.POST("/docker/login", dockerLogin)
 	g.GET("", m.list)
+	g.GET("/install-progress/:token", m.installProgressInfo)
 	rw.GET("/apps/:id/login", m.loginInfo)
 	g.GET("/:id/proxy", m.appProxy)
 	g.POST("/:id/proxy", m.appProxyBind)
@@ -2130,6 +2217,7 @@ func (m *Module) list(c *gin.Context) {
 	items := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
 		status := m.statusText(&r)
+		r.LoginURL = m.publicLoginURL(c, r.LoginURL)
 		items = append(items, gin.H{"app": appView(&r), "status": status})
 	}
 	core.OK(c, items)
@@ -2152,9 +2240,15 @@ func (m *Module) loginInfo(c *gin.Context) {
 	if !ok {
 		return
 	}
+	loginURL := m.publicLoginURL(c, r.LoginURL)
+	var hint string
+	if _, local := localLoginURL(loginURL); local {
+		hint = "未探测到服务器公网 IP，当前显示的是本机或内网地址；请检查服务器公网配置。"
+	}
 	core.OK(c, gin.H{
 		"id": r.ID, "name": r.Name,
-		"login_url": r.LoginURL, "login_user": r.LoginUser, "login_pass": r.LoginPass,
+		"login_url": loginURL, "login_user": r.LoginUser, "login_pass": r.LoginPass,
+		"login_hint": hint,
 	})
 }
 
@@ -2206,14 +2300,13 @@ func (m *Module) statusText(r *AppInst) string {
 }
 
 func (m *Module) install(c *gin.Context) {
-	appDataMu.Lock()
-	defer appDataMu.Unlock()
 	var req struct {
-		AppKey  string            `json:"app_key" binding:"required"`
-		Name    string            `json:"name" binding:"required"`
-		Version string            `json:"version"`
-		Mirror  string            `json:"mirror"`
-		Params  map[string]string `json:"params"`
+		ProgressID string            `json:"progress_id" binding:"omitempty,len=32,hexadecimal"`
+		AppKey     string            `json:"app_key" binding:"required"`
+		Name       string            `json:"name" binding:"required"`
+		Version    string            `json:"version"`
+		Mirror     string            `json:"mirror"`
+		Params     map[string]string `json:"params"`
 		// G5：防火墙自动放行改为安装时可选。缺省 false = 不自动放行公网入站
 		// （仅本机回环可达）；勾选后由 ufw/firewalld 放行映射的宿主端口
 		OpenFirewall bool `json:"open_firewall"`
@@ -2222,6 +2315,34 @@ func (m *Module) install(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
+	progress := installProgress{Stage: "等待安装任务", Status: "running", updatedAt: time.Now()}
+	if req.ProgressID != "" {
+		m.installations.Range(func(key, value any) bool {
+			if time.Since(value.(installProgress).updatedAt) > time.Hour {
+				m.installations.Delete(key)
+			}
+			return true
+		})
+		if _, loaded := m.installations.LoadOrStore(req.ProgressID, progress); loaded {
+			core.Err(c, 400, "安装任务标识重复")
+			return
+		}
+	}
+	report := func(value int, stage string) {
+		progress.Progress, progress.Stage, progress.updatedAt = value, stage, time.Now()
+		if req.ProgressID != "" {
+			m.installations.Store(req.ProgressID, progress)
+		}
+	}
+	defer func() {
+		if progress.Status != "succeeded" {
+			progress.Status = "failed"
+			report(progress.Progress, "安装失败，请查看错误提示后重试")
+		}
+	}()
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
+	report(5, "校验安装参数")
 	if !nameRe.MatchString(req.Name) {
 		core.Err(c, 400, "实例名非法（小写字母数字短横线，3-40 位）")
 		return
@@ -2258,6 +2379,7 @@ func (m *Module) install(c *gin.Context) {
 		}}
 		row.Kind = "compose"
 		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
+		report(20, "拉取镜像并部署 MySQL 容器")
 		s, err := m.installCompose(composeTpl, req.Name, p, mirror)
 		if err != nil {
 			core.Err(c, 500, err.Error())
@@ -2269,6 +2391,7 @@ func (m *Module) install(c *gin.Context) {
 		if applyVersionParam(tpl, req.Version, p) {
 			row.Version = req.Version
 		}
+		report(20, "执行安装脚本（下载、安装与服务配置）")
 		s, info, err := m.installScript(tpl, req.Name, p)
 		if err != nil {
 			core.Err(c, 500, err.Error())
@@ -2282,6 +2405,7 @@ func (m *Module) install(c *gin.Context) {
 		row.Unit, row.AppDir = info["UNIT"], info["DIR"]
 	} else if tpl.Kind == "package" {
 		// 系统包统一走系统镜像源（apt/dnf 当前源）；版本可从系统源内选择 pin 安装（srcID 不再参与）
+		report(20, "更新软件源并安装系统包")
 		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, "auto", p)
 		if err != nil {
 			core.Err(c, 500, err.Error())
@@ -2291,7 +2415,7 @@ func (m *Module) install(c *gin.Context) {
 		row.Binary = unit
 		row.Pkgs = strings.Join(pkgs, " ")
 	} else if tpl.Kind == "native" {
-		s, err := m.installNative(tpl, req.Name, req.Version, p, req.Mirror)
+		s, err := m.installNative(tpl, req.Name, req.Version, p, req.Mirror, report)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
@@ -2308,6 +2432,7 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
+		report(20, "拉取镜像并部署容器")
 		s, err := m.installCompose(tpl, req.Name, p, mirror)
 		if err != nil {
 			core.Err(c, 500, err.Error())
@@ -2345,6 +2470,8 @@ func (m *Module) install(c *gin.Context) {
 		}
 	}
 	row.Version = req.Version
+	report(85, "配置访问地址与防火墙")
+	row.LoginURL = m.publicLoginURL(c, row.LoginURL)
 	// 防火墙放行改为可选（G5）：默认不自动放行公网入站，安装时显式勾选才执行
 	if req.OpenFirewall {
 		if opened, tool := autoOpenAppPorts(tpl.Key, tpl.Kind, p, scriptInfo, composeYAML); len(opened) > 0 {
@@ -2354,10 +2481,13 @@ func (m *Module) install(c *gin.Context) {
 	} else {
 		status += "；未自动放行防火墙端口（如需公网访问请在安装时勾选，或手动在防火墙放行）"
 	}
+	report(95, "保存实例信息")
 	if err := m.db.Create(&row).Error; err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
+	progress.Status = "succeeded"
+	report(100, "安装完成")
 	slog.Info("应用已部署", "app", req.AppKey, "name", req.Name, "kind", tpl.Kind)
 	core.OK(c, gin.H{"app": appView(&row), "status": status})
 }
@@ -2646,10 +2776,11 @@ func writeMissingFiles(dir string, files map[string]string) ([]string, error) {
 	return written, nil
 }
 
-func (m *Module) installNative(tpl *Template, name, version string, p map[string]string, srcID string) (string, error) {
+func (m *Module) installNative(tpl *Template, name, version string, p map[string]string, srcID string, report func(int, string)) (string, error) {
 	if runtime.GOOS != "linux" {
 		return "", fmt.Errorf("原生应用部署仅支持在 Linux 服务器上执行")
 	}
+	report(10, "解析版本与下载源")
 	spec := tpl.Native
 	arch := runtime.GOARCH
 	ra, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
@@ -2673,12 +2804,14 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		return err
 	}
 
+	report(20, "下载发行包并校验完整性")
 	// 1. 下载与校验
 	local := filepath.Join(dir, "download.tmp")
 	if err := downloadNativeArtifact(ra, local, tpl.Key, arch); err != nil {
 		return "", fail(err)
 	}
 
+	report(55, "解压并安装应用文件")
 	// 2. 解压或直接使用（{arch}=goarch，{vendor_arch}=厂商命名，如 Node.js 的 x64）
 	alias := arch
 	if spec.ArchAlias != nil {
@@ -2719,6 +2852,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		return "", fail(err)
 	}
 
+	report(65, "生成应用配置")
 	// 3. 附加目录与配置文件
 	for _, d := range spec.Dirs {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
@@ -2758,6 +2892,7 @@ func (m *Module) installNative(tpl *Template, name, version string, p map[string
 		return "", fail(fmt.Errorf("daemon-reload 失败: %w", err))
 	}
 
+	report(75, "启动服务并检查运行状态")
 	// 5. 启动
 	if out, code, err := execx.Run("appstore", 60*time.Second, "systemctl", "enable", "--now", m.unitName(name)); err != nil {
 		return "", fail(fmt.Errorf("服务启动失败(exit %d): %s", code, tailOf(out)))

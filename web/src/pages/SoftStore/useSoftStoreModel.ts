@@ -84,6 +84,12 @@ export interface PhpExt {
   [key: string]: any
 }
 
+export interface InstallProgress {
+  progress: number
+  stage: string
+  status: 'running' | 'succeeded' | 'failed'
+}
+
 export interface AppInstanceRow {
   app: {
     id: number
@@ -254,7 +260,8 @@ export function useSoftStoreModel() {
   const [loginRow, setLoginRow] = useState<any>(null)
 
   const [dlg, , setDlg] = useRefState(false)
-  const [deploying, , setDeploying] = useRefState(false)
+  const [deploying, deployingRef, setDeploying] = useRefState(false)
+  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null)
   const [cur, curRef, setCur] = useRefState<AppTemplate | null>(null)
   const [instName, setInstName] = useState('')
   const [instSource, setInstSource] = useState('auto')
@@ -699,6 +706,8 @@ export function useSoftStoreModel() {
   const installSeq = useRef(0)
 
   const openInstall = async (t: AppTemplate) => {
+    if (deployingRef.current) return
+    setInstallProgress(null)
     const seq = ++installSeq.current
     setCur(t)
     setInstName(String(t.key || '').replace('custom:', ''))
@@ -732,7 +741,12 @@ export function useSoftStoreModel() {
 
   const setInstParam = (key: string, value: string) => setInstParams((current) => ({ ...current, [key]: value }))
 
+  const changeInstallOpen = (open: boolean) => {
+    if (!deployingRef.current) setDlg(open)
+  }
+
   const deploy = async () => {
+    if (deployingRef.current) return
     const target = curRef.current
     if (!instName) {
       toast.warning('请填写实例名称')
@@ -750,14 +764,37 @@ export function useSoftStoreModel() {
         })
       } catch { return }
     }
+    if (deployingRef.current) return
     setDeploying(true)
+    setInstallProgress({ progress: 0, stage: '提交安装任务', status: 'running' })
+    const progressId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const controller = new AbortController()
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      if (controller.signal.aborted || disposedRef.current) return
+      try {
+        const progress = await api.get<unknown, InstallProgress | null>(`/apps/install-progress/${progressId}`, { silent: true, timeout: 5000, signal: controller.signal })
+        if (controller.signal.aborted || disposedRef.current) return
+        if (progress) {
+          setInstallProgress(progress)
+          if (progress.status !== 'running') return
+        }
+      } catch {
+        if (controller.signal.aborted || disposedRef.current) return
+      }
+      pollTimer = setTimeout(() => void poll(), 1000)
+    }
+    pollTimer = setTimeout(() => void poll(), 500)
     try {
       // package 走系统镜像源（可指定源内版本 pin 安装），无下载源选择
       // G5：防火墙放行改为安装时可选（默认不自动放行公网入站）
       const payload = target?.kind === 'package'
         ? { app_key: target.key, name: instName, version: instVerRef.current, params: { ...instParams }, open_firewall: openFw }
         : { app_key: target?.key, name: instName, version: instVerRef.current, mirror: instSource, params: { ...instParams }, open_firewall: openFw }
-      const d: any = await api.post('/apps', payload, { timeout: 1900000 })
+      const d: any = await api.post('/apps', { ...payload, progress_id: progressId }, { timeout: 1900000 })
+      controller.abort()
+      if (disposedRef.current) return
+      setInstallProgress({ progress: 100, stage: '安装完成', status: 'succeeded' })
       toast.success(d?.status || '安装完成')
       setDlg(false)
       // 脚本回显了登录信息 → 安装完成即弹出展示（N4：凭据按需拉取）
@@ -770,8 +807,16 @@ export function useSoftStoreModel() {
         setLoginDlg(true)
       }
       void loadAllRef.current()
+    } catch (error) {
+      controller.abort()
+      if (!disposedRef.current) {
+        const message = error instanceof Error ? error.message : '安装失败，请重试'
+        setInstallProgress((current) => ({ progress: current?.progress || 0, stage: message, status: 'failed' }))
+      }
     } finally {
-      setDeploying(false)
+      controller.abort()
+      clearTimeout(pollTimer)
+      if (!disposedRef.current) setDeploying(false)
     }
   }
 
@@ -1214,7 +1259,7 @@ export function useSoftStoreModel() {
     appSources, srcDlg, setSrcDlg, srcEditing, srcSaving, srcForm, updateSrcForm, openSrcDlg, saveSource,
     toggleSource, refreshSource, refreshAllSources, delSource, refreshingId, refreshing,
     apps, sources, ghAccel, setGhAccel, ghSaving, saveGhAccel, loginDlg, setLoginDlg, loginRow, showLogin, copyLogin,
-    dlg, setDlg, deploying, cur, instName, setInstName, instSource, setInstSource, instVer, setInstVer,
+    dlg, setDlg, changeInstallOpen, deploying, installProgress, cur, instName, setInstName, instSource, setInstSource, instVer, setInstVer,
     instParams, setInstParam, openFw, setOpenFw, sourceHelp, versionHelp, curVersionOptions, downloadSourceOptions,
     visibleParams, openInstall, deploy,
     logDlg, setLogDlg, logName, logContent,

@@ -3,8 +3,8 @@ import { Copy, FileText, Monitor, Store } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, Search, Server } from '../../app/icons'
 import {
-  Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, DrawerFooter, DropdownMenu, EmptyState, FormField,
-  Input, LoadingMask, NumberField, PageHeader, Panel, PasswordInput, Segmented, SelectField, StatusPill, TextAreaField, useCardPager,
+  Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField,
+  Input, LoadingMask, NumberField, PageHeader, Panel, PasswordInput, Progress, Segmented, SelectField, StatusPill, TextAreaField, useCardPager,
   type DataTableColumn, type DropdownMenuItem
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
@@ -438,86 +438,100 @@ export default function SoftStorePage() {
         open={model.dlg}
         title={`安装 ${model.cur?.name || ''}`}
         width={680}
-        onOpenChange={model.setDlg}
+        busy={model.deploying}
+        onOpenChange={model.changeInstallOpen}
         footer={(
-          <DrawerFooter onClose={() => model.setDlg(false)}>
-            <Button type="primary" loading={model.deploying} onClick={() => void model.deploy()}>安装（下载发行包可能较慢）</Button>
-          </DrawerFooter>
+          <>
+            <Button type="text" disabled={model.deploying} onClick={() => model.changeInstallOpen(false)}>取消</Button>
+            <Button type="primary" loading={model.deploying} onClick={() => void model.deploy()}>{model.installProgress?.status === 'failed' ? '重试安装' : model.deploying ? '正在安装' : '安装'}</Button>
+          </>
         )}
       >
-        <Sec title="基本信息">
-          <FormField label="实例名称">
-            <Input value={model.instName} onChange={model.setInstName} placeholder="如 prod-node" aria-label="实例名称" />
-          </FormField>
-          {model.cur?.versions?.length && model.cur?.kind !== 'package' ? (
-            <FormField label="版本" help={model.versionHelp}>
-              <SelectField value={model.instVer} options={model.curVersionOptions} onChange={(value) => model.setInstVer(String(value))} ariaLabel="版本" />
+        {model.installProgress ? (
+          <Sec title="安装进度">
+            <div className="flex items-center justify-between gap-3 text-sm" role="status" aria-live="polite">
+              <span className={model.installProgress.status === 'failed' ? 'text-danger' : 'text-foreground'}>{model.installProgress.stage}</span>
+              <span className="shrink-0 font-mono text-muted">{model.installProgress.progress}%</span>
+            </div>
+            <Progress value={model.installProgress.progress} color={model.installProgress.status === 'failed' ? 'danger' : model.installProgress.status === 'succeeded' ? 'success' : 'accent'} />
+            <p className="text-xs leading-relaxed text-muted">按安装阶段更新进度，下载或脚本执行期间可能停留较久，请勿重复安装或关闭面板。</p>
+          </Sec>
+        ) : null}
+        <fieldset disabled={model.deploying} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0 disabled:opacity-60">
+          <Sec title="基本信息">
+            <FormField label="实例名称">
+              <Input value={model.instName} onChange={model.setInstName} placeholder="如 prod-node" aria-label="实例名称" />
             </FormField>
+            {model.cur?.versions?.length && model.cur?.kind !== 'package' ? (
+              <FormField label="版本" help={model.versionHelp}>
+                <SelectField value={model.instVer} options={model.curVersionOptions} onChange={(value) => model.setInstVer(String(value))} ariaLabel="版本" />
+              </FormField>
+            ) : null}
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox" className="mt-1" checked={model.openFw} aria-label="在防火墙放行该应用的端口"
+                onChange={(event) => model.setOpenFw(event.target.checked)}
+              />
+              在防火墙放行该应用的端口（默认仅本机回环可达；云服务器另需在安全组放行）
+            </label>
+          </Sec>
+
+          {model.cur?.kind === 'native' ? (
+            <Sec title="下载与安装">
+              <FormField label="下载源" help={model.sourceHelp}>
+                <SelectField value={model.instSource} options={model.downloadSourceOptions} onChange={(value) => model.setInstSource(String(value))} ariaLabel="下载源" />
+              </FormField>
+            </Sec>
           ) : null}
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox" className="mt-1" checked={model.openFw} aria-label="在防火墙放行该应用的端口"
-              onChange={(event) => model.setOpenFw(event.target.checked)}
-            />
-            在防火墙放行该应用的端口（默认仅本机回环可达；云服务器另需在安全组放行）
-          </label>
-        </Sec>
 
-        {model.cur?.kind === 'native' ? (
-          <Sec title="下载与安装">
-            <FormField label="下载源" help={model.sourceHelp}>
-              <SelectField value={model.instSource} options={model.downloadSourceOptions} onChange={(value) => model.setInstSource(String(value))} ariaLabel="下载源" />
-            </FormField>
-          </Sec>
-        ) : null}
+          {model.cur?.kind === 'package' ? (
+            <Sec title="安装方式">
+              {model.cur?.versions?.length ? (
+                <FormField
+                  label="版本（系统镜像源内可用）"
+                  help="版本列表来自系统镜像源实时查询；默认使用系统推荐版本，也可指定具体版本（apt/dnf 按版本号安装）。"
+                >
+                  <SelectField value={model.instVer} options={model.curVersionOptions} onChange={(value) => model.setInstVer(String(value))} ariaLabel="版本（系统镜像源内可用）" />
+                </FormField>
+              ) : (
+                <p className="text-xs leading-relaxed text-muted">
+                  经系统镜像源安装（apt/dnf 当前配置的源；系统设置可一键更换国内镜像），由 systemd 托管服务。
+                </p>
+              )}
+            </Sec>
+          ) : null}
 
-        {model.cur?.kind === 'package' ? (
-          <Sec title="安装方式">
-            {model.cur?.versions?.length ? (
-              <FormField
-                label="版本（系统镜像源内可用）"
-                help="版本列表来自系统镜像源实时查询；默认使用系统推荐版本，也可指定具体版本（apt/dnf 按版本号安装）。"
-              >
-                <SelectField value={model.instVer} options={model.curVersionOptions} onChange={(value) => model.setInstVer(String(value))} ariaLabel="版本（系统镜像源内可用）" />
-              </FormField>
-            ) : (
-              <p className="text-xs leading-relaxed text-muted">
-                经系统镜像源安装（apt/dnf 当前配置的源；系统设置可一键更换国内镜像），由 systemd 托管服务。
-              </p>
-            )}
-          </Sec>
-        ) : null}
-
-        {model.visibleParams.length ? (
-          <Sec title="参数">
-            {model.visibleParams.map((p) => (
-              <FormField key={p.key} label={p.label}>
-                {(p.options || []).length ? (
-                  <SelectField
-                    value={model.instParams[p.key] ?? ''}
-                    options={paramOptions(p)}
-                    onChange={(value) => model.setInstParam(p.key, String(value))}
-                    ariaLabel={p.label || p.key}
-                  />
-                ) : isSecretParam(p.key) ? (
-                  <PasswordInput
-                    value={model.instParams[p.key] ?? ''}
-                    onChange={(value) => model.setInstParam(p.key, value)}
-                    placeholder={p.def || ''}
-                    aria-label={p.label || p.key}
-                  />
-                ) : (
-                  <Input
-                    value={model.instParams[p.key] ?? ''}
-                    onChange={(value) => model.setInstParam(p.key, value)}
-                    placeholder={p.def || ''}
-                    aria-label={p.label || p.key}
-                  />
-                )}
-              </FormField>
-            ))}
-          </Sec>
-        ) : null}
+          {model.visibleParams.length ? (
+            <Sec title="参数">
+              {model.visibleParams.map((p) => (
+                <FormField key={p.key} label={p.label}>
+                  {(p.options || []).length ? (
+                    <SelectField
+                      value={model.instParams[p.key] ?? ''}
+                      options={paramOptions(p)}
+                      onChange={(value) => model.setInstParam(p.key, String(value))}
+                      ariaLabel={p.label || p.key}
+                    />
+                  ) : isSecretParam(p.key) ? (
+                    <PasswordInput
+                      value={model.instParams[p.key] ?? ''}
+                      onChange={(value) => model.setInstParam(p.key, value)}
+                      placeholder={p.def || ''}
+                      aria-label={p.label || p.key}
+                    />
+                  ) : (
+                    <Input
+                      value={model.instParams[p.key] ?? ''}
+                      onChange={(value) => model.setInstParam(p.key, value)}
+                      placeholder={p.def || ''}
+                      aria-label={p.label || p.key}
+                    />
+                  )}
+                </FormField>
+              ))}
+            </Sec>
+          ) : null}
+        </fieldset>
       </Drawer>
 
       {/* 升级 */}
@@ -575,7 +589,8 @@ export default function SoftStorePage() {
               </span>
             </div>
           </div>
-          <Alert tone="info">凭据由安装脚本回显并保存于面板；在应用内修改密码后此处不会自动同步。</Alert>
+          {model.loginRow?.login_hint ? <Alert tone="warn">{model.loginRow.login_hint}</Alert> : null}
+          <Alert tone="info">公网访问还需应用监听外部地址，并放行服务器防火墙与云安全组端口。凭据在应用内修改后，此处不会自动同步。</Alert>
         </div>
       </Dialog>
 

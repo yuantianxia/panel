@@ -3,6 +3,7 @@ package appstore
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -32,6 +34,138 @@ func TestRegisterRefreshAllRoute(t *testing.T) {
 		}
 	}
 	t.Fatal("未注册 POST /api/apps/refresh-sources")
+}
+
+func TestPublicLoginURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	m := &Module{publicIPs: []net.IP{net.ParseIP("203.0.113.9")}, publicIPChecked: time.Now()}
+	for _, tc := range []struct{ name, host, raw, want string }{
+		{"panel-public", "203.0.113.8:24443", "http://10.0.0.2:9876/setup?next=%2Fadmin#login", "http://203.0.113.8:9876/setup?next=%2Fadmin#login"},
+		{"egress", "panel.example.com", "https://192.168.1.2:9876/admin", "https://203.0.113.9:9876/admin"},
+		{"loopback", "127.0.0.1:5173", "http://localhost:9876/", "http://203.0.113.9:9876/"},
+		{"unspecified", "panel.example.com", "http://0.0.0.0:9876/", "http://203.0.113.9:9876/"},
+		{"cgnat", "100.64.0.2:24443", "http://100.127.0.2:9876/", "http://203.0.113.9:9876/"},
+		{"domain", "203.0.113.8", "https://app.example.com/login", "https://app.example.com/login"},
+		{"public", "203.0.113.8", "https://203.0.113.10/login", "https://203.0.113.10/login"},
+		{"ipv6", "[2001:db8::8]:24443", "http://[::1]:9876/", "http://[2001:db8::8]:9876/"},
+		{"ipv6-no-port", "[2001:db8::8]:24443", "https://[::]/admin", "https://[2001:db8::8]/admin"},
+		{"unsafe", "203.0.113.8", "javascript:alert(1)", ""},
+		{"empty", "203.0.113.8", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			c.Request.Host = tc.host
+			if got := m.publicLoginURL(c, tc.raw); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	m.publicIPs = []net.IP{net.ParseIP("10.0.0.2"), net.ParseIP("2001:db8::9")}
+	if got := m.publicLoginURL(c, "http://127.0.0.1:9876/"); got != "http://[2001:db8::9]:9876/" {
+		t.Fatalf("IPv6 fallback: %s", got)
+	}
+	m.publicIPs = nil
+	if got := m.publicLoginURL(c, "http://10.0.0.2:9876/"); got != "http://10.0.0.2:9876/" {
+		t.Fatalf("no public IP should preserve original: %s", got)
+	}
+}
+
+func TestExistingAppLoginUsesPublicIP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := core.OpenDB(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&AppInst{}); err != nil {
+		t.Fatal(err)
+	}
+	row := AppInst{Name: "ddns-test", AppKey: "ddns-go", Kind: "script", LoginURL: "http://10.0.0.2:9876/", LoginPass: "secret"}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	m := &Module{db: db, publicIPs: []net.IP{net.ParseIP("203.0.113.9")}, publicIPChecked: time.Now()}
+	r := gin.New()
+	r.GET("/apps", m.list)
+	r.GET("/apps/:id/login", m.loginInfo)
+	for _, path := range []string{"/apps", "/apps/" + strconv.Itoa(int(row.ID)) + "/login"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if !strings.Contains(w.Body.String(), "http://203.0.113.9:9876/") {
+			t.Fatalf("old instance not corrected: %s", w.Body.String())
+		}
+		if path == "/apps" && strings.Contains(w.Body.String(), "secret") {
+			t.Fatal("list exposed password")
+		}
+	}
+	m.publicIPs = nil
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/apps/"+strconv.Itoa(int(row.ID))+"/login", nil))
+	if !strings.Contains(w.Body.String(), "未探测到服务器公网 IP") {
+		t.Fatalf("missing public IP hint: %s", w.Body.String())
+	}
+}
+
+func TestInstallProgress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	m := &Module{}
+	r := gin.New()
+	r.POST("/apps", m.install)
+	r.GET("/apps/install-progress/:token", m.installProgressInfo)
+	token := strings.Repeat("a", 32)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/apps", strings.NewReader(`{"app_key":"test","name":"INVALID","progress_id":"`+token+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	var failure struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.Code != 400 {
+		t.Fatalf("invalid install response: %s", w.Body.String())
+	}
+	value, ok := m.installations.Load(token)
+	if !ok || value.(installProgress).Status != "failed" {
+		t.Fatalf("failed install progress not recorded: %+v", value)
+	}
+	for _, status := range []string{"running", "succeeded", "failed"} {
+		m.installations.Store(token, installProgress{Progress: 55, Stage: "安装文件", Status: status, updatedAt: time.Now()})
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/apps/install-progress/"+token, nil))
+		var result struct {
+			Data installProgress `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Data.Status != status || result.Data.Progress != 55 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("progress response: %s", w.Body.String())
+		}
+	}
+	m.installations.Store(token, installProgress{updatedAt: time.Now().Add(-2 * time.Hour)})
+	for _, key := range []string{token, "unknown"} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/apps/install-progress/"+key, nil))
+		var result struct {
+			Code int `json:"code"`
+			Data any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Code != 0 || result.Data != nil {
+			t.Fatalf("expired/missing task: %s", w.Body.String())
+		}
+	}
 }
 
 func TestDockerUninstallScriptUsesInstalledPackages(t *testing.T) {
