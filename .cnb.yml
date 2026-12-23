@@ -3,14 +3,18 @@
 # main + 锁原子 CAS 回写后才提升 latest、清理严格旧版本。仅保留最新 1 个面板 Release，APP 不动。
 # 已有旧 tag 的流水线文件不会被此改动追溯替换：上线前必须停止旧发布任务，旧 tag 重跑须使用此新版配置。
 #
-# 提速（2026-12）：
-# - docker.build 自定义镜像预置 Node（.cnb/Dockerfile，versionBy 以 Dockerfile 内容为版本）：
-#   流水线不再有 node-runtime 下载/校验/解包阶段，镜像仅在变更时重建一次。
+# 提速（2026-12，依据 CNB 官方“缓存加速/缓存跟着镜像走/如何更快”系列：慢只有四处——代码、
+# 环境、依赖、编译；代码克隆与环境镜像已由内置克隆缓存与 dockerfile:cache 覆盖）：
+# - docker.build 自定义镜像（.cnb/Dockerfile，versionBy 以 Dockerfile+go.mod+go.sum 内容为版本）：
+#   预置 Node 与全量 Go 模块缓存（go mod download 烘进镜像层），镜像经 dockerfile:cache
+#   共享仓库分发——换构建节点也能复用依赖；镜像仅在依赖/配置变更时重建。
 # - 镜像源仅 CNB 构建时经 buildArgs 注入腾讯云内网地址（mirrors.tencentyun.com，支持 https）：
-#   Node 分发包走 nodejs-release，npm 走 /npm/，Go 走 goproxy.cn（腾讯云无 Go module proxy）；
+#   Node 分发包走 nodejs-release，npm 走 /npm/；Go 走腾讯云 goproxy 灰度
+#   （mirrors.cloud.tencent.com/go，串联 goproxy.cn 回退 + direct 兜底）；
 #   Dockerfile 缺省参数为官方源，本地/其他环境构建不受影响。
-# - docker.volumes 持久化 Go 模块/构建缓存与 npm 缓存（cow 卷默认类型，流水线成功后合并、
-#   失败不污染缓存；仅节点内有效）。
+# - docker.volumes 持久化编译缓存（/root/.cache/go-build）与 npm 缓存（/root/.npm）
+#   （cow 卷默认类型，流水线成功后合并、失败不污染缓存；节点内有效，作为镜像烘焙依赖之上的热路径）。
+#   注意 /go/pkg/mod 不再挂卷：会遮蔽镜像里烘焙的模块缓存。
 # - main/auto_tag 的 go 门与前端门拆成两条并行 Pipeline（各自独立工作区与缓存卷）。
 #   main.push 拆分后 go build 在 go-gate 内嵌的是提交对象里的 dist——干净重建差异由
 #   frontend-gate 单独报告，发布语义由 tag_push 的串行 all 门兜底，不受影响。
@@ -24,8 +28,15 @@ main:
       docker:
         build:
           dockerfile: .cnb/Dockerfile
+          # 缓存跟着镜像走：镜像版本由 Dockerfile + 依赖清单共同决定，依赖不变镜像不变，
+          # 模块缓存经共享仓库分发到任意节点（官方建议；编译缓存仍走节点卷）。
+          by:
+            - go.mod
+            - go.sum
           versionBy:
             - .cnb/Dockerfile
+            - go.mod
+            - go.sum
           # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
@@ -34,7 +45,6 @@ main:
             # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
             GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
-          - /go/pkg/mod
           - /root/.cache/go-build
       stages:
         - name: go-gate
@@ -49,8 +59,15 @@ main:
       docker:
         build:
           dockerfile: .cnb/Dockerfile
+          # 缓存跟着镜像走：镜像版本由 Dockerfile + 依赖清单共同决定，依赖不变镜像不变，
+          # 模块缓存经共享仓库分发到任意节点（官方建议；编译缓存仍走节点卷）。
+          by:
+            - go.mod
+            - go.sum
           versionBy:
             - .cnb/Dockerfile
+            - go.mod
+            - go.sum
           # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
@@ -75,8 +92,15 @@ main:
       docker:
         build:
           dockerfile: .cnb/Dockerfile
+          # 缓存跟着镜像走：镜像版本由 Dockerfile + 依赖清单共同决定，依赖不变镜像不变，
+          # 模块缓存经共享仓库分发到任意节点（官方建议；编译缓存仍走节点卷）。
+          by:
+            - go.mod
+            - go.sum
           versionBy:
             - .cnb/Dockerfile
+            - go.mod
+            - go.sum
           # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
@@ -85,7 +109,6 @@ main:
             # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
             GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
-          - /go/pkg/mod
           - /root/.cache/go-build
           - /root/.npm
       stages:
@@ -115,8 +138,15 @@ $:
       docker:
         build:
           dockerfile: .cnb/Dockerfile
+          # 缓存跟着镜像走：镜像版本由 Dockerfile + 依赖清单共同决定，依赖不变镜像不变，
+          # 模块缓存经共享仓库分发到任意节点（官方建议；编译缓存仍走节点卷）。
+          by:
+            - go.mod
+            - go.sum
           versionBy:
             - .cnb/Dockerfile
+            - go.mod
+            - go.sum
           # 仅 CNB 构建注入腾讯云内网源；Dockerfile 缺省参数为官方源（本地构建不受影响）。
           buildArgs:
             NODE_MIRROR: https://mirrors.tencentyun.com/nodejs-release
@@ -125,7 +155,6 @@ $:
             # goproxy.cn 作灰度期回退，sumdb 经代理转发（/sumdb/sum.golang.org/supported 实测 200）。
             GO_PROXY: 'https://mirrors.cloud.tencent.com/go,https://goproxy.cn,direct'
         volumes:
-          - /go/pkg/mod
           - /root/.cache/go-build
           - /root/.npm
       stages:
