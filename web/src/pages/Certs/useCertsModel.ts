@@ -327,15 +327,17 @@ export function useCertsModel() {
     toast.success('已保存该目录的全部配置（含邮箱、EAB 与网关令牌）')
   }
 
-  // applyCustomDir 点击已保存条目：整条填入（目录/邮箱/EAB/网关令牌），填完可直接申请
+  // applyCustomDir 点击已保存条目：整条替换式填入（目录/邮箱/EAB/网关令牌），填完可直接申请。
+  // 凭据严格按条目替换：条目里没存的 EAB/令牌一律清空，避免在多条配置间切换时串用上一条的凭据
+  //（邮箱是全局身份要素，条目未存时保留当前值）。
   const applyCustomDir = (entry: SavedCustomDir) => setIssue((current) => ({
     ...current,
     ca: 'custom',
     ca_dir: entry.dir,
     email: entry.email || current.email,
-    eab_kid: entry.eab_kid || current.eab_kid,
-    eab_hmac: entry.eab_hmac || current.eab_hmac,
-    google_relay_token: isGoogleRelayDirectory(entry.dir) ? (entry.google_relay_token || current.google_relay_token) : ''
+    eab_kid: entry.eab_kid || '',
+    eab_hmac: entry.eab_hmac || '',
+    google_relay_token: isGoogleRelayDirectory(entry.dir) ? (entry.google_relay_token || '') : ''
   }))
 
   // removeCustomDir 删除一条已保存的自定义目录（仅本地列表，不影响已签发证书的续期）
