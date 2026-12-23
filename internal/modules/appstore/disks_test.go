@@ -150,7 +150,7 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux path semantics; all commands are mocked")
 	}
-	for _, scenario := range []string{"success", "mount-failure", "concurrent-fstab", "busy", "probe-failure", "wrong-device"} {
+	for _, scenario := range []string{"success", "mount-failure", "concurrent-fstab", "busy", "probe-failure", "probe-output", "wrong-device"} {
 		t.Run(scenario, func(t *testing.T) {
 			block := testDiskBlock("/dev/vdb")
 			manager := testDiskManager(t, []diskBlock{block})
@@ -167,6 +167,12 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 					}
 					return block.Filesystem, 0, nil
 				case "fuser":
+					if len(args) != 1 || args[0] != block.Name {
+						t.Fatalf("unsupported fuser arguments: %v", args)
+					}
+					if scenario == "probe-output" {
+						return "No process specification given\nUsage: fuser", 1, fmt.Errorf("exit status 1")
+					}
 					if scenario == "busy" {
 						return "123", 0, nil
 					}
@@ -230,7 +236,7 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 			if scenario == "wrong-device" && unmounted {
 				t.Fatal("unmounted another device")
 			}
-			if (scenario == "busy" || scenario == "probe-failure") && mountCalls != 0 {
+			if (scenario == "busy" || scenario == "probe-failure" || scenario == "probe-output") && mountCalls != 0 {
 				t.Fatal("mounted an occupied or uncertain device")
 			}
 		})

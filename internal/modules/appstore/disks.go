@@ -428,7 +428,8 @@ func (m *diskManager) mount(req diskMountRequest) (backup string, err error) {
 			return "", fmt.Errorf("无法备份 fstab：%w", err)
 		}
 	}
-	busy, code, busyErr := m.run("fuser", "--", device.Name)
+	// psmisc fuser does not accept "--"; the device is already a validated /dev path.
+	busy, code, busyErr := m.run("fuser", device.Name)
 	if busyErr == nil || code != 1 || strings.TrimSpace(busy) != "" {
 		return backup, fmt.Errorf("设备正在使用或无法核验进程占用状态，未挂载")
 	}
