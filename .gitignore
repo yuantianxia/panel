@@ -52,12 +52,6 @@ azapp-gap/
 /.arts/
 /antimap-nginx/
 
-# Windows 桌面端（.NET / WinUI 3）构建中间产物
-desktop/**/obj/
-desktop/**/bin/
-desktop/.vs/
-desktop/publish/
-
 # 本地构建与缓存工件（勿入库）
 /server
 /.gocache-codex/

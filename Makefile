@@ -15,13 +15,9 @@ linux: build-web
 linux-arm64: build-web
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "-s -w" -o bin/clupanel-arm64 ./cmd/server
 
-# Windows 桌面客户端（C# / WinUI 3 原生重写，x64 自包含发布到 bin/desktop/publish/CluPanel.Desktop.exe）
+# Windows 桌面客户端（内嵌 WebView2 浏览器，单 exe；-H windowsgui 隐藏控制台）
 desktop:
-	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
-
-# Windows 桌面端单文件安装包（需 Inno Setup 6，输出 bin/desktop/CluPanel-Desktop-Setup-<版本>.exe）
-desktop-installer:
-	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Installer
+	go build -trimpath -ldflags "-H windowsgui -s -w" -o bin/clupanel-desktop.exe ./cmd/desktop
 
 release: linux linux-arm64 agent agent-arm64
 	cd bin && tar -czf clupanel-linux-amd64.tar.gz clupanel clupanel-agent && tar -czf clupanel-linux-arm64.tar.gz clupanel-arm64 clupanel-agent-arm64

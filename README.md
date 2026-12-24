@@ -140,26 +140,9 @@ React 19 + HeroUI + Tailwind CSS 4，使用 Vite 构建。内置 MiSans 与 JetB
 
 ### Windows 桌面客户端
 
-C# / WinUI 3 原生桌面应用（.NET 8 + Windows App SDK 1.8，x64 自包含发布，无需预装 .NET 运行时）。主要特性：
+Go + WebView2 单文件原生程序，提供服务器卡片管理、内嵌面板浏览、原生 SSH 终端与 SFTP/FTP 文件管理；支持扫码添加服务器，凭据经 Windows DPAPI 加密保存，本地服务仅监听 `127.0.0.1` 随机端口。
 
-- **多标签常驻工作台**：多服务器面板在原生 `TabView` 中同时常驻，每个面板使用独立 WebView2 `UserDataFolder` 隔离 Cookie/缓存，切换标签不重载；自动注入面板免密登录与 `clupanel://` 绑定链接解析。
-- **原生 SSH 终端**：xterm.js 渲染，支持多会话、双窗格分屏与单窗格聚焦、断线重连、快捷命令、字号调节与 SSH HostKey（SHA256）首次信任确认。
-- **SFTP / FTPS 文件管理**：原生会话池、多并发传输队列（暂停/继续/取消/重试）、拖拽上传、文件夹批量上传、在线文本编辑（UTF-8/GB18030 等编码）、递归远程搜索与权限修改。
-- **桌面集成**：系统托盘常驻、开机自启、单实例与协议唤起、窗口位置记忆、DPAPI 加密保存凭据（兼容读取旧版 `%AppData%\CluPanel\desktop\servers.json`）、在线更新检查与深色/浅色主题。
-
-构建命令（Windows，需 .NET 8 SDK）：
-
-```powershell
-# 单文件安装包（推荐分发方式，需 Inno Setup 6：winget install -e --id JRSoftware.InnoSetup）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Installer
-# 或仅生成免安装目录（可选追加 -Zip 生成压缩包）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
-# 或在已安装 make 的环境下：
-make desktop-installer
-make desktop
-```
-
-安装包产物为单个 `bin/desktop/CluPanel-Desktop-Setup-<版本>.exe`（默认免管理员权限安装到用户目录，生成开始菜单与桌面快捷方式、支持覆盖升级与设置中卸载，用户配置不受影响）。免安装目录位于 `bin/desktop/publish/`。桌面客户端不随面板 Release 自动分发，需在 Windows 上构建。架构与目录说明见 `desktop/README.md`。
+构建命令：`make desktop`（输出 `bin/clupanel-desktop.exe`）。桌面客户端不随面板 Release 分发，需在 Windows 上自行构建。
 
 ### Android APP
 
@@ -210,8 +193,7 @@ make linux           # 先构建前端，再交叉编译 Linux amd64
 make linux-arm64     # 先构建前端，再交叉编译 Linux arm64
 make agent           # 多节点 Agent（Linux amd64，不嵌入前端）
 make agent-arm64     # 多节点 Agent（Linux arm64）
-make desktop         # Windows 桌面客户端免安装发布目录（C# / WinUI 3）
-make desktop-installer # Windows 桌面客户端单文件安装包（Inno Setup）
+make desktop         # Windows 桌面客户端（-H windowsgui）
 make release         # 全平台构建并打包 tar.gz 到 bin/
 make vet             # go vet ./...
 ```
@@ -230,8 +212,7 @@ make vet             # go vet ./...
 cd web && npm run typecheck && npm run lint && npm run test
 cd .. && go vet ./... && go test ./...
 node --test scripts/panel-release.test.mjs scripts/safety.test.mjs
-# Windows 桌面客户端逻辑单测（需在 Windows 上安装 .NET 8 SDK 后运行）
-dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj
+node --test internal/desktop/ui/app.test.cjs
 
 # 对已运行面板执行只读冒烟测试（需 jq；PANEL_SMOKE_ALLOW_WRITES=1 才执行写操作）
 PANEL_BASE=https://<IP>:27958 PANEL_ENTRANCE=<入口码> PANEL_USER=<账号> PANEL_PASS=<密码> bash scripts/smoke.sh
@@ -242,7 +223,7 @@ PANEL_BASE=https://<IP>:27958 PANEL_ENTRANCE=<入口码> PANEL_USER=<账号> PAN
 推送到 `main` 或 `panel-v*` 标签时，CNB 流水线统一执行 `node scripts/ci-gate.mjs all` 质量门禁：
 
 1. 校验已提交 `web/dist` 内压缩流/字体字节未损坏（解压后与原文逐字节一致）；
-2. 发布协议与安全脚本单测（`panel-release.test.mjs`、`safety.test.mjs`）；
+2. 发布协议与安全脚本单测（`panel-release.test.mjs`、`safety.test.mjs`）及桌面端资产测试（`app.test.cjs`）；
 3. `go vet ./...` 与 `go test ./...`；
 4. 在临时目录从源码干净重建前端（`npm ci`、`typecheck`、`lint`、`test`、`build`），与入库 `web/dist` 逐文件比对 SHA256（不一致时以干净重建产物用于本次发布嵌入）；
 5. `CGO_ENABLED=0 go build ./...`。
@@ -273,7 +254,7 @@ git push origin panel-vX.Y.Z  # main 与 tag 分开推，避免回写竞争
 |---|---|
 | `cmd/server` | 面板主程序入口（`main.go` 服务装配 + `climenu.go` 的 `clupanel cp` 命令行菜单） |
 | `cmd/agent` | 多节点 Agent 入口（反向 WebSocket 连接、任务队列） |
-| `desktop/` | Windows 桌面客户端（C# / WinUI 3 + WebView2，MVVM、SSH/SFTP/FTP、传输队列与 xUnit 单测） |
+| `cmd/desktop`、`internal/desktop` | Windows 桌面客户端（WebView2 壳、本地 HTTP/WS 运行时、远端文件/终端抽象） |
 | `internal/modules` | 业务模块：网站、DNS、CDN、数据库、软件商店（含 Docker 管理接口）、虚拟化、MC、证书、防火墙、漏洞扫描、节点、设置等 |
 | `internal/auth`、`internal/audit`、`internal/execx` | 认证/会话/入口 Cookie、审计日志、统一命令执行层 |
 | `internal/config`、`internal/core` | YAML 配置加载/原子保存与数据库初始化、全局模型 |
