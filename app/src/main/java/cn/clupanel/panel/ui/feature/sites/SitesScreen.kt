@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
@@ -116,7 +116,7 @@ fun SitesScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) -> 
                             onAction = if (!state.err.isNullOrBlank()) ({ vm.refresh() }) else null,
                         )
                     }
-                    else -> items(filtered, key = { it.id }) { s ->
+                    else -> itemsIndexed(filtered, key = { idx, s -> "${s.id}-$idx" }) { _, s ->
                         SiteCard(
                             site = s,
                             busy = s.id in state.busyIds,
