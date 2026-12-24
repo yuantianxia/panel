@@ -82,33 +82,45 @@ func (p *tencentProvider) ListZones() ([]Zone, error) {
 
 func (p *tencentProvider) ListRecords(zone string) ([]Record, error) {
 	z := cleanName(zone)
-	resp, err := p.c.DescribeRecordList(&dnspod.DescribeRecordListRequest{Domain: common.StringPtr(z)})
-	if err != nil {
-		if noRecordErr(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("查询解析记录: %v", err)
-	}
-	if resp.Response == nil {
-		return nil, nil
-	}
-	out := make([]Record, 0, len(resp.Response.RecordList))
-	for _, r := range resp.Response.RecordList {
-		sub := cleanName(sval(r.Name))
-		name := fullName(sub, z)
-		rtype := sval(r.Type)
-		value := strings.TrimSpace(sval(r.Value))
-		if rtype == "MX" {
-			value = canonicalMX(value, int(u64val(r.MX)))
-		}
-		out = append(out, Record{
-			ID:    strconv.FormatUint(u64val(r.RecordId), 10),
-			Name:  name,
-			Type:  rtype,
-			Value: value,
-			TTL:   int(u64val(r.TTL)),
-			Line:  sval(r.Line),
+	out := make([]Record, 0)
+	var offset uint64
+	for {
+		resp, err := p.c.DescribeRecordList(&dnspod.DescribeRecordListRequest{
+			Domain: common.StringPtr(z),
+			Offset: common.Uint64Ptr(offset),
+			Limit:  common.Uint64Ptr(3000),
 		})
+		if err != nil {
+			if noRecordErr(err) {
+				return out, nil
+			}
+			return nil, fmt.Errorf("查询解析记录: %v", err)
+		}
+		if resp.Response == nil || len(resp.Response.RecordList) == 0 {
+			break
+		}
+		for _, r := range resp.Response.RecordList {
+			sub := cleanName(sval(r.Name))
+			name := fullName(sub, z)
+			rtype := sval(r.Type)
+			value := strings.TrimSpace(sval(r.Value))
+			if rtype == "MX" {
+				value = canonicalMX(value, int(u64val(r.MX)))
+			}
+			out = append(out, Record{
+				ID:    strconv.FormatUint(u64val(r.RecordId), 10),
+				Name:  name,
+				Type:  rtype,
+				Value: value,
+				TTL:   int(u64val(r.TTL)),
+				Line:  sval(r.Line),
+			})
+		}
+		n := uint64(len(resp.Response.RecordList))
+		offset += n
+		if n < 3000 {
+			break
+		}
 	}
 	return out, nil
 }

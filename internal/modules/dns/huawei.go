@@ -5,6 +5,7 @@ package dns
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/huaweicloud/huaweicloud-sdk-go-v3/core/auth/basic"
 	dns "github.com/huaweicloud/huaweicloud-sdk-go-v3/services/dns/v2"
@@ -13,7 +14,9 @@ import (
 )
 
 type huaweiProvider struct {
-	c *dns.DnsClient
+	c       *dns.DnsClient
+	zoneMu  sync.RWMutex
+	zoneIDs map[string]string
 }
 
 func buildHuawei(fields map[string]string) (Provider, error) {
@@ -30,7 +33,7 @@ func buildHuawei(fields map[string]string) (Provider, error) {
 			WithRegion(dnsregion.ValueOf(region)).
 			WithCredential(auth).
 			Build())
-	return &huaweiProvider{c: c}, nil
+	return &huaweiProvider{c: c, zoneIDs: make(map[string]string)}, nil
 }
 
 func i32(v int32) *int32 { return &v }
@@ -48,35 +51,61 @@ func hwErr(op string, err error) error {
 // zoneID 按名称查 zone id（华为云记录集接口需要 zone id）。
 func (p *huaweiProvider) zoneID(zone string) (string, error) {
 	z := cleanName(zone)
-	resp, err := p.c.ListPublicZones(&dnsmodel.ListPublicZonesRequest{Limit: i32(500)})
-	if err != nil {
-		return "", hwErr("查询域名列表", err)
+	p.zoneMu.RLock()
+	id, ok := p.zoneIDs[z]
+	p.zoneMu.RUnlock()
+	if ok {
+		return id, nil
 	}
-	if resp.Zones != nil {
-		for _, zn := range *resp.Zones {
-			if cleanName(*zn.Name) == z {
-				return *zn.Id, nil
-			}
+	zones, err := p.ListZones()
+	if err != nil {
+		return "", err
+	}
+	for _, zn := range zones {
+		if zn.Name == z {
+			return zn.ID, nil
 		}
 	}
 	return "", fmt.Errorf("华为云账户中未找到域名 %s（请确认已在华为云云解析控制台添加该公网域名）", z)
 }
 
 func (p *huaweiProvider) ListZones() ([]Zone, error) {
-	resp, err := p.c.ListPublicZones(&dnsmodel.ListPublicZonesRequest{Limit: i32(500)})
-	if err != nil {
-		return nil, hwErr("查询域名列表", err)
-	}
 	out := make([]Zone, 0)
-	if resp.Zones != nil {
-		for _, zn := range *resp.Zones {
-			name := cleanName(*zn.Name)
-			if name != "" && zn.Id != nil {
-				out = append(out, Zone{ID: *zn.Id, Name: name})
-			}
+	ids := make(map[string]string)
+	var marker *string
+	for {
+		resp, err := p.c.ListPublicZones(&dnsmodel.ListPublicZonesRequest{Limit: i32(500), Marker: marker})
+		if err != nil {
+			return nil, hwErr("查询域名列表", err)
 		}
+		if resp.Zones == nil || len(*resp.Zones) == 0 {
+			break
+		}
+		lastID := ""
+		for _, zn := range *resp.Zones {
+			if zn.Name == nil || zn.Id == nil {
+				continue
+			}
+			name := cleanName(*zn.Name)
+			if name != "" {
+				out = append(out, Zone{ID: *zn.Id, Name: name})
+				ids[name] = *zn.Id
+			}
+			lastID = *zn.Id
+		}
+		if lastID == "" || (marker != nil && *marker == lastID) || (len(*resp.Zones) < 500 && !hasNextPage(resp.Links)) {
+			break
+		}
+		marker = &lastID
 	}
+	p.zoneMu.Lock()
+	p.zoneIDs = ids
+	p.zoneMu.Unlock()
 	return out, nil
+}
+
+func hasNextPage(l *dnsmodel.PageLink) bool {
+	return l != nil && l.Next != nil && *l.Next != ""
 }
 
 func (p *huaweiProvider) ListRecords(zone string) ([]Record, error) {
@@ -84,25 +113,37 @@ func (p *huaweiProvider) ListRecords(zone string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := p.c.ListRecordSetsByZone(&dnsmodel.ListRecordSetsByZoneRequest{ZoneId: zid, Limit: i32(500)})
-	if err != nil {
-		return nil, hwErr("查询解析记录", err)
-	}
 	out := make([]Record, 0)
-	if resp.Recordsets == nil {
-		return out, nil
-	}
-	for _, rs := range *resp.Recordsets {
-		// 华为云为 RRset：同名同类型可能聚合多值，取首个作为展示值
-		val := ""
-		if rs.Records != nil && len(*rs.Records) > 0 {
-			val = strings.TrimSpace((*rs.Records)[0])
+	var marker *string
+	for {
+		resp, err := p.c.ListRecordSetsByZone(&dnsmodel.ListRecordSetsByZoneRequest{ZoneId: zid, Limit: i32(500), Marker: marker})
+		if err != nil {
+			return nil, hwErr("查询解析记录", err)
 		}
-		rec := Record{ID: *rs.Id, Name: cleanName(*rs.Name), Type: *rs.Type, Value: val, Line: "default"}
-		if rs.Ttl != nil {
-			rec.TTL = int(*rs.Ttl)
+		if resp.Recordsets == nil || len(*resp.Recordsets) == 0 {
+			break
 		}
-		out = append(out, rec)
+		lastID := ""
+		for _, rs := range *resp.Recordsets {
+			if rs.Id == nil || rs.Name == nil || rs.Type == nil {
+				continue
+			}
+			// 华为云为 RRset：同名同类型可能聚合多值，取首个作为展示值
+			val := ""
+			if rs.Records != nil && len(*rs.Records) > 0 {
+				val = strings.TrimSpace((*rs.Records)[0])
+			}
+			rec := Record{ID: *rs.Id, Name: cleanName(*rs.Name), Type: *rs.Type, Value: val, Line: "default"}
+			if rs.Ttl != nil {
+				rec.TTL = int(*rs.Ttl)
+			}
+			out = append(out, rec)
+			lastID = *rs.Id
+		}
+		if lastID == "" || (marker != nil && *marker == lastID) || (len(*resp.Recordsets) < 500 && !hasNextPage(resp.Links)) {
+			break
+		}
+		marker = &lastID
 	}
 	return out, nil
 }

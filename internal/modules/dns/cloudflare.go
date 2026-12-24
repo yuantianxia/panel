@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	cf "github.com/cloudflare/cloudflare-go/v4"
@@ -14,12 +15,14 @@ import (
 )
 
 type cloudflareProvider struct {
-	c *cf.Client
+	c       *cf.Client
+	zoneMu  sync.RWMutex
+	zoneIDs map[string]string
 }
 
 func buildCloudflare(fields map[string]string) (Provider, error) {
 	c := cf.NewClient(option.WithAPIToken(fields["api_token"]))
-	return &cloudflareProvider{c: c}, nil
+	return &cloudflareProvider{c: c, zoneIDs: make(map[string]string)}, nil
 }
 
 func cfErr(op string, err error) error {
@@ -36,12 +39,24 @@ func cfCtx() (context.Context, context.CancelFunc) {
 // zoneID 名称 → zone id（zones 包过滤查询）。
 func (p *cloudflareProvider) zoneID(zone string) (string, error) {
 	z := cleanName(zone)
+	p.zoneMu.RLock()
+	id, ok := p.zoneIDs[z]
+	p.zoneMu.RUnlock()
+	if ok {
+		return id, nil
+	}
 	ctx, cancel := cfCtx()
 	defer cancel()
 	auto := p.c.Zones.ListAutoPaging(ctx, zones.ZoneListParams{Name: cf.F(z)})
 	for auto.Next() {
 		zn := auto.Current()
 		if cleanName(zn.Name) == z {
+			p.zoneMu.Lock()
+			if p.zoneIDs == nil {
+				p.zoneIDs = make(map[string]string)
+			}
+			p.zoneIDs[z] = zn.ID
+			p.zoneMu.Unlock()
 			return zn.ID, nil
 		}
 	}
@@ -54,18 +69,23 @@ func (p *cloudflareProvider) zoneID(zone string) (string, error) {
 func (p *cloudflareProvider) ListZones() ([]Zone, error) {
 	ctx, cancel := cfCtx()
 	defer cancel()
-	var out []Zone
+	out := make([]Zone, 0)
+	ids := make(map[string]string)
 	auto := p.c.Zones.ListAutoPaging(ctx, zones.ZoneListParams{PerPage: cf.F(float64(100))})
 	for auto.Next() {
 		zn := auto.Current()
 		name := cleanName(zn.Name)
 		if name != "" {
 			out = append(out, Zone{ID: zn.ID, Name: name})
+			ids[name] = zn.ID
 		}
 	}
 	if err := auto.Err(); err != nil {
 		return nil, cfErr("查询域名列表", err)
 	}
+	p.zoneMu.Lock()
+	p.zoneIDs = ids
+	p.zoneMu.Unlock()
 	return out, nil
 }
 

@@ -316,7 +316,18 @@ func parseRecordLine(line, zone string, defaultTTL int) (parsedRecord, error) {
 	if rtype == "" {
 		return parsedRecord{}, fmt.Errorf("缺少记录类型")
 	}
-	rdata := strings.Join(tokens[idx:], " ")
+	rdataTokens := tokens[idx:]
+	if len(rdataTokens) >= 2 {
+		last := rdataTokens[len(rdataTokens)-1]
+		if t, err := strconv.Atoi(last); err == nil && t >= 0 && t <= 86400*7 {
+			// 兼容「名称 类型 记录值 [TTL]」末尾 TTL；TXT 仅在值带引号时剥离，避免误吞纯数字文本
+			if rtype != "TXT" || strings.HasSuffix(rdataTokens[len(rdataTokens)-2], "\"") {
+				ttl = t
+				rdataTokens = rdataTokens[:len(rdataTokens)-1]
+			}
+		}
+	}
+	rdata := strings.Join(rdataTokens, " ")
 	if rdata == "" {
 		return parsedRecord{}, fmt.Errorf("缺少记录值")
 	}

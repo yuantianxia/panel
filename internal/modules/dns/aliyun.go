@@ -64,7 +64,7 @@ func (p *aliyunProvider) ListRecords(zone string) ([]Record, error) {
 	for page := int64(1); page <= 50; page++ {
 		resp, err := p.c.DescribeDomainRecords(&client.DescribeDomainRecordsRequest{
 			DomainName: tea.String(cleanName(zone)),
-			PageSize:   tea.Int64(100),
+			PageSize:   tea.Int64(500),
 			PageNumber: tea.Int64(page),
 		})
 		if err != nil {
@@ -97,7 +97,7 @@ func (p *aliyunProvider) ListRecords(zone string) ([]Record, error) {
 				Line:  tea.StringValue(r.Line),
 			})
 		}
-		if len(body.DomainRecords.Record) < 100 {
+		if len(body.DomainRecords.Record) < 500 {
 			break
 		}
 	}
