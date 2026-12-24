@@ -1,11 +1,20 @@
-# Windows 分支 CNB 流水线（仅作用于 Windows 分支，不影响 main 的 go-gate / frontend-gate）。
-# WinUI 3 需要 Windows 宿主 + Windows SDK 10.0.26100 + .NET 8 SDK + Inno Setup 6，
-# 因此指定根组织自托管 Windows 构建节点（namespace: group，宿主机 PowerShell 直跑、免 Docker）。
-# 发版：在 Windows 分支提交上打 desktop-vX.Y.Z 标签并推送，自动测试/打包/上传 Release/回写更新清单。
+# Windows 分支 CNB 流水线（Windows 分支独立配置，main 面板流水线不受影响）。
+# WinUI 3 / Windows SDK 10.0.26100 / Inno Setup 依赖 Windows 宿主，
+# 因此使用根组织自托管 Windows 构建节点（namespace: group，宿主机 PowerShell 直跑，免 Docker）。
+# 一次接入步骤见 desktop/README.md「一次性接入 Windows 构建机」：
+# 需预先安装 Git for Windows / .NET 8 SDK / Windows SDK 10.0.26100 / Inno Setup 6，
+# 并在组织构建节点中以标签 windows 接入上线。
+#
+# 事件与触发：
+# - Windows.push（含 Windows 分支 PR）/ Windows.pull_request：单元/逻辑测试 + dotnet publish + zip 构建验证（不发布）。
+# - desktop-vX.Y.Z 标签（tag_push）：构建验证 + 上传 CNB Release + 回写 Windows 分支更新清单；
+#   非 desktop-v* 标签直接跳过，不抢占面板 latest 指针。
+# - 手动触发（web_trigger_desktop_build）：在 Windows 分支手动执行构建验证。
 
 Windows:
   push:
-    desktop-verify:
+    desktop-verify: &desktop-verify
+      name: desktop-verify
       runner:
         namespace: group
         tags:
@@ -15,20 +24,16 @@ Windows:
           script: |
             $ErrorActionPreference = 'Stop'
             Set-Location $env:CNB_BUILD_WORKSPACE
-            $dotnet = $null
-            $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
-            if ($cmd -and (& $cmd.Source --list-sdks 2>$null)) { $dotnet = $cmd.Source }
-            if (-not $dotnet) { $dotnet = Join-Path $env:USERPROFILE '.dotnet\dotnet.exe' }
-            $env:DOTNET_ROOT = Split-Path -Parent $dotnet
-            $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
-            & $dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj -c Release --nologo
-            if ($LASTEXITCODE -ne 0) { throw "dotnet test 失败（exit $LASTEXITCODE）" }
-            & .\scripts\build-desktop.ps1 -Zip -Installer
-            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
+            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1
+  pull_request:
+    desktop-pr-verify: *desktop-verify
+  web_trigger_desktop_build: *desktop-verify
 
 $:
+  # 仅 tag_push 生效：desktop-vX.Y.Z 自动发布，panel-v* 等其它标签跳过。
   tag_push:
     desktop-release:
+      name: desktop-release
       runner:
         namespace: group
         tags:
@@ -43,6 +48,7 @@ $:
               exit 0
             }
             $version = $Matches[1]
-            & .\scripts\build-desktop.ps1 -Zip -Installer -Version $version
-            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
+            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1 -Installer -Version $version
+            if ($LASTEXITCODE -ne 0) { throw "ci-desktop.ps1 失败（exit $LASTEXITCODE）" }
             & .\scripts\desktop-release.ps1 -Tag $env:CNB_BRANCH
+            if ($LASTEXITCODE -ne 0) { throw "desktop-release.ps1 失败（exit $LASTEXITCODE）" }
