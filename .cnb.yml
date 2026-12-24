@@ -148,7 +148,7 @@ azapp:
             CHECK=$(curl -sS -w "\nHTTP:%{http_code}" -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/tags/app-release") || { echo "❌ 自检查询失败"; exit 1; }
             echo "== 自检 REL 尾部: $(echo "$CHECK" | tail -c 500)"
 
-        - name: 清理旧 APK 附件（只保留最新版）
+        - name: 清理旧版本附件（只保留最新 APK + VERSION.json）
           script: |
             VER=$(cat /workspace/dist/VERSION)
             KEEP="clupanel-panel-$VER.apk"
@@ -166,7 +166,9 @@ azapp:
                 "$KEEP"|VERSION.json)
                   echo "保留: $A_NAME"
                   ;;
-                clupanel-panel-*.apk|clupanel-panel-*.apk)
+                *)
+                  # 不保留任何历史版本：除最新 APK 与 VERSION.json 外，旧版 APK
+                  # （含历史改名遗留，如 app-release.apk / clupanel-*.apk）与其他遗留附件全删。
                   C=$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/json" "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/releases/$REL_ID/assets/$A_ID") || C="ERR"
                   if [ "$C" = "200" ] || [ "$C" = "204" ]; then
                     echo "🗑️ 已删旧版: $A_NAME (id=$A_ID)"
@@ -175,9 +177,7 @@ azapp:
                     echo "⚠️ 删除失败(HTTP:$C): $A_NAME (id=$A_ID)，跳过"
                   fi
                   ;;
-                *)
-                  echo "保留: $A_NAME"
-                  ;;
               esac
             done < /tmp/assets.tsv
-            echo "✅ 清理完成：删除 $DELETED 个旧 APK 附件，仅保留最新版 $KEEP"
+            LEFT=$(echo "$REL" | jq -r --arg keep "$KEEP" '[.assets[]?.name | select(. != $keep and . != "VERSION.json")] | length')
+            echo "✅ 清理完成：删除 $DELETED 个旧附件，仅保留最新版 $KEEP 与 VERSION.json${LEFT:+（⚠️ 仍有 $LEFT 个未删净）}"
