@@ -1,5 +1,5 @@
 import { Activity, ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Package, RefreshCw, Server, Smartphone, TrendingUp } from 'lucide-react'
-import type { ComponentType, ReactNode } from 'react'
+import { useState, type ComponentType, type ReactNode } from 'react'
 import { AppBindDialog } from '../../components/AppBindDialog'
 import { Alert, Button, DataTable, Dialog, FormField, Input, Panel, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
 import { EChart, lineChartOption, networkChartOption } from '../../components/kit/EChart'
@@ -127,9 +127,31 @@ export default function DashboardPage() {
   ]
   const monitorOptions = [{ value: 'local', label: '本机（面板所在服务器）' }, ...model.remoteNodes.map((node) => ({ value: String(node.node.id), label: `${node.node.name}${node.online ? '' : '（离线）'}` }))]
 
+  const [trafficDetailOpen, setTrafficDetailOpen] = useState(false)
   const trafficProviderMeta = TRAFFIC_PROVIDERS.find((p) => p.value === model.trafficForm.provider)
   const trafficCheckedMs = model.traffic?.checked_at ? (model.traffic.checked_at < 1e12 ? model.traffic.checked_at * 1000 : model.traffic.checked_at) : undefined
   const trafficCheckedAt = trafficCheckedMs ? fmtTime(trafficCheckedMs) : ''
+  const trafficSupported = Boolean(model.traffic?.supported)
+  const trafficHero = (() => {
+    const t = model.traffic
+    if (!t?.configured || t.error || !t.packages?.length) return null
+    const pkg = t.packages[0]
+    const exact = pkg.total > 0 ? Math.min(100, Math.max(0, (pkg.used / pkg.total) * 100)) : 0
+    const pctText = pkg.total > 0 ? (exact < 1 ? exact.toFixed(2) : exact < 10 ? exact.toFixed(1) : String(Math.round(exact))) + '%' : '—'
+    const tone: MetricTone = pkg.overflow > 0 || exact > 90 ? 'danger' : exact > 75 ? 'warning' : 'accent'
+    let expire = ''
+    if (pkg.end_time && trafficCheckedMs) {
+      const endMs = new Date(pkg.end_time).getTime()
+      if (!isNaN(endMs)) {
+        const diff = endMs - trafficCheckedMs
+        expire = diff <= 0 ? '已到期' : `剩余 ${Math.ceil(diff / 86400000)} 天`
+      }
+    }
+    const statusPill = pkg.overflow > 0 ? { label: '已超额', tone: 'danger' as const }
+      : expire === '已到期' ? { label: '已到期', tone: 'danger' as const }
+        : expire ? { label: expire, tone: exact > 75 ? 'warn' as const : 'ok' as const } : null
+    return { pkg, exact, pctText, tone, statusPill }
+  })()
   const healthSurface = {
     ok: 'border-success/25 bg-success-soft',
     warn: 'border-warning/30 bg-warning-soft',
@@ -158,8 +180,8 @@ export default function DashboardPage() {
             <Button size="sm" icon={Smartphone} onClick={() => model.setBindDlg(true)}>绑定 APP</Button>
           </div>
         </div>
-        <div className="relative grid items-center gap-3 px-5 py-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(420px,.8fr)] xl:px-6">
-          <div className={'rounded-2xl border p-4 ' + healthSurface[model.health.tone]}>
+        <div className={'relative grid items-stretch gap-3 px-5 py-3 xl:px-6 ' + (trafficSupported ? 'xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_minmax(420px,.85fr)]' : 'xl:grid-cols-[minmax(0,1.2fr)_minmax(420px,.8fr)]')}>
+          <div className={'flex flex-col justify-center rounded-2xl border p-4 ' + healthSurface[model.health.tone]}>
             <div className="flex items-start gap-3">
               <span className={'grid size-10 shrink-0 place-items-center rounded-xl shadow-sm ' + healthIcon[model.health.tone]}><Activity className="size-5" /></span>
               <div className="min-w-0">
@@ -169,11 +191,51 @@ export default function DashboardPage() {
               </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">CPU</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.cpu)}%</p></div>
-            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">内存</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.mem_pct)}%</p></div>
-            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">负载</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{model.current.load1 != null ? model.current.load1.toFixed(2) : '—'}</p></div>
-            <div className="rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">磁盘</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{!model.remote && model.diskMax != null ? model.diskMax + '%' : '—'}</p></div>
+          {trafficSupported ? (
+            <div className={'flex min-w-0 flex-col justify-between rounded-2xl border p-4 ' + (trafficHero?.tone === 'danger' ? 'border-danger/30 bg-danger-soft' : trafficHero?.tone === 'warning' ? 'border-warning/30 bg-warning-soft' : 'border-accent/25 bg-accent-soft')}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-xs font-medium text-muted">流量包{model.traffic?.provider_label ? ` · ${model.traffic.provider_label}` : ''}</p>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button size="sm" type="text" icon={RefreshCw} loading={model.trafficLoading} onClick={() => void model.refreshTraffic(true)} ariaLabel="刷新流量包" title="刷新流量包" />
+                  <Button size="sm" type="text" onClick={() => setTrafficDetailOpen(true)}>详情</Button>
+                </div>
+              </div>
+              <div className="mt-2 flex items-center gap-3">
+                <span className={'grid size-10 shrink-0 place-items-center rounded-xl shadow-sm ' + (trafficHero?.tone === 'danger' ? 'bg-danger text-white' : trafficHero?.tone === 'warning' ? 'bg-warning text-white' : 'bg-accent text-white')}><Package className="size-5" /></span>
+                {trafficHero ? (
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span className="font-mono text-xl font-semibold tracking-tight tabular-nums text-foreground">{fmtBytes(trafficHero.pkg.remaining)}</span>
+                      <span className="text-xs text-muted">剩余可用</span>
+                      {trafficHero.statusPill ? <StatusPill label={trafficHero.statusPill.label} tone={trafficHero.statusPill.tone} /> : null}
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-muted" title={trafficHero.pkg.name}>已用 {trafficHero.pctText}（{fmtBytes(trafficHero.pkg.used)} / {fmtBytes(trafficHero.pkg.total)}）{model.traffic!.packages.length > 1 ? ` · 共 ${model.traffic!.packages.length} 个包` : ''}</p>
+                  </div>
+                ) : !model.traffic || model.trafficLoading ? (
+                  <div className="min-w-0 flex-1"><p className="text-sm font-medium text-foreground">正在查询流量包…</p><p className="mt-1 text-xs text-muted">向云厂商获取套餐用量</p></div>
+                ) : !model.traffic.configured ? (
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-foreground">未配置云凭据</p>
+                    <p className="mt-0.5 truncate text-xs text-muted">填写 AccessKey/SecretKey 查看套餐流量</p>
+                  </div>
+                ) : (
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-foreground">{model.traffic.error ? '流量包查询失败' : '暂无流量包数据'}</p>
+                    <p className="mt-0.5 truncate text-xs text-muted" title={model.traffic.error || ''}>{model.traffic.error || '实例可能为按流量计费或无套餐包'}</p>
+                  </div>
+                )}
+                {model.traffic && !trafficHero ? <Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button> : null}
+              </div>
+              <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-surface">
+                <div className={'h-full rounded-full ' + (trafficHero?.tone === 'danger' ? 'bg-danger' : trafficHero?.tone === 'warning' ? 'bg-warning' : 'bg-accent')} style={{ width: `${trafficHero ? Math.max(trafficHero.pkg.used > 0 ? 1 : 0, trafficHero.exact) : 0}%` }} />
+              </div>
+            </div>
+          ) : null}
+          <div className={'grid grid-cols-2 gap-2 sm:grid-cols-4 ' + (trafficSupported ? 'xl:col-span-2 2xl:col-span-1' : '')}>
+            <div className="flex flex-col justify-center rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">CPU</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.cpu)}%</p></div>
+            <div className="flex flex-col justify-center rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">内存</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{fix(model.current.mem_pct)}%</p></div>
+            <div className="flex flex-col justify-center rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">负载</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{model.current.load1 != null ? model.current.load1.toFixed(2) : '—'}</p></div>
+            <div className="flex flex-col justify-center rounded-2xl border border-border bg-surface-secondary px-3 py-2.5"><p className="text-[11px] text-muted">磁盘</p><p className="mt-1 font-mono text-lg font-semibold tabular-nums">{!model.remote && model.diskMax != null ? model.diskMax + '%' : '—'}</p></div>
           </div>
         </div>
         {model.remote ? <div className="relative border-t border-separator px-5 py-2.5 text-xs text-muted xl:px-6">远程节点仅采集基础指标；磁盘与进程请用「节点管理」或终端。</div> : null}
@@ -196,33 +258,38 @@ export default function DashboardPage() {
           </div>
         </Panel>
       </div>
-      {/* 云功能卡片：仅当监控对象受支持（本机识别为三家云厂，或已手动配置凭据）时显示 */}
-      {model.traffic?.supported ? (
-      <Panel title="流量包详情" description={model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'} icon={Package}
-        actions={<div className="flex items-center gap-2"><Button size="sm" type="text" icon={RefreshCw} loading={model.trafficLoading} onClick={() => void model.refreshTraffic(true)} aria-label="刷新流量包">刷新</Button><Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button></div>}>
-        {!model.traffic ? (
-          <div className="rounded-2xl border border-dashed border-border bg-surface-secondary/40 px-4 py-6 text-center text-xs text-muted">{model.trafficLoading ? '正在查询流量包用量…' : '暂无流量包数据'}</div>
-        ) : !model.traffic.configured ? (
-          <Alert tone="neutral">未配置流量包查询：点击右上角「配置」，填写监控对象所在云账号的 AccessKey/SecretKey（当前仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L）。</Alert>
-        ) : model.traffic.error ? (
-          <Alert tone="warn"><span className="whitespace-pre-wrap">{model.traffic.error}</span></Alert>
-        ) : (
-          <div className="flex min-w-0 flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-surface-secondary/70 px-3.5 py-2 text-xs">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted">
-                {model.traffic.region ? <span className="inline-flex items-center gap-1.5">地域<span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{model.traffic.region}</span></span> : null}
-                {model.traffic.instance_id ? <span className="inline-flex min-w-0 items-center gap-1.5">实例<span className="max-w-[220px] truncate rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground sm:max-w-[320px]" title={model.traffic.instance_id}>{model.traffic.instance_id}</span></span> : null}
-              </div>
-              {trafficCheckedAt ? <span className="shrink-0 font-mono text-[11px] text-muted">更新于 {trafficCheckedAt}</span> : null}
+      <Dialog open={trafficDetailOpen} onOpenChange={setTrafficDetailOpen} title="流量包详情" width={980} showFooter={false}>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted">{model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'}</span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" type="text" icon={RefreshCw} loading={model.trafficLoading} onClick={() => void model.refreshTraffic(true)}>刷新</Button>
+              <Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button>
             </div>
-            <div className={'grid min-w-0 gap-3 ' + (model.traffic.packages.length > 1 ? 'xl:grid-cols-2' : '')}>
-              {model.traffic.packages.map((pkg, idx) => <TrafficPackageCard key={`${pkg.name}-${idx}`} pkg={pkg} checkedAtMs={trafficCheckedMs} />)}
-            </div>
-            {model.traffic.packages.length === 0 ? <Alert tone="neutral">云账号下未查询到流量包数据（实例可能为按流量计费或无套餐流量包）。</Alert> : null}
           </div>
-        )}
-      </Panel>
-      ) : null}
+          {!model.traffic ? (
+            <div className="rounded-2xl border border-dashed border-border bg-surface-secondary/40 px-4 py-6 text-center text-xs text-muted">{model.trafficLoading ? '正在查询流量包用量…' : '暂无流量包数据'}</div>
+          ) : !model.traffic.configured ? (
+            <Alert tone="neutral">未配置流量包查询：点击「配置」，填写监控对象所在云账号的 AccessKey/SecretKey（当前仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L）。</Alert>
+          ) : model.traffic.error ? (
+            <Alert tone="warn"><span className="whitespace-pre-wrap">{model.traffic.error}</span></Alert>
+          ) : (
+            <div className="flex min-w-0 flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-surface-secondary/70 px-3.5 py-2 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted">
+                  {model.traffic.region ? <span className="inline-flex items-center gap-1.5">地域<span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{model.traffic.region}</span></span> : null}
+                  {model.traffic.instance_id ? <span className="inline-flex min-w-0 items-center gap-1.5">实例<span className="max-w-[220px] truncate rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground sm:max-w-[320px]" title={model.traffic.instance_id}>{model.traffic.instance_id}</span></span> : null}
+                </div>
+                {trafficCheckedAt ? <span className="shrink-0 font-mono text-[11px] text-muted">更新于 {trafficCheckedAt}</span> : null}
+              </div>
+              <div className={'grid min-w-0 gap-3 ' + (model.traffic.packages.length > 1 ? 'xl:grid-cols-2' : '')}>
+                {model.traffic.packages.map((pkg, idx) => <TrafficPackageCard key={`${pkg.name}-${idx}`} pkg={pkg} checkedAtMs={trafficCheckedMs} />)}
+              </div>
+              {model.traffic.packages.length === 0 ? <Alert tone="neutral">云账号下未查询到流量包数据（实例可能为按流量计费或无套餐流量包）。</Alert> : null}
+            </div>
+          )}
+        </div>
+      </Dialog>
 
       {!model.remote ? <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,.9fr)_minmax(0,1.1fr)]">
         <Panel title="存储空间" description={model.diskDesc} icon={HardDrive} actions={model.diskMax != null ? <StatusPill label={'最高 ' + model.diskMax + '%'} tone={model.pctTone(model.diskMax)} /> : null} flush><DataTable columns={diskColumns} rows={model.disks} rowKey={(row) => row.mount} emptyTitle="未检测到磁盘信息" ariaLabel="磁盘用量" /></Panel>
