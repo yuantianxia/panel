@@ -72,6 +72,7 @@ export function useDashboardModel() {
   const inFlight = useRef(false)
   // ---- 流量包详情状态 ----
   const [traffic, setTraffic] = useState<TrafficResult | null>(null)
+  const [trafficLoading, setTrafficLoading] = useState(false)
   const [trafficDlg, setTrafficDlg] = useState(false)
   const [trafficSaving, setTrafficSaving] = useState(false)
   const [trafficDetecting, setTrafficDetecting] = useState(false)
@@ -142,13 +143,16 @@ export function useDashboardModel() {
   // ---- 流量包详情：低频拉取（60s 轮询 + 切换对象即刷），不影响 3s 指标轮询 ----
   const trafficNode = nodeSel === 'local' ? 0 : Number(nodeSel)
 
-  const refreshTraffic = useCallback(async () => {
+  const refreshTraffic = useCallback(async (force = false) => {
     if (!Number.isFinite(trafficNode)) return
+    setTrafficLoading(true)
     try {
-      const res = await api.get(`/dashboard/traffic?node=${trafficNode}`) as TrafficResult
+      const res = await api.get(`/dashboard/traffic?node=${trafficNode}${force ? '&force=1' : ''}`) as TrafficResult
       setTraffic(res)
     } catch {
-      setTraffic(null)
+      if (!force) setTraffic(null)
+    } finally {
+      setTrafficLoading(false)
     }
   }, [trafficNode])
 
@@ -241,5 +245,5 @@ export function useDashboardModel() {
   const worst = Math.max(Number(current.cpu) || 0, Number(current.mem_pct) || 0, diskMax || 0, loadPenalty)
   const health = !loaded ? { tone: 'neutral' as const, text: '正在采集系统指标…' } : worst > 85 ? { tone: 'danger' as const, text: '资源占用告警' } : worst > 70 ? { tone: 'warn' as const, text: '资源占用偏高' } : { tone: 'ok' as const, text: '系统运行正常' }
 
-  return { current, host, disks, procs, history, loaded, remote, remoteNodes, nodeSel, setNodeSel, bindDlg, setBindDlg, diskMax, diskDesc, pctTone, loadTone, health, refresh, traffic, trafficDlg, setTrafficDlg, trafficSaving, trafficDetecting, trafficForm, setTrafficForm, openTrafficDlg, saveTraffic, detectTraffic, refreshTraffic }
+  return { current, host, disks, procs, history, loaded, remote, remoteNodes, nodeSel, setNodeSel, bindDlg, setBindDlg, diskMax, diskDesc, pctTone, loadTone, health, refresh, traffic, trafficLoading, trafficDlg, setTrafficDlg, trafficSaving, trafficDetecting, trafficForm, setTrafficForm, openTrafficDlg, saveTraffic, detectTraffic, refreshTraffic }
 }

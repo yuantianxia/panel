@@ -1,7 +1,7 @@
 import { Activity, ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Package, RefreshCw, Server, Smartphone, TrendingUp } from 'lucide-react'
 import type { ComponentType, ReactNode } from 'react'
 import { AppBindDialog } from '../../components/AppBindDialog'
-import { Alert, Button, DataTable, Dialog, FormField, Input, Panel, Progress, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
+import { Alert, Button, DataTable, Dialog, FormField, Input, Panel, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
 import { EChart, lineChartOption, networkChartOption } from '../../components/kit/EChart'
 import { themeStore } from '../../app/stores/theme'
 import { useStore } from '../../app/stores/react'
@@ -38,6 +38,77 @@ function DashboardMetric({ title, value, hint, icon: Icon, tone = 'default', pro
   )
 }
 
+function TrafficPackageCard({ pkg, checkedAtMs }: { pkg: TrafficPackage; checkedAtMs?: number }) {
+  const exactPct = pkg.total > 0 ? Math.min(100, Math.max(0, (pkg.used / pkg.total) * 100)) : 0
+  const pctText = pkg.total > 0 ? (exactPct < 1 ? exactPct.toFixed(2) : exactPct < 10 ? exactPct.toFixed(1) : String(Math.round(exactPct))) + '%' : '—'
+  const remainPctText = pkg.total > 0 ? Math.max(0, 100 - exactPct).toFixed(1) + '%' : null
+  const tone = pkg.overflow > 0 || exactPct > 90 ? 'danger' : exactPct > 75 ? 'warning' : 'accent'
+  const ringStroke = tone === 'danger' ? 'var(--danger)' : tone === 'warning' ? 'var(--warning)' : 'var(--accent)'
+  const valueClass = tone === 'danger' ? 'text-danger' : tone === 'warning' ? 'text-warning' : 'text-foreground'
+  const status = pkg.overflow > 0 ? { tone: 'danger' as const, text: '已超额' }
+    : pkg.status === 'NETWORK_NORMAL' || !pkg.status ? { tone: 'ok' as const, text: '正常' }
+      : { tone: 'warn' as const, text: pkg.status }
+
+  const fmtDate = (raw?: string) => {
+    if (!raw) return ''
+    const d = new Date(raw)
+    if (isNaN(d.getTime())) return ''
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  const startText = fmtDate(pkg.start_time)
+  const endText = fmtDate(pkg.end_time)
+  let daysLeft: { label: string; tone: 'ok' | 'warn' | 'danger' } | null = null
+  if (pkg.end_time && checkedAtMs) {
+    const endMs = new Date(pkg.end_time).getTime()
+    if (!isNaN(endMs)) {
+      const diff = endMs - checkedAtMs
+      daysLeft = diff <= 0 ? { label: '已到期', tone: 'danger' } : { label: `剩余 ${Math.ceil(diff / 86400000)} 天`, tone: diff <= 7 * 86400000 ? 'warn' : 'ok' }
+    }
+  }
+
+  const radius = 34
+  const circumference = 2 * Math.PI * radius
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4 rounded-2xl border border-border bg-surface-secondary/50 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:p-5">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="relative size-20 shrink-0">
+          <svg viewBox="0 0 80 80" className="size-20 -rotate-90">
+            <circle cx="40" cy="40" r={radius} fill="none" stroke="var(--border)" strokeWidth="8" />
+            <circle cx="40" cy="40" r={radius} fill="none" stroke={ringStroke} strokeWidth="8" strokeLinecap="round"
+              strokeDasharray={circumference} strokeDashoffset={circumference * (1 - exactPct / 100)} />
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <span className="font-mono text-[13px] font-semibold tabular-nums text-foreground">{pctText}</span>
+            <span className="text-[10px] text-muted">已用</span>
+          </div>
+        </div>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-base font-semibold text-foreground">{pkg.name || '流量包'}</span>
+            <StatusPill label={status.text} tone={status.tone} />
+            {daysLeft ? <StatusPill label={daysLeft.label} tone={daysLeft.tone} /> : null}
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            已用 <span className="font-mono font-medium text-foreground">{fmtBytes(pkg.used)}</span>
+            <span className="mx-1.5 text-muted/60">/</span>
+            总量 <span className="font-mono font-medium text-foreground">{fmtBytes(pkg.total)}</span>
+          </p>
+          {startText && endText ? <p className="mt-1 font-mono text-[11px] text-muted">{startText} ~ {endText}</p> : null}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-8 border-t border-separator pt-3 sm:border-l sm:border-t-0 sm:pl-8 sm:pt-0">
+        <div>
+          <p className="text-xs text-muted">{pkg.overflow > 0 ? '超额流量' : '剩余可用'}</p>
+          <p className={'mt-1 font-mono text-2xl font-semibold tabular-nums ' + valueClass}>{fmtBytes(pkg.overflow > 0 ? pkg.overflow : pkg.remaining)}</p>
+          {pkg.overflow > 0 ? <p className="mt-0.5 text-xs text-danger">套餐已用尽，可能产生额外计费</p>
+            : remainPctText ? <p className="mt-0.5 text-xs text-muted">可用占比 {remainPctText}</p> : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function DashboardPage() {
   const model = useDashboardModel()
   useStore(themeStore)
@@ -56,21 +127,9 @@ export default function DashboardPage() {
   ]
   const monitorOptions = [{ value: 'local', label: '本机（面板所在服务器）' }, ...model.remoteNodes.map((node) => ({ value: String(node.node.id), label: `${node.node.name}${node.online ? '' : '（离线）'}` }))]
 
-  // ---- 流量包详情卡片 ----
-  const trafficPct = (pkg: TrafficPackage) => pkg.total > 0 ? Math.min(100, Math.round((pkg.used / pkg.total) * 100)) : 0
-  const trafficColor = (pkg: TrafficPackage) => {
-    const pct = trafficPct(pkg)
-    return pct > 90 ? 'danger' : pct > 75 ? 'warning' : 'accent'
-  }
-  const trafficPeriod = (pkg: TrafficPackage) => {
-    const start = pkg.start_time ? new Date(pkg.start_time) : null
-    const end = pkg.end_time ? new Date(pkg.end_time) : null
-    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) return ''
-    return `${fmt(start)} ~ ${fmt(end)}`
-  }
-  const trafficStatus = (pkg: TrafficPackage) => pkg.status === 'NETWORK_NORMAL' ? { tone: 'ok' as const, text: '正常' } : pkg.status ? { tone: 'warn' as const, text: pkg.status } : null
   const trafficProviderMeta = TRAFFIC_PROVIDERS.find((p) => p.value === model.trafficForm.provider)
+  const trafficCheckedMs = model.traffic?.checked_at ? (model.traffic.checked_at < 1e12 ? model.traffic.checked_at * 1000 : model.traffic.checked_at) : undefined
+  const trafficCheckedAt = trafficCheckedMs ? fmtTime(trafficCheckedMs) : ''
   const healthSurface = {
     ok: 'border-success/25 bg-success-soft',
     warn: 'border-warning/30 bg-warning-soft',
@@ -140,30 +199,25 @@ export default function DashboardPage() {
       {/* 云功能卡片：仅当监控对象受支持（本机识别为三家云厂，或已手动配置凭据）时显示 */}
       {model.traffic?.supported ? (
       <Panel title="流量包详情" description={model.traffic?.provider_label || '轻量服务器套餐流量包用量（腾讯云 / 阿里云 / 华为云）'} icon={Package}
-        actions={<div className="flex items-center gap-2"><Button size="sm" type="text" icon={RefreshCw} onClick={() => void model.refreshTraffic()} aria-label="刷新流量包">刷新</Button><Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button></div>}>
-        {!model.traffic || !model.traffic.configured ? (
+        actions={<div className="flex items-center gap-2"><Button size="sm" type="text" icon={RefreshCw} loading={model.trafficLoading} onClick={() => void model.refreshTraffic(true)} aria-label="刷新流量包">刷新</Button><Button size="sm" onClick={() => void model.openTrafficDlg()}>配置</Button></div>}>
+        {!model.traffic ? (
+          <div className="rounded-2xl border border-dashed border-border bg-surface-secondary/40 px-4 py-6 text-center text-xs text-muted">{model.trafficLoading ? '正在查询流量包用量…' : '暂无流量包数据'}</div>
+        ) : !model.traffic.configured ? (
           <Alert tone="neutral">未配置流量包查询：点击右上角「配置」，填写监控对象所在云账号的 AccessKey/SecretKey（当前仅支持腾讯云轻量、阿里云轻量、华为云 Flexus L）。</Alert>
         ) : model.traffic.error ? (
           <Alert tone="warn"><span className="whitespace-pre-wrap">{model.traffic.error}</span></Alert>
         ) : (
-          <div className="flex flex-col gap-3">
-            {model.traffic.region || model.traffic.instance_id ? <p className="text-xs text-muted">{model.traffic.provider_label} · {model.traffic.region || '-'} · {model.traffic.instance_id || '-'} · 更新于 {fmtTime(model.traffic.checked_at)}</p> : null}
-            {model.traffic.packages.map((pkg, idx) => {
-              const st = trafficStatus(pkg)
-              return (
-                <div key={`${pkg.name}-${idx}`} className="flex min-w-0 flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <div className="flex min-w-0 items-center gap-2"><span className="truncate text-sm font-medium text-foreground">{pkg.name || '流量包'}</span>{st ? <StatusPill label={st.text} tone={st.tone} /> : null}</div>
-                    <span className="font-mono text-xs text-muted">已用 {fmtBytes(pkg.used)} / 总量 {fmtBytes(pkg.total)}</span>
-                  </div>
-                  <Progress value={trafficPct(pkg)} color={trafficColor(pkg)} />
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 text-xs text-muted">
-                    <span>剩余 {fmtBytes(pkg.remaining)}{pkg.overflow > 0 ? ` · 超额 ${fmtBytes(pkg.overflow)}` : ''}</span>
-                    {trafficPeriod(pkg) ? <span>{trafficPeriod(pkg)}</span> : null}
-                  </div>
-                </div>
-              )
-            })}
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-surface-secondary/70 px-3.5 py-2 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted">
+                {model.traffic.region ? <span className="inline-flex items-center gap-1.5">地域<span className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">{model.traffic.region}</span></span> : null}
+                {model.traffic.instance_id ? <span className="inline-flex min-w-0 items-center gap-1.5">实例<span className="max-w-[220px] truncate rounded-md bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground sm:max-w-[320px]" title={model.traffic.instance_id}>{model.traffic.instance_id}</span></span> : null}
+              </div>
+              {trafficCheckedAt ? <span className="shrink-0 font-mono text-[11px] text-muted">更新于 {trafficCheckedAt}</span> : null}
+            </div>
+            <div className={'grid min-w-0 gap-3 ' + (model.traffic.packages.length > 1 ? 'xl:grid-cols-2' : '')}>
+              {model.traffic.packages.map((pkg, idx) => <TrafficPackageCard key={`${pkg.name}-${idx}`} pkg={pkg} checkedAtMs={trafficCheckedMs} />)}
+            </div>
             {model.traffic.packages.length === 0 ? <Alert tone="neutral">云账号下未查询到流量包数据（实例可能为按流量计费或无套餐流量包）。</Alert> : null}
           </div>
         )}

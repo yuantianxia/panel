@@ -191,8 +191,9 @@ func trafficNodeID(c *gin.Context) uint {
 // trafficInfo GET /dashboard/traffic?node=<id|0>：查询流量包详情（带缓存）。
 func (m *Module) trafficInfo(c *gin.Context) {
 	nodeID := trafficNodeID(c)
+	force := c.Query("force") == "1"
 	m.trafficMu.Lock()
-	if ent, ok := m.trafficCache[nodeID]; ok {
+	if ent, ok := m.trafficCache[nodeID]; ok && !force {
 		ttl := trafficCacheTTL
 		if ent.res.Error != "" {
 			ttl = trafficErrTTL
