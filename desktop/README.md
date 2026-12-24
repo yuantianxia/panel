@@ -2,6 +2,9 @@
 
 C# / WinUI 3 原生重写的云枢面板桌面客户端，替代旧的 Go + go-webview2 壳。
 
+> **独立分支托管**：Windows 桌面端代码独立维护在 CNB 仓库分支 [`Windows`](https://cnb.cool/hanyuxin/panel/-/tree/Windows)，
+> `main` 分支只保留面板服务端 / Web 代码与面板发布流水线。请在本地切到 `Windows` 分支后执行桌面端构建。
+
 ## 技术栈与运行形态
 
 - `.NET 8`（`net8.0-windows10.0.19041.0`）+ Windows App SDK `1.8` + WinUI 3（XAML 原生界面，蓝色 Fluent 风格 `#2563eb`）。

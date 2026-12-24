@@ -1,3 +1,6 @@
+# 【Windows 分支】Windows 桌面端独立开发分支：桌面端基于 C# / WinUI 3（需 Windows + Windows SDK 本地构建），
+# 不使用下方仅面向 main 分支的 go/frontend 门禁与 panel-v* 自动打标、服务端发布流水线。
+# 本分支 push 不触发任何流水线；tag_push 仅放行 panel-v* 标签且会按分支文件内容拦截非面板场景。
 # main 与 panel tag 使用相同质量门：发布回归 + go vet/test/build + 前端干净重建/嵌入产物 SHA256 比对。
 # 发布协议见 scripts/panel-release.mjs：Git ref CAS 锁（不超时抢占），版本单调，附件全量验算，
 # main + 锁原子 CAS 回写后才提升 latest、清理严格旧版本。仅保留最新 1 个面板 Release，APP 不动。
