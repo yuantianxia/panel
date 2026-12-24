@@ -176,7 +176,7 @@ data class PanelInfo(
 )
 
 @Serializable
-data class AppCfg(val public_url: String = "", val apk_url: String = "", val latest_version: String = "", val release_notes: String = "")
+data class AppCfg(val public_url: String = "", val apk_url: String = "", val latest_version: String = "", val release_notes: String = "", val sha256: String = "")
 
 @Serializable
 data class TwoFAStatus(val enabled: Boolean = false)
@@ -272,7 +272,16 @@ data class CertInfo(
     val not_after: String = "",
     val days_left: Int = 0,
     val source: String = "",
+    val auto_renew: Boolean = false,
+    val ca: String = "",
+    val challenge: String = "",
+    val staging: Boolean = false,
+    val panel_tls: Boolean = false,
+    val bound_sites: List<String> = emptyList(),
 )
+
+@Serializable
+data class CertIssueResult(val domain: String = "", val dir: String = "")
 
 // Docker
 @Serializable
@@ -287,6 +296,24 @@ data class DockerOverview(
 @Serializable
 data class DockerStatus(val installed: Boolean = false, val version: String = "", val compose: Boolean = false)
 
+@Serializable
+data class DockerContainer(
+    val id: String = "",
+    val name: String = "",
+    val image: String = "",
+    val state: String = "",
+    val status: String = "",
+    val ports: String = "",
+)
+
+@Serializable
+data class DockerImage(
+    val id: String = "",
+    val repository: String = "",
+    val tag: String = "",
+    val size: String = "",
+)
+
 // 数据库
 @Serializable
 data class DbStatus(val mysql: DbEngineStatus = DbEngineStatus(), val pg: DbEngineStatus = DbEngineStatus())
@@ -296,6 +323,63 @@ data class DbEngineStatus(val installed: Boolean = false, val addr: String = "")
 
 @Serializable
 data class DbUser(val user: String = "", val host: String = "")
+
+@Serializable
+data class DbUserRow(val user: String = "", val host: String = "")
+
+@Serializable
+data class DbBackup(
+    val file: String = "",
+    val engine: String = "",
+    val database: String = "",
+    val task_id: Long = 0,
+    val size: Long = 0,
+    val time: String = "",
+)
+
+// 仪表盘云流量包
+@Serializable
+data class TrafficPackage(
+    val name: String = "",
+    val total: Double = 0.0,
+    val used: Double = 0.0,
+    val remaining: Double = 0.0,
+    val overflow: Double = 0.0,
+    val start_time: String = "",
+    val end_time: String = "",
+    val status: String = "",
+)
+
+@Serializable
+data class TrafficResult(
+    val supported: Boolean = false,
+    val configured: Boolean = false,
+    val provider: String = "",
+    val provider_label: String = "",
+    val region: String = "",
+    val instance_id: String = "",
+    val packages: List<TrafficPackage> = emptyList(),
+    val checked_at: Long = 0,
+    val error: String = "",
+)
+
+// 商店已装应用与登录信息
+@Serializable
+data class InstalledApp(val app: AppInst = AppInst(), val status: String = "")
+
+@Serializable
+data class AppLoginInfo(
+    val id: Long = 0,
+    val name: String = "",
+    val login_url: String = "",
+    val login_user: String = "",
+    val login_pass: String = "",
+    val login_hint: String = "",
+)
+
+// MCP Token 状态（宽松解析，不含 scopes 等数组字段）
+@Serializable
+data class McpTokenState(val enabled: Boolean = false, val token: String = "")
 
 // 告警规则
 @Serializable
@@ -337,19 +421,25 @@ data class QrCreateResp(val key: String = "", val qr_text: String = "", val expi
 @Serializable
 data class QrData(val host: String, val entrance: String, val key: String, val bindKey: String = "", val v2: Boolean, val isTotp: Boolean = false) {
     companion object {
-        fun parse(text: String): QrData? {
-            val isBind = text.startsWith("clupanel://bind?")
-            if (text.startsWith("otpauth://totp/")) {
-                val secret = text.substringAfter("secret=").substringBefore("&").trim()
-                if (secret.isNotBlank()) return QrData(host = "otpauth", entrance = "", key = secret, isTotp = true, v2 = false)
-            }
-            if (!text.startsWith("clupanel://login?") && !isBind) return null
-            val q = text.substringAfter("?")
-            val map = q.split("&").mapNotNull {
-                val i = it.indexOf('=')
-                if (i <= 0) null else java.net.URLDecoder.decode(it.substring(0, i), "UTF-8") to
-                    java.net.URLDecoder.decode(it.substring(i + 1), "UTF-8")
+        private fun decodePart(s: String): String =
+            runCatching { java.net.URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+
+        private fun queryMap(q: String): Map<String, String> =
+            q.substringBefore('#').split('&').mapNotNull { part ->
+                val i = part.indexOf('=')
+                if (i <= 0) null else decodePart(part.substring(0, i)).trim() to decodePart(part.substring(i + 1))
             }.toMap()
+
+        fun parse(text: String): QrData? {
+            val trimmed = text.trim()
+            if (trimmed.startsWith("otpauth://totp/")) {
+                val secret = queryMap(trimmed.substringAfter('?', ""))["secret"]?.trim().orEmpty()
+                if (secret.isNotBlank()) return QrData(host = "otpauth", entrance = "", key = secret, isTotp = true, v2 = false)
+                return null
+            }
+            val isBind = trimmed.startsWith("clupanel://bind?")
+            if (!trimmed.startsWith("clupanel://login?") && !isBind) return null
+            val map = queryMap(trimmed.substringAfter('?', ""))
             val host = map["host"]?.trim() ?: return null
             val entrance = map["entrance"]?.trim() ?: return null
             if (host.isEmpty() || entrance.isEmpty()) return null
@@ -398,33 +488,33 @@ data class TermLogItem(
 
 @Serializable
 data class NotifyEmailCfg(
-    var enabled: Boolean = false,
-    var host: String = "",
-    var port: Int = 465,
-    var ssl: Boolean = true,
-    var user: String = "",
-    var pass: String = "",
-    var from: String = "",
-    var to: List<String> = emptyList(),
+    val enabled: Boolean = false,
+    val host: String = "",
+    val port: Int = 465,
+    val ssl: Boolean = true,
+    val user: String = "",
+    val pass: String = "",
+    val from: String = "",
+    val to: List<String> = emptyList(),
 )
 
 @Serializable
 data class NotifyWebhookCfg(
-    var enabled: Boolean = false,
-    var type: String = "dingtalk",
-    var url: String = "",
-    var chat_id: String? = null,
+    val enabled: Boolean = false,
+    val type: String = "dingtalk",
+    val url: String = "",
+    val chat_id: String? = null,
 )
 
 @Serializable
 data class S3Cfg(
-    var enabled: Boolean = false,
-    var endpoint: String = "",
-    var access_key: String = "",
-    var secret_key: String = "",
-    var bucket: String = "",
-    var use_ssl: Boolean = true,
-    var prefix: String = "backups/",
+    val enabled: Boolean = false,
+    val endpoint: String = "",
+    val access_key: String = "",
+    val secret_key: String = "",
+    val bucket: String = "",
+    val use_ssl: Boolean = true,
+    val prefix: String = "backups/",
 )
 
 @Serializable

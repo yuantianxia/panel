@@ -1,9 +1,11 @@
-// MainActivity.kt —— 单 Activity 入口 + 生物识别锁门（docs/APP.md §4.3）。
+// MainActivity.kt —— 单 Activity 入口：生物识别锁门 + clupanel:// 深链统一投递 SessionManager。
 package cn.clupanel.panel
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -21,31 +24,31 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import cn.clupanel.panel.data.QrData
+import cn.clupanel.panel.core.session.SessionManager
 import cn.clupanel.panel.data.ServerStore
-import cn.clupanel.panel.ui.handleScan
-import cn.clupanel.panel.ui.AppTheme
-import cn.clupanel.panel.ui.RootApp
+import cn.clupanel.panel.ui.navigation.AppNavHost
+import cn.clupanel.panel.ui.theme.AppTheme
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ServerStore.init(this)
-        handleDeepLink(intent)
+        enableEdgeToEdge()
+        SessionManager.onDeepLink(intent?.dataString)
         setContent {
             AppTheme {
                 LockGate {
-                    RootApp()
+                    AppNavHost()
                 }
             }
         }
@@ -53,62 +56,53 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleDeepLink(intent)
-    }
-
-    /** clupanel://login|bind 深链：与扫码同构分发（Web 一键唤起绑定）。 */
-    private fun handleDeepLink(intent: Intent?) {
-        val data = intent?.data?.toString() ?: return
-        val qr = QrData.parse(data) ?: return
-        runOnUiThread { handleScan(qr) }
+        setIntent(intent)
+        SessionManager.onDeepLink(intent.dataString)
     }
 }
 
-/** 生物识别门：设置页开启后，每次冷启动需指纹/锁屏凭据解锁。 */
+private fun promptBiometricUnlock(ctx: Context, onSuccess: () -> Unit) {
+    val activity = ctx as? FragmentActivity ?: return
+    val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+            onSuccess()
+        }
+    })
+    prompt.authenticate(
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle("解锁云枢面板")
+            .setSubtitle("验证指纹或锁屏凭据以继续")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+            .build(),
+    )
+}
+
+/** 生物识别门：设置开启后冷启动验证指纹/锁屏凭据解锁。 */
 @Composable
 private fun LockGate(content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    var unlocked by remember { mutableStateOf(!ServerStore.bioEnabled()) }
-    var attempt by remember { mutableIntStateOf(0) }
+    val needBio = remember { ServerStore.bioEnabled() }
+    var unlocked by remember { mutableStateOf(!needBio) }
 
-    fun prompt() {
-        val activity = ctx as? FragmentActivity ?: return
-        val pm = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                unlocked = true
-            }
-        })
-        pm.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("解锁云枢面板")
-                .setSubtitle("验证指纹或锁屏凭据以继续")
-                .setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-                )
-                .build(),
-        )
-    }
-
-    LaunchedEffect(attempt) {
-        if (ServerStore.bioEnabled() && !unlocked && attempt > 0) prompt()
-    }
     LaunchedEffect(Unit) {
-        if (ServerStore.bioEnabled() && !unlocked) attempt++
+        if (!unlocked) promptBiometricUnlock(ctx) { unlocked = true }
     }
 
     if (unlocked) {
         content()
     } else {
         Column(
-            Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(Icons.Outlined.Fingerprint, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(12.dp))
-            Text("已锁定", style = MaterialTheme.typography.titleMedium)
+            Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
-            Button(onClick = { attempt++ }) { Text("解锁") }
+            Text("云枢面板已锁定", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { promptBiometricUnlock(ctx) { unlocked = true } }) { Text("立即解锁") }
         }
     }
 }

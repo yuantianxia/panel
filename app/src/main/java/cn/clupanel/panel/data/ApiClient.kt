@@ -7,6 +7,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +36,16 @@ class UnauthorizedException(message: String = "未登录或会话已过期") : R
 
 /** TOFU 指纹不匹配（疑似中间人 / 服务器换证书）。 */
 class PinMismatchException(message: String) : RuntimeException(message)
+
+/** 应用因被站点/面板依赖占用而拒绝普通卸载（需用户确认后 force=true 强卸）。 */
+class AppInUseException(message: String) : RuntimeException(message)
+
+/** 将单个路径参数按 OkHttp path segment 规则编码（如 % 编码为 %25、空格编码为 %20，且不吞 / 边界）。 */
+internal fun encodePathSegment(value: String): String {
+    val base = "http://localhost/".toHttpUrl()
+    val encoded = base.newBuilder().addPathSegment(value).build().encodedPath
+    return encoded.removePrefix("/")
+}
 
 /**
  * TOFU 信任管理器：不做系统 CA 校验（面板大量自签），以「首见指纹」为信任锚。
@@ -83,7 +95,12 @@ class StreamBody(private val size: Long, private val opener: () -> InputStream) 
 /** 每个 (host, token) 复用一个 OkHttp 客户端；TOFU 指纹变化后失效重建。 */
 object Http {
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
-    val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
+    val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+        encodeDefaults = true
+    }
 
     fun invalidate(host: String) {
         clients.keys.removeAll { it.startsWith("$host|") }
@@ -117,11 +134,11 @@ object Http {
                 }
                 b.header("Accept", "application/json")
                 if (cn.clupanel.panel.BuildConfig.DEBUG) {
-                    android.util.Log.d("AZHTTP", "REQ " + chain.request().method + " " + chain.request().url + " token?=" + (!token.isNullOrBlank()))
+                    android.util.Log.d("AZHTTP", chain.request().method + " " + chain.request().url.encodedPath)
                 }
                 val resp = chain.proceed(b.build())
                 if (cn.clupanel.panel.BuildConfig.DEBUG) {
-                    android.util.Log.d("AZHTTP", "RESP " + resp.code + " " + chain.request().url)
+                    android.util.Log.d("AZHTTP", "RESP " + resp.code)
                 }
                 resp
             }
@@ -134,14 +151,15 @@ object Http {
 /** 面板 API 客户端：统一请求 + 响应壳解包 + 401/指纹异常抛出。 */
 class PanelClient(private val server: ServerInfo, private val token: String?) {
 
+    @PublishedApi
+    internal fun isAnonymous(): Boolean = token.isNullOrBlank()
+
     private fun http(): OkHttpClient = Http.clientFor(server, token)
 
-    private fun url(path: String, query: List<Pair<String, String>>): String {
-        val base = server.host.trimEnd('/')
-        val q = if (query.isEmpty()) "" else "?" + query.joinToString("&") { (k, v) ->
-            "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}"
-        }
-        return "$base$path$q"
+    private fun url(path: String, query: List<Pair<String, String>>): HttpUrl {
+        val builder = server.host.trimEnd('/').toHttpUrl().newBuilder().encodedPath(path)
+        for ((k, v) in query) builder.addQueryParameter(k, v)
+        return builder.build()
     }
 
     /** 原始响应（body 已在 IO 线程读取完成，避免主线程网络）。 */
@@ -166,18 +184,27 @@ class PanelClient(private val server: ServerInfo, private val token: String?) {
             http().newCall(req).execute()
         }
 
-    /** JSON 请求 + 解包 {code,msg,data}；失败抛 ApiException / UnauthorizedException / PinMismatchException。 */
+    /** JSON 请求 + 解包 {code,msg,data}；失败抛 ApiException / UnauthorizedException / PinMismatchException。
+     *  匿名请求（无 token，如登录/绑定）的 401 抛 ApiException(401, msg)，不触发全局会话过期踢出；
+     *  已带 token 的请求 401 抛 UnauthorizedException（message 优先用服务端 msg）。 */
     suspend inline fun <reified T> request(method: String, path: String, bodyJson: String? = null, query: List<Pair<String, String>> = emptyList()): T? {
         val raw = requestRaw(method, path, bodyJson?.toRequestBody("application/json; charset=utf-8".toMediaType()), query)
+        val anon = isAnonymous()
         if (!raw.isSuccessful) {
-            if (raw.code == 401) throw UnauthorizedException()
-            val msg = runCatching { Http.json.decodeFromString<Resp<Unit>>(raw.text).msg }.getOrNull()
+            val msg = runCatching { Http.json.decodeFromString<Resp<Unit>>(raw.text).msg }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (raw.code == 401) {
+                if (anon) throw ApiException(401, msg ?: "未登录或认证失败")
+                throw UnauthorizedException(msg ?: "未登录或会话已过期")
+            }
             throw ApiException(raw.code, msg ?: "HTTP ${raw.code}")
         }
         val parsed = runCatching { Http.json.decodeFromString<Resp<T>>(raw.text) }
             .getOrElse { throw ApiException(-1, "响应解析失败: ${it.message}") }
-        // 401 优先透出服务端原文（如登录“两因素验证码错误”），无 msg 才用默认文案
-        if (parsed.code == 401) throw UnauthorizedException(parsed.msg?.takeIf { it.isNotBlank() } ?: "未登录或会话已过期")
+        // 401 优先透出服务端原文（如登录“用户名或密码错误”/“两因素验证码错误”），无 msg 才用默认文案
+        if (parsed.code == 401) {
+            val msg = parsed.msg?.takeIf { it.isNotBlank() } ?: (if (anon) "认证失败" else "未登录或会话已过期")
+            if (anon) throw ApiException(401, msg) else throw UnauthorizedException(msg)
+        }
         if (parsed.code != 0) throw ApiException(parsed.code, parsed.msg ?: "请求失败")
         return parsed.data
     }
