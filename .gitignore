@@ -1,63 +1,46 @@
-# 构建产物
+# Windows 桌面端（.NET / WinUI 3）构建与发布产物
 bin/
 *.exe
-# 发布二进制：走 CNB Release 附件分发（N8/#8：不再入库 git，停止历史膨胀；
-# 本地文件保留，upgrade-manifest.json 仍随仓库提交供 install.sh/面板升级用）
-release/hanyuxin-linux-*
-
-# 前端依赖（web/dist 为嵌入产物，随仓库提交）
-web/node_modules/
-
-# 运行时生成（含入口串/初始密码/数据库，禁止入库）
-config.yaml
-/data/
-logs/
-.workbuddy/
-
-# AI 工具本地配置
-.qwen/
-.claude/
-.qoder/
-
-# 开发杂项
-panel-dev.log
-ja-dev.txt
-design-system.html
-dbg-*.txt
-dbg-*.json
-.gstack/
-
-# 签名密钥与本机配置（含密码，禁止入库）
-keystore.properties
-keystore/
-local.properties
-
-# Gradle / Android 构建产物
-.gradle/
-build/
-app/build/
-*.apk
-
-# 本地开发工具与临时产物
-.zcode/
-azapp-gap/
-
-# 本地工件（全仓库优化审查 REL-09 仓库卫生）
-/node_modules/
-/web/tsconfig.tsbuildinfo
-/.security/
-/server.exe~
-
-# 本地运维工件（不入库）
-/.arts/
-/antimap-nginx/
-
-# Windows 桌面端（.NET / WinUI 3）构建中间产物
 desktop/**/obj/
 desktop/**/bin/
 desktop/.vs/
 desktop/publish/
 
-# 本地构建与缓存工件（勿入库）
+# IDE / 编辑器与 AI 工具本地配置
+.vs/
+.idea/
+.vscode/
+.qwen/
+.claude/
+.qoder/
+.workbuddy/
+.zcode/
+.gstack/
+
+# 本地杂项与跨分支残留缓存（不入库）
+config.yaml
+/data/
+logs/
 /server
+/server.exe~
+/release/hanyuxin-linux-*
+/node_modules/
+/web/node_modules/
+/web/tsconfig.tsbuildinfo
 /.gocache-codex/
+/.security/
+/.arts/
+/antimap-nginx/
+/azapp-gap/
+.gradle/
+build/
+app/build/
+*.apk
+keystore.properties
+keystore/
+local.properties
+panel-dev.log
+ja-dev.txt
+design-system.html
+dbg-*.txt
+dbg-*.json

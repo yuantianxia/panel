@@ -1,4 +1,0 @@
-# 云枢面板（CluPanel）：管理面板不对搜索引擎开放收录。
-# 页面另有 <meta name="robots" content="noindex, nofollow"> 与 X-Robots-Tag 响应头双保险。
-User-agent: *
-Disallow: /
