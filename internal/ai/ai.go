@@ -211,6 +211,19 @@ func IsRateLimited(err error) bool {
 		strings.Contains(strings.ToLower(s), "rate_limit") || strings.Contains(s, "过于频繁")
 }
 
+// IsNonRetryable 判断错误是否为认证失败、余额/点数不足等不可通过重试恢复的错误。
+func IsNonRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	low := strings.ToLower(s)
+	return strings.Contains(s, "返回 401") || strings.Contains(s, "返回 402") || strings.Contains(s, "返回 403") ||
+		strings.Contains(low, "insufficient_quota") || strings.Contains(low, "invalid_api_key") ||
+		strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden") ||
+		strings.Contains(s, "点数不足") || strings.Contains(s, "余额不足") || strings.Contains(s, "额度")
+}
+
 // ExtractJSON 从模型输出中提取第一个 JSON 对象文本（优先 ```json 围栏，退回首尾大括号）。
 func ExtractJSON(s string) string {
 	if m := jsonFenceRe.FindStringSubmatch(s); m != nil {
@@ -227,8 +240,9 @@ func ExtractJSON(s string) string {
 var jsonFenceRe = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*\\})\\s*```")
 
 func truncateStr(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
+	runes := []rune(s)
+	if len(runes) > n {
+		return string(runes[:n]) + "…"
 	}
 	return s
 }

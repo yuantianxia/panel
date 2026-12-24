@@ -329,6 +329,20 @@ func (m *Module) runFixHandler(c *gin.Context) {
 	core.OK(c, gin.H{"total": n})
 }
 
+var fixSummaryCountRe = regexp.MustCompile(`升级完成：(\d+)\s*个组件，实际升级\s*(\d+)，无修复版本\s*(\d+)，失败\s*(\d+)`)
+
+func parseFixSummaryCounts(summary string) (total, upgraded, noFix, failed int, ok bool) {
+	m := fixSummaryCountRe.FindStringSubmatch(summary)
+	if len(m) != 5 {
+		return 0, 0, 0, 0, false
+	}
+	fmt.Sscanf(m[1], "%d", &total)
+	fmt.Sscanf(m[2], "%d", &upgraded)
+	fmt.Sscanf(m[3], "%d", &noFix)
+	fmt.Sscanf(m[4], "%d", &failed)
+	return total, upgraded, noFix, failed, true
+}
+
 func (m *Module) fixStatus(c *gin.Context) {
 	m.fixMu.Lock()
 	snap := m.fix
@@ -340,6 +354,9 @@ func (m *Module) fixStatus(c *gin.Context) {
 			snap.Summary = summary
 			snap.Finished = mt
 			snap.StartedAt = mt
+			if total, upgraded, noFix, failed, parsed := parseFixSummaryCounts(summary); parsed {
+				snap.Total, snap.Upgraded, snap.NoFix, snap.Failed = total, upgraded, noFix, failed
+			}
 		}
 	}
 	core.OK(c, snap)

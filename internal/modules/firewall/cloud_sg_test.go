@@ -72,3 +72,28 @@ func TestParsePortRange(t *testing.T) {
 		t.Fatal("倒序范围应报错")
 	}
 }
+
+func TestMapHuaweiV3AndV1Rules(t *testing.T) {
+	v3 := mapHuaweiV3Rules([]huaweiV3Rule{
+		{ID: "r1", Direction: "ingress", Ethertype: "IPv4", Protocol: "tcp", Multiport: "80,443", RemoteIPPrefix: "0.0.0.0/0", Action: "allow", Description: "web"},
+		{ID: "r2", Direction: "ingress", Ethertype: "IPv6", Protocol: "", Multiport: "", RemoteIPPrefix: "::/0", Action: "deny", Description: "Deny All Ipv6 Inbound Traffic"},
+		{ID: "r3", Direction: "egress", Ethertype: "IPv4", Protocol: "tcp", Multiport: "443", RemoteIPPrefix: "0.0.0.0/0", Action: "allow"},
+	})
+	if len(v3) != 2 {
+		t.Fatalf("应仅映射 2 条入站规则，实际 %d", len(v3))
+	}
+	if v3[0].Action != "accept" || v3[0].Port != "80,443" || v3[0].Ethertype != "IPv4" {
+		t.Fatalf("v3 allow 规则映射异常: %+v", v3[0])
+	}
+	if v3[1].Action != "drop" || v3[1].Protocol != "all" || v3[1].Port != "ALL" || v3[1].Ethertype != "IPv6" {
+		t.Fatalf("v3 deny IPv6 规则应映射为 drop: %+v", v3[1])
+	}
+
+	v1 := mapHuaweiV1Rules([]huaweiV1Rule{
+		{ID: "v1-deny", Direction: "ingress", Ethertype: "IPv6", Protocol: "", PortRangeMin: 0, PortRangeMax: 0, RemoteIPPrefix: "::/0", Action: "deny"},
+		{ID: "v1-range", Direction: "ingress", Ethertype: "IPv4", Protocol: "TCP", PortRangeMin: 8000, PortRangeMax: 8080, RemoteIPPrefix: "10.0.0.0/8"},
+	})
+	if len(v1) != 2 || v1[0].Action != "drop" || v1[1].Action != "accept" || v1[1].Port != "8000-8080" {
+		t.Fatalf("v1 规则映射异常: %+v", v1)
+	}
+}

@@ -182,6 +182,76 @@ func TestFirewalldRuleArgsNoShell(t *testing.T) {
 	}
 }
 
+func TestImportAndBatchDeleteReloadFirewalldOnce(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&FirewallRule{}); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, oldRunner := dbh, runFirewall
+	dbh = db
+	t.Cleanup(func() { dbh, runFirewall = oldDB, oldRunner; resetDetect() })
+
+	reloads := 0
+	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		if reflect.DeepEqual(args, []string{"--version"}) {
+			if name == "ufw" {
+				return "", 1, fmt.Errorf("not installed")
+			}
+			return "1.0", 0, nil
+		}
+		if name == "firewall-cmd" && reflect.DeepEqual(args, []string{"--reload"}) {
+			reloads++
+		}
+		return "", 0, nil
+	}
+
+	router := gin.New()
+	router.POST("/rules/import", importRules)
+	router.POST("/rules/batch-delete", batchDelRules)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/rules/import", strings.NewReader(`{"rules":[
+		{"protocol":"tcp","ports":"80","action":"accept","direction":"in"},
+		{"protocol":"tcp","ports":"443","action":"accept","direction":"in"},
+		{"protocol":"udp","ports":"53","action":"accept","direction":"in"}
+	]}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || reloads != 1 {
+		t.Fatalf("批量导入应仅 reload 1 次，实际 reloads=%d body=%s", reloads, w.Body.String())
+	}
+
+	var rows []FirewallRule
+	db.Find(&rows)
+	if len(rows) != 3 {
+		t.Fatalf("应入库 3 条规则，实际 %d", len(rows))
+	}
+
+	reloads = 0
+	body := fmt.Sprintf(`{"ids":[%d,%d]}`, rows[0].ID, rows[1].ID)
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/rules/batch-delete", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || reloads != 1 {
+		t.Fatalf("批量删除应仅 reload 1 次，实际 reloads=%d body=%s", reloads, w.Body.String())
+	}
+	var left int64
+	db.Model(&FirewallRule{}).Count(&left)
+	if left != 1 {
+		t.Fatalf("批量删除后应剩 1 条规则，实际 %d", left)
+	}
+}
+
 func containsAny(s string, chars ...string) bool {
 	for _, c := range chars {
 		if stringContains(s, c) {

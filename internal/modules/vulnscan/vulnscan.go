@@ -99,6 +99,7 @@ func (m *Module) Register(protected, protectedRW, protectedAdmin gin.IRouter) {
 	og := protectedRW.Group("/vulnscan")
 	og.POST("/run", m.run)
 	og.POST("/findings/:id/ignore", m.ignoreFinding)
+	og.POST("/findings/batch-ignore", m.batchIgnoreFindings)
 	// 配置（含 AI 密钥，仅 admin）
 	ag := protectedAdmin.Group("/vulnscan")
 	ag.GET("/config", m.getConfig)
@@ -399,6 +400,9 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 		findings []VulnFinding
 		err      error
 	}
+	batchCtx, cancelBatches := context.WithCancel(ctx)
+	defer cancelBatches()
+
 	resCh := make(chan batchRes, len(batches))
 	// 并发上限：Token Plan 等免费通道并发/频率限制低，全量并行会触发 429 限流
 	sem := make(chan struct{}, 3)
@@ -407,24 +411,32 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 		wg.Add(1)
 		go func(bi int, batch []component) {
 			defer wg.Done()
-			// OBS-09：获取并发槽监听扫描总 ctx——总超时/取消后不再排队执行
+			// OBS-09：获取并发槽监听扫描总 ctx——总超时/取消或致命错误后不再排队执行
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
-				resCh <- batchRes{idx: bi, comps: batch, err: ctx.Err()}
+			case <-batchCtx.Done():
+				resCh <- batchRes{idx: bi, comps: batch, err: batchCtx.Err()}
 				return
 			}
 			defer func() { <-sem }()
 			call := func() ([]VulnFinding, error) {
-				// 批级超时：独立于扫描整体 ctx 的时长（单批失败不拖垮其他批），
-				// 但派生自总 ctx——整体取消时进行中的批次同步终止。
-				bctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSec)*time.Second)
+				bctx, cancel := context.WithTimeout(batchCtx, time.Duration(cfg.TimeoutSec)*time.Second)
 				defer cancel()
 				return m.aiBatch(bctx, cfg, os, batch)
 			}
 			fs, berr := call()
+			if ai.IsNonRetryable(berr) {
+				slog.Warn("AI 分批调用遇到不可重试错误（认证/额度），提前中止剩余批次", "batch", bi+1, "err", berr)
+				cancelBatches()
+				resCh <- batchRes{idx: bi, comps: batch, err: berr}
+				return
+			}
 			// 429 限流按指数退避重试（15s/30s），非限流错误仅快速重试一次
 			for attempt := 0; berr != nil && attempt < 2; attempt++ {
+				if ai.IsNonRetryable(berr) {
+					cancelBatches()
+					break
+				}
 				backoff := 3 * time.Second
 				if ai.IsRateLimited(berr) {
 					backoff = time.Duration(15*(attempt+1)) * time.Second
@@ -432,8 +444,8 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 				slog.Warn("AI 分批调用失败，退避重试", "batch", bi+1, "backoff", backoff.String(), "err", berr)
 				select {
 				case <-time.After(backoff):
-				case <-ctx.Done(): // 扫描整体终止
-					resCh <- batchRes{idx: bi, comps: batch, err: ctx.Err()}
+				case <-batchCtx.Done():
+					resCh <- batchRes{idx: bi, comps: batch, err: batchCtx.Err()}
 					return
 				}
 				fs, berr = call()
@@ -450,19 +462,30 @@ func (m *Module) aiAnalyze(ctx context.Context, info *osInfo, comps []component,
 	findings := []VulnFinding{}
 	batchErrs := []string{}
 	skippedComps := []string{}
+	var fatalErr string
 	for r := range resCh {
 		if r.err != nil {
+			if fatalErr == "" && ai.IsNonRetryable(r.err) {
+				fatalErr = truncate(errStr(r.err), 160)
+			}
 			compNames := make([]string, 0, len(r.comps))
 			for _, c := range r.comps {
 				compNames = append(compNames, c.Name)
 			}
-			batchErrs = append(batchErrs, fmt.Sprintf("批%v（%s）: %s", r.idx+1, compNames[0]+"等"+fmt.Sprint(len(r.comps))+"个", truncate(errStr(r.err), 120)))
+			label := "空批"
+			if len(compNames) > 0 {
+				label = compNames[0] + "等" + fmt.Sprint(len(r.comps)) + "个"
+			}
+			batchErrs = append(batchErrs, fmt.Sprintf("批%v（%s）: %s", r.idx+1, label, truncate(errStr(r.err), 120)))
 			skippedComps = append(skippedComps, compNames...)
 			continue
 		}
 		findings = append(findings, r.findings...)
 	}
 	if len(batchErrs) == len(batches) {
+		if fatalErr != "" {
+			return "", nil, notes, fmt.Errorf("%s", fatalErr)
+		}
 		return "", nil, notes, fmt.Errorf("全部分批（%d）调用失败（首个错误: %s）", len(batches), batchErrs[0])
 	}
 	if len(batchErrs) > 0 {
@@ -591,13 +614,26 @@ func (m *Module) basicSummary(info *osInfo, compCount int, osvOK, osvAttempted b
 				fmt.Fprintf(&b, "\n- …等共 %d 个高危组件", len(highs))
 				break
 			}
-			fmt.Fprintf(&b, "\n- %s %s（%s）", f.Component, f.Version, f.CVEIDs)
+			fmt.Fprintf(&b, "\n- %s %s（%s）", f.Component, f.Version, compactCVEList(f.CVEIDs, 3))
 		}
 	}
 	if len(notes) > 0 {
 		b.WriteString("\n\n" + strings.Join(notes, "\n"))
 	}
 	return b.String()
+}
+
+func compactCVEList(raw string, max int) string {
+	var list []string
+	for _, s := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(s); t != "" {
+			list = append(list, t)
+		}
+	}
+	if len(list) <= max {
+		return strings.Join(list, ", ")
+	}
+	return fmt.Sprintf("%s 等 %d 个 CVE", strings.Join(list[:max], ", "), len(list))
 }
 
 // ---- 自动扫描调度 ----
@@ -686,9 +722,17 @@ func (m *Module) summary(c *gin.Context) {
 	err := m.db.Order("id DESC").First(&scan).Error
 	var data gin.H
 	if err != nil {
-		data = gin.H{"scan": nil, "ai_ready": ai.Load(m.db).Ready()}
+		data = gin.H{"scan": nil, "ai_ready": ai.Load(m.db).Ready(), "ignored_count": 0}
 	} else {
-		data = gin.H{"scan": scan, "ai_ready": ai.Load(m.db).Ready()}
+		var ignoredCount int64
+		targetID := scan.ID
+		if scan.Status != "done" {
+			targetID = m.latestScanID()
+		}
+		if targetID > 0 {
+			m.db.Model(&VulnFinding{}).Where("scan_id = ? AND ignored = ?", targetID, true).Count(&ignoredCount)
+		}
+		data = gin.H{"scan": scan, "ai_ready": ai.Load(m.db).Ready(), "ignored_count": ignoredCount}
 	}
 	core.OK(c, data)
 }
@@ -764,6 +808,27 @@ func (m *Module) ignoreFinding(c *gin.Context) {
 		return
 	}
 	core.OK(c, gin.H{"ignored": *body.Ignored})
+}
+
+func (m *Module) batchIgnoreFindings(c *gin.Context) {
+	var body struct {
+		IDs     []uint `json:"ids"`
+		Ignored *bool  `json:"ignored"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Ignored == nil || len(body.IDs) == 0 {
+		core.BindErr(c, fmt.Errorf("需要 ids 非空数组与 ignored 布尔字段"))
+		return
+	}
+	if len(body.IDs) > 200 {
+		core.Err(c, 400, "单次批量操作最多 200 条")
+		return
+	}
+	res := m.db.Model(&VulnFinding{}).Where("id IN ?", body.IDs).Update("ignored", *body.Ignored)
+	if res.Error != nil {
+		core.Err(c, 500, "批量更新失败: "+res.Error.Error())
+		return
+	}
+	core.OK(c, gin.H{"updated": res.RowsAffected, "ignored": *body.Ignored})
 }
 
 func (m *Module) getConfig(c *gin.Context) {

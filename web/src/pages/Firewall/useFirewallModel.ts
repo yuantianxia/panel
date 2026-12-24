@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
+import { getProtectedReason, parseImportRulesJson } from './firewall-utils'
 
 export interface FirewallRule {
   id: number
@@ -18,13 +19,12 @@ export interface FirewallStatus {
   enabled: boolean
   anti_scan: boolean
   message?: string
-  /** 系统原生防火墙（nftables/iptables），仅 tool=none 时返回 */
   native_tool?: string
   native_active?: boolean
-  /** 本机无任何生效防火墙规则 → 端口层面直接放行，仅 tool=none 时返回 */
   direct_open?: boolean
-  /** 云服务商（华为云/阿里云/腾讯云等），仅 tool=none 时返回 */
   cloud?: string
+  panel_port?: number
+  ssh_ports?: number[]
 }
 
 export interface FirewallForm {
@@ -46,15 +46,13 @@ export const actionOptions = [
   { label: '阻止', value: 'deny' }
 ]
 export const sourceModeOptions = [
-  { label: '所有IP', value: 'all' },
-  { label: '指定IP/网段', value: 'custom' }
+  { label: '所有 IP', value: 'all' },
+  { label: '指定 IP / 网段', value: 'custom' }
 ]
 export const directionOptions = [
-  { label: '入站(默认)', value: 'in' },
+  { label: '入站（默认）', value: 'in' },
   { label: '出站', value: 'out' }
 ]
-
-// ---- 云侧安全组/防火墙 API 托管（凭据复用仪表盘"流量包详情"配置） ----
 
 export interface CloudSGRule {
   ref: string
@@ -62,6 +60,7 @@ export interface CloudSGRule {
   port: string
   source: string
   action: string
+  ethertype?: string
   description: string
 }
 export interface CloudSGGroup { id: string; name: string; rules: CloudSGRule[] }
@@ -97,32 +96,64 @@ export function useFirewallModel() {
   const [syncing, setSyncing] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [antiScanning, setAntiScanning] = useState(false)
+
+  // Local rules filters & selection
+  const [localSearch, setLocalSearch] = useState('')
+  const [localActionFilter, setLocalActionFilter] = useState('')
+  const [localProtoFilter, setLocalProtoFilter] = useState('')
+  const [localSelectedIds, setLocalSelectedIds] = useState<number[]>([])
+  const [batchDeletingLocal, setBatchDeletingLocal] = useState(false)
+
+  // Dialogs
   const [addOpen, setAddOpen] = useState(false)
+  const [addingLocal, setAddingLocal] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [importText, setImportText] = useState('')
   const [form, setForm] = useState<FirewallForm>(emptyForm)
   const [errors, setErrors] = useState({ ports: '', source: '' })
-  // ---- 云侧安全组托管 ----
+
+  // Cloud SG state, filters & selection
   const [cloudSG, setCloudSG] = useState<CloudSGResult | null>(null)
+  const [sgLoading, setSgLoading] = useState(false)
   const [sgSaving, setSgSaving] = useState(false)
   const [sgDlgOpen, setSgDlgOpen] = useState(false)
   const [sgForm, setSgForm] = useState<CloudSGForm>({ group_id: '', protocol: 'tcp', port: '', source: '', remark: '' })
-  // load 竞态保护：操作后快速连点/并发刷新时，仅允许最新一次请求回填状态
-  const loadSeq = useRef(0)
+  const [sgActiveGroupId, setSgActiveGroupId] = useState('')
+  const [sgSearch, setSgSearch] = useState('')
+  const [sgActionFilter, setSgActionFilter] = useState('')
+  const [sgProtoFilter, setSgProtoFilter] = useState('')
+  const [sgSelectedRefs, setSgSelectedRefs] = useState<string[]>([])
+  const [batchDeletingSG, setBatchDeletingSG] = useState(false)
 
-  // loadCloudSG 拉取云侧入站规则（后端 60s 缓存；失败静默置空由卡片展示提示）
-  const loadCloudSG = useCallback(async () => {
+  const loadSeq = useRef(0)
+  const sgSeq = useRef(0)
+
+  const loadCloudSG = useCallback(async (forceRefresh = false) => {
+    const seq = ++sgSeq.current
+    setSgLoading(true)
     try {
-      const res = await api.get('/firewall/cloud-sg?node=0') as unknown as CloudSGResult
+      const query = forceRefresh ? '/firewall/cloud-sg?node=0&refresh=1' : '/firewall/cloud-sg?node=0'
+      const res = await api.get(query) as unknown as CloudSGResult
+      if (seq !== sgSeq.current) return
       setCloudSG(res)
+      setSgSelectedRefs([])
+      const groups = res?.groups || []
+      setSgActiveGroupId((cur) => (groups.some((g) => g.id === cur) ? cur : (groups[0]?.id || '')))
+      if (forceRefresh && !res?.error) {
+        toast.success('云侧安全组规则已刷新')
+      }
     } catch {
-      setCloudSG(null)
+      if (seq === sgSeq.current) setCloudSG(null)
+    } finally {
+      if (seq === sgSeq.current) setSgLoading(false)
     }
   }, [])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceCloudRefresh = false) => {
     const seq = ++loadSeq.current
     setLoading(true)
+    const sgPromise = loadCloudSG(forceCloudRefresh)
     try {
       const [status, ruleRows] = await Promise.all([
         api.get('/firewall/status') as Promise<FirewallStatus>,
@@ -137,19 +168,49 @@ export function useFirewallModel() {
         native_tool: status.native_tool || '',
         native_active: !!status.native_active,
         direct_open: !!status.direct_open,
-        cloud: status.cloud || ''
+        cloud: status.cloud || '',
+        panel_port: status.panel_port,
+        ssh_ports: Array.isArray(status.ssh_ports) ? status.ssh_ports : []
       })
       setRules(Array.isArray(ruleRows) ? ruleRows : [])
+      setLocalSelectedIds([])
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-    void loadCloudSG()
+    await sgPromise
   }, [loadCloudSG])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0)
+    const timer = window.setTimeout(() => void load(false), 0)
     return () => window.clearTimeout(timer)
   }, [load])
+
+  const localSelectedSet = useMemo(() => new Set(localSelectedIds), [localSelectedIds])
+  const sgSelectedSet = useMemo(() => new Set(sgSelectedRefs), [sgSelectedRefs])
+
+  const toggleLocalSelect = (id: number) => {
+    setLocalSelectedIds((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id])
+  }
+  const setLocalPageSelected = (ids: number[], checked: boolean) => {
+    setLocalSelectedIds((cur) => {
+      const next = new Set(cur)
+      ids.forEach((id) => { if (checked) next.add(id); else next.delete(id) })
+      return Array.from(next)
+    })
+  }
+  const clearLocalSelection = () => setLocalSelectedIds([])
+
+  const toggleSGSelect = (ref: string) => {
+    setSgSelectedRefs((cur) => cur.includes(ref) ? cur.filter((x) => x !== ref) : [...cur, ref])
+  }
+  const setSGPageSelected = (refs: string[], checked: boolean) => {
+    setSgSelectedRefs((cur) => {
+      const next = new Set(cur)
+      refs.forEach((r) => { if (checked) next.add(r); else next.delete(r) })
+      return Array.from(next)
+    })
+  }
+  const clearSGSelection = () => setSgSelectedRefs([])
 
   const updateForm = (key: keyof FirewallForm, value: string) => {
     setForm((current) => ({ ...current, [key]: value }))
@@ -165,30 +226,38 @@ export function useFirewallModel() {
     let portsError = ''
     let sourceError = ''
     if (!form.ports.trim()) portsError = '请输入端口'
-    if (form.sourceMode === 'custom' && !form.source.trim()) sourceError = '请填写来源 IP/网段'
+    if (form.sourceMode === 'custom' && !form.source.trim()) sourceError = '请填写来源 IP / 网段'
     setErrors({ ports: portsError, source: sourceError })
     if (portsError || sourceError) {
       toast.warning(portsError || sourceError)
       return
     }
-    await api.post('/firewall/rule', {
-      protocol: form.protocol,
-      ports: form.ports.trim(),
-      source: form.sourceMode === 'custom' ? form.source.trim() : '',
-      action: form.action,
-      direction: form.direction,
-      remark: form.remark.trim()
-    })
-    toast.success('规则已添加并生效')
-    setAddOpen(false)
-    void load()
+    setAddingLocal(true)
+    try {
+      await api.post('/firewall/rule', {
+        protocol: form.protocol,
+        ports: form.ports.trim(),
+        source: form.sourceMode === 'custom' ? form.source.trim() : '',
+        action: form.action,
+        direction: form.direction,
+        remark: form.remark.trim()
+      })
+      toast.success('规则已添加并生效')
+      setAddOpen(false)
+      void load(false)
+    } finally {
+      setAddingLocal(false)
+    }
   }
 
   const delRule = async (row: FirewallRule) => {
+    const protectedHit = getProtectedReason(row, fw.panel_port, fw.ssh_ports)
     try {
       await confirmBox({
-        title: '删除规则',
-        content: `确认删除规则「${row.protocol.toUpperCase()} ${row.ports}」？`,
+        title: protectedHit ? '高风险：删除关键端口规则' : '删除规则',
+        content: protectedHit
+          ? `该规则涉及关键访问端口（${protectedHit}）。删除后可能导致 SSH 或面板失联，确认继续删除「${row.protocol.toUpperCase()} ${row.ports}」？`
+          : `确认删除规则「${row.protocol.toUpperCase()} ${row.ports}」？`,
         okText: '删除',
         cancelText: '取消',
         danger: true
@@ -198,26 +267,56 @@ export function useFirewallModel() {
     }
     await api.delete('/firewall/rule/' + row.id)
     toast.success('已删除')
-    void load()
+    void load(false)
   }
 
-  const doImport = async () => {
-    let list: unknown
+  const batchDelLocalRules = async () => {
+    if (!localSelectedIds.length) return
+    const selectedRows = rules.filter((r) => localSelectedSet.has(r.id))
+    const protectedHits = selectedRows
+      .map((r) => getProtectedReason(r, fw.panel_port, fw.ssh_ports))
+      .filter(Boolean)
     try {
-      list = JSON.parse(importText)
+      await confirmBox({
+        title: protectedHits.length ? '高风险：批量删除含关键端口规则' : '批量删除规则',
+        content: protectedHits.length
+          ? `选中规则中包含关键端口（${Array.from(new Set(protectedHits)).join('、')}），删除后可能失去远程访问！确认删除选中的 ${localSelectedIds.length} 条规则？`
+          : `确认批量删除选中的 ${localSelectedIds.length} 条本机防火墙规则？`,
+        okText: `删除 ${localSelectedIds.length} 条`,
+        cancelText: '取消',
+        danger: true
+      })
     } catch {
-      toast.warning('JSON 格式不正确')
       return
     }
-    if (!Array.isArray(list) || !list.length) {
-      toast.warning('内容应为非空 JSON 数组')
+    setBatchDeletingLocal(true)
+    try {
+      const r: any = await api.post('/firewall/rules/batch-delete', { ids: localSelectedIds }, { timeout: 300000 })
+      toast.success(r?.message || '批量删除完成')
+      setLocalSelectedIds([])
+      void load(false)
+    } finally {
+      setBatchDeletingLocal(false)
+    }
+  }
+
+  const importPreview = useMemo(() => parseImportRulesJson(importText), [importText])
+
+  const doImport = async () => {
+    if (!importPreview.valid.length) {
+      toast.warning(importPreview.errors[0] || '请先粘贴或选择包含有效规则的 JSON 文件')
       return
     }
-    const r: any = await api.post('/firewall/rules/import', { rules: list }, { timeout: 300000 })
-    toast.success(r?.message || '导入完成')
-    setImportOpen(false)
-    setImportText('')
-    void load()
+    setImporting(true)
+    try {
+      const r: any = await api.post('/firewall/rules/import', { rules: importPreview.valid }, { timeout: 300000 })
+      toast.success(r?.message || '导入完成')
+      setImportOpen(false)
+      setImportText('')
+      void load(false)
+    } finally {
+      setImporting(false)
+    }
   }
 
   const exportRules = () => {
@@ -246,7 +345,7 @@ export function useFirewallModel() {
     try {
       const r: any = await api.post('/firewall/sync', {}, { timeout: 600000 })
       toast.success(r?.message || '同步完成')
-      void load()
+      void load(false)
     } finally {
       setSyncing(false)
     }
@@ -261,20 +360,20 @@ export function useFirewallModel() {
       toast.success(r?.message || (enable ? '防扫描已开启' : '防扫描已关闭'))
     } finally {
       setAntiScanning(false)
-      void load()
+      void load(false)
     }
   }
 
   const switchFw = async (value: boolean) => {
     if (switching) return
     setSwitching(true)
-    setFw((cur) => ({ ...cur, enabled: value })) // 乐观更新：开关立即翻转，不等后端命令跑完
+    setFw((cur) => ({ ...cur, enabled: value }))
     try {
       const r: any = await api.post('/firewall/switch', { enabled: value }, { timeout: 180000 })
       toast.success(r?.message || (value ? '防火墙已启用' : '防火墙已关闭'))
     } finally {
       setSwitching(false)
-      void load() // 以服务器真实状态为准回填；失败时命令可能已部分生效，同样刷新
+      void load(false)
     }
   }
 
@@ -283,22 +382,28 @@ export function useFirewallModel() {
     try {
       const r: any = await api.post('/firewall/install', {}, { timeout: 620000 })
       toast.success(r?.message || '安装完成')
-      await load()
+      await load(false)
     } finally {
       setInstalling(false)
     }
   }
 
-  // ---- 云侧安全组规则操作 ----
+  // ---- Cloud SG actions ----
 
   const openSGAdd = () => {
     const groups = cloudSG?.groups || []
-    setSgForm((f) => ({ ...f, group_id: f.group_id || (groups.length ? groups[0].id : ''), port: '', source: '', remark: '' }))
+    setSgForm((f) => ({
+      ...f,
+      group_id: sgActiveGroupId || f.group_id || (groups[0]?.id || ''),
+      port: '',
+      source: '',
+      remark: ''
+    }))
     setSgDlgOpen(true)
   }
 
   const submitSGAdd = async () => {
-    if (sgForm.protocol !== 'all' && !sgForm.port.trim()) {
+    if (sgForm.protocol !== 'all' && sgForm.protocol !== 'icmp' && !sgForm.port.trim()) {
       toast.warning('请填写端口')
       return
     }
@@ -314,7 +419,7 @@ export function useFirewallModel() {
       })
       toast.success('云侧规则已添加并生效')
       setSgDlgOpen(false)
-      void loadCloudSG()
+      void loadCloudSG(true)
     } finally {
       setSgSaving(false)
     }
@@ -324,7 +429,7 @@ export function useFirewallModel() {
     try {
       await confirmBox({
         title: '删除云侧规则',
-        content: `确认删除安全组规则「${row.protocol.toUpperCase()} ${row.port}（来源 ${row.source || '所有IP'}）」？`,
+        content: `确认删除安全组规则「${row.protocol.toUpperCase()} ${row.port || 'ALL'}（来源 ${row.source || '所有 IP'}）」？`,
         okText: '删除',
         cancelText: '取消',
         danger: true
@@ -334,14 +439,34 @@ export function useFirewallModel() {
     }
     await api.post('/firewall/cloud-sg/rule/delete', { node: 0, ref: row.ref })
     toast.success('云侧规则已删除')
-    void loadCloudSG()
+    void loadCloudSG(true)
   }
 
-  // 云场景语义：云服务器的出入站由平台层安全组控制，本机没装 ufw/firewalld
-  // 不等于"没有防火墙"——状态标签降级为 warn 并区分表述
+  const batchDelSGRules = async () => {
+    if (!sgSelectedRefs.length) return
+    try {
+      await confirmBox({
+        title: '批量删除云侧规则',
+        content: `确认从云侧安全组删除选中的 ${sgSelectedRefs.length} 条规则？操作将立即生效。`,
+        okText: `删除 ${sgSelectedRefs.length} 条`,
+        cancelText: '取消',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    setBatchDeletingSG(true)
+    try {
+      const r: any = await api.post('/firewall/cloud-sg/rules/batch-delete', { node: 0, refs: sgSelectedRefs }, { timeout: 120000 })
+      toast.success(r?.message || '批量删除完成')
+      setSgSelectedRefs([])
+      void loadCloudSG(true)
+    } finally {
+      setBatchDeletingSG(false)
+    }
+  }
+
   const onCloud = fw.tool === 'none' && !!fw.cloud
-  // 端口直通：本机无任何生效防火墙规则，端口层面直接放行——未装防火墙云机的
-  // 常态，展示为正常状态而非红色警示
   const directOpen = fw.tool === 'none' && fw.direct_open === true
   const toolLabel = (() => {
     if (fw.tool !== 'none') {
@@ -351,6 +476,7 @@ export function useFirewallModel() {
     if (directOpen) return onCloud ? '端口直通 · 云安全组管控' : '端口直通 · 未安装防火墙'
     return onCloud ? `${fw.cloud}未装系统防火墙` : '未检测到防火墙'
   })()
+
   const statusTone: 'info' | 'ok' | 'warn' | 'danger' | 'neutral' = (() => {
     if (fw.tool !== 'none') return fw.enabled ? 'ok' : 'warn'
     if (directOpen) return onCloud ? 'ok' : 'neutral'
@@ -374,16 +500,35 @@ export function useFirewallModel() {
     toolLabel,
     statusTone,
     directOpen,
+    onCloud,
     backendNote,
+    // local filter/selection
+    localSearch,
+    setLocalSearch,
+    localActionFilter,
+    setLocalActionFilter,
+    localProtoFilter,
+    setLocalProtoFilter,
+    localSelectedIds,
+    localSelectedSet,
+    toggleLocalSelect,
+    setLocalPageSelected,
+    clearLocalSelection,
+    batchDelLocalRules,
+    batchDeletingLocal,
+    // dialogs
     addOpen,
     setAddOpen,
+    addingLocal,
     form,
     errors,
     updateForm,
     importOpen,
     setImportOpen,
+    importing,
     importText,
     setImportText,
+    importPreview,
     openAdd,
     submitAdd,
     delRule,
@@ -394,15 +539,34 @@ export function useFirewallModel() {
     switchFw,
     installFw,
     load,
+    // cloud SG
     cloudSG,
+    sgLoading,
     loadCloudSG,
     sgSaving,
     sgDlgOpen,
     setSgDlgOpen,
     sgForm,
     setSgForm,
+    sgActiveGroupId,
+    setSgActiveGroupId,
+    sgSearch,
+    setSgSearch,
+    sgActionFilter,
+    setSgActionFilter,
+    sgProtoFilter,
+    setSgProtoFilter,
+    sgSelectedRefs,
+    sgSelectedSet,
+    toggleSGSelect,
+    setSGPageSelected,
+    clearSGSelection,
+    batchDelSGRules,
+    batchDeletingSG,
     openSGAdd,
     submitSGAdd,
     delSGRule
   }
 }
+
+export type FirewallModel = ReturnType<typeof useFirewallModel>

@@ -71,6 +71,7 @@ func Register(api gin.IRouter, rw gin.IRouter, listen string, gdb *gorm.DB) {
 	g.GET("/rules", listRules)
 	g.POST("/rule", addRule)
 	g.DELETE("/rule/:id", delRule)
+	g.POST("/rules/batch-delete", batchDelRules)
 	g.POST("/rules/import", importRules)
 	g.GET("/rules/export", exportRules)
 	g.POST("/sync", syncRules)
@@ -157,6 +158,8 @@ func panelPort() string {
 
 func status(c *gin.Context) {
 	antiScan := core.GetSetting(dbh, KAntiScan) == "1"
+	pPort := panelPort()
+	sshPorts := detectSSHPortsCached()
 	tool, err := detect()
 	if err != nil {
 		// 云服务器场景兜底：云镜像普遍未装 ufw/firewalld，但平台层有云安全组、
@@ -171,6 +174,8 @@ func status(c *gin.Context) {
 			// 这是未装防火墙云机的常态，前端据此展示正常态而非红色警示。
 			"direct_open": !nativeOn,
 			"cloud":       detectCloud(),
+			"panel_port":  pPort,
+			"ssh_ports":   sshPorts,
 		})
 		return
 	}
@@ -183,7 +188,13 @@ func status(c *gin.Context) {
 		out, _, err := runFirewall("firewall", 10*time.Second, "firewall-cmd", "--state")
 		enabled = err == nil && strings.TrimSpace(out) == "running"
 	}
-	core.OK(c, gin.H{"tool": tool, "enabled": enabled, "anti_scan": antiScan})
+	core.OK(c, gin.H{
+		"tool":       tool,
+		"enabled":    enabled,
+		"anti_scan":  antiScan,
+		"panel_port": pPort,
+		"ssh_ports":  sshPorts,
+	})
 }
 
 // switchFw 启用/关闭防火墙（ufw enable/disable；firewalld 服务启停）。
@@ -407,6 +418,10 @@ func validateSource(source string) error {
 
 // applyRule 执行规则（ufw/firewalld），返回已应用命令记录。
 func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
+	return applyRuleWithReload(r, tool, true)
+}
+
+func applyRuleWithReload(r *FirewallRule, tool string, reload bool) ([]appliedCmd, error) {
 	if err := validateDirection(r, tool); err != nil {
 		return nil, err
 	}
@@ -446,7 +461,7 @@ func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
 			cmds = append(cmds, appliedCmd{FwCmdArgs: fwArgs, RemoveFwCmdArgs: fwRemove})
 		}
 	}
-	if tool == "firewalld" {
+	if tool == "firewalld" && reload {
 		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	return cmds, nil
@@ -459,6 +474,10 @@ func removeRule(r *FirewallRule) error {
 	if err != nil {
 		return err
 	}
+	return removeRuleWithTool(r, tool, true)
+}
+
+func removeRuleWithTool(r *FirewallRule, tool string, reload bool) error {
 	if err := validateDirection(r, tool); err != nil {
 		return err
 	}
@@ -478,10 +497,41 @@ func removeRule(r *FirewallRule) error {
 			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", fwRemove...)
 		}
 	}
-	if tool == "firewalld" {
+	if tool == "firewalld" && reload {
 		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	return nil
+}
+
+var (
+	sshPortMu    sync.RWMutex
+	sshPortCache []string
+	sshPortAt    time.Time
+)
+
+const sshPortTTL = 2 * time.Minute
+
+func detectSSHPortsCached() []string {
+	sshPortMu.RLock()
+	if len(sshPortCache) > 0 && sshPortAt.Add(sshPortTTL).After(time.Now()) {
+		out := append([]string(nil), sshPortCache...)
+		sshPortMu.RUnlock()
+		return out
+	}
+	sshPortMu.RUnlock()
+	ports := detectSSHPorts()
+	sshPortMu.Lock()
+	sshPortCache = append([]string(nil), ports...)
+	sshPortAt = time.Now()
+	sshPortMu.Unlock()
+	return ports
+}
+
+func resetSSHPorts() {
+	sshPortMu.Lock()
+	sshPortCache = nil
+	sshPortAt = time.Time{}
+	sshPortMu.Unlock()
 }
 
 // detectSSHPorts 探测 sshd 实际监听端口：ss -tlnp 为准（多端口/多地址监听全部纳入），
@@ -665,6 +715,56 @@ func delRule(c *gin.Context) {
 	core.OK(c, nil)
 }
 
+func batchDelRules(c *gin.Context) {
+	var req struct {
+		IDs []uint `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		core.Err(c, 400, "请选择要删除的规则")
+		return
+	}
+	if len(req.IDs) > 200 {
+		core.Err(c, 400, "单次批量删除最多 200 条")
+		return
+	}
+	tool, err := detect()
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	var rows []FirewallRule
+	dbh.Where("id IN ?", req.IDs).Find(&rows)
+	if len(rows) == 0 {
+		core.Err(c, 404, "未找到对应规则")
+		return
+	}
+	for i := range rows {
+		if err := validateDirection(&rows[i], tool); err != nil {
+			core.Err(c, 400, err.Error())
+			return
+		}
+	}
+	deleted, failed := 0, 0
+	var lastErr string
+	for i := range rows {
+		if err := removeRuleWithTool(&rows[i], tool, false); err != nil {
+			failed++
+			lastErr = err.Error()
+			continue
+		}
+		dbh.Delete(&rows[i])
+		deleted++
+	}
+	if tool == "firewalld" && deleted > 0 {
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
+	}
+	msg := fmt.Sprintf("已删除 %d 条规则", deleted)
+	if failed > 0 {
+		msg += fmt.Sprintf("，失败 %d 条（%s）", failed, lastErr)
+	}
+	core.OK(c, gin.H{"deleted": deleted, "failed": failed, "message": msg})
+}
+
 // importRules 批量导入（JSON 数组，字段同 addRule）。
 func importRules(c *gin.Context) {
 	var req struct {
@@ -708,7 +808,7 @@ func importRules(c *gin.Context) {
 		if r.Action != "accept" && r.Action != "deny" {
 			r.Action = "accept"
 		}
-		cmds, err := applyRule(&r, tool)
+		cmds, err := applyRuleWithReload(&r, tool, false)
 		if err != nil {
 			fail++
 			lastErr = err.Error()
@@ -721,6 +821,9 @@ func importRules(c *gin.Context) {
 			continue
 		}
 		ok++
+	}
+	if tool == "firewalld" && ok > 0 {
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	msg := fmt.Sprintf("导入 %d 条", ok)
 	if fail > 0 {
@@ -760,7 +863,7 @@ func syncRules(c *gin.Context) {
 	ok, fail := 0, 0
 	var lastErr string
 	for i := range rows {
-		cmds, err := applyRule(&rows[i], tool)
+		cmds, err := applyRuleWithReload(&rows[i], tool, false)
 		if err != nil {
 			fail++
 			lastErr = err.Error()
@@ -769,6 +872,9 @@ func syncRules(c *gin.Context) {
 		rows[i].Applied = marshalApplied(cmds)
 		dbh.Model(&rows[i]).Update("applied", rows[i].Applied)
 		ok++
+	}
+	if tool == "firewalld" && ok > 0 {
+		_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", "--reload")
 	}
 	msg := fmt.Sprintf("同步 %d 条规则", ok)
 	if fail > 0 {

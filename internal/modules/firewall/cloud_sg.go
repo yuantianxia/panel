@@ -43,6 +43,7 @@ type CloudSGRule struct {
 	Port        string `json:"port"`        // "ALL" | "80" | "80-90" | "80,110"
 	Source      string `json:"source"`      // 0.0.0.0/0
 	Action      string `json:"action"`      // accept | drop
+	Ethertype   string `json:"ethertype,omitempty"`
 	Description string `json:"description"` // 备注
 }
 
@@ -71,9 +72,15 @@ type cloudSGEntry struct {
 	res CloudSGResult
 }
 
+type cloudSGInflight struct {
+	done chan struct{}
+	res  CloudSGResult
+}
+
 var (
-	cloudSGMu    sync.Mutex
-	cloudSGCache = map[uint]cloudSGEntry{}
+	cloudSGMu       sync.Mutex
+	cloudSGCache    = map[uint]cloudSGEntry{}
+	cloudSGInFlight = map[uint]*cloudSGInflight{}
 )
 
 func invalidateCloudSG(nodeID uint) {
@@ -86,6 +93,7 @@ func registerCloudSG(g, rw *gin.RouterGroup) {
 	g.GET("/cloud-sg", cloudSGList)
 	rw.POST("/cloud-sg/rule", cloudSGCreate)
 	rw.POST("/cloud-sg/rule/delete", cloudSGDelete)
+	rw.POST("/cloud-sg/rules/batch-delete", cloudSGBatchDelete)
 }
 
 func cloudSGNodeID(c *gin.Context) uint {
@@ -96,24 +104,44 @@ func cloudSGNodeID(c *gin.Context) uint {
 	return uint(id)
 }
 
-// cloudSGList GET /firewall/cloud-sg?node=<id|0>：查询云侧入站规则（60s 缓存）。
+// cloudSGList GET /firewall/cloud-sg?node=<id|0>[&refresh=1]：查询云侧入站规则（60s 缓存 + 并发合并）。
 func cloudSGList(c *gin.Context) {
 	nodeID := cloudSGNodeID(c)
+	forceRefresh := c.Query("refresh") == "1" || strings.EqualFold(c.Query("refresh"), "true")
+
 	cloudSGMu.Lock()
-	if ent, ok := cloudSGCache[nodeID]; ok {
-		if time.Since(ent.at) < cloudSGCacheTTL {
+	if !forceRefresh {
+		if ent, ok := cloudSGCache[nodeID]; ok && time.Since(ent.at) < cloudSGCacheTTL {
 			res := ent.res
 			cloudSGMu.Unlock()
+			c.Header("X-Firewall-Cache", "HIT")
 			core.OK(c, res)
 			return
 		}
+		if call, ok := cloudSGInFlight[nodeID]; ok {
+			cloudSGMu.Unlock()
+			<-call.done
+			c.Header("X-Firewall-Cache", "HIT")
+			core.OK(c, call.res)
+			return
+		}
 	}
+	call := &cloudSGInflight{done: make(chan struct{})}
+	cloudSGInFlight[nodeID] = call
 	cloudSGMu.Unlock()
 
 	res := fetchCloudSG(nodeID)
+	call.res = res
+
 	cloudSGMu.Lock()
 	cloudSGCache[nodeID] = cloudSGEntry{at: time.Now(), res: res}
+	if cloudSGInFlight[nodeID] == call {
+		delete(cloudSGInFlight, nodeID)
+	}
+	close(call.done)
 	cloudSGMu.Unlock()
+
+	c.Header("X-Firewall-Cache", "MISS")
 	core.OK(c, res)
 }
 
@@ -287,59 +315,157 @@ func huaweiSGRules(creds dashboard.CloudCreds) ([]CloudSGGroup, error) {
 	endpoint := "https://vpc." + creds.Region + ".myhuaweicloud.com"
 	groups := []CloudSGGroup{}
 	for _, sg := range sv.Server.SecurityGroups {
-		q := url.Values{}
-		q.Set("security_group_id", sg.ID)
-		q.Set("limit", "200")
-		rbody, err := s.Do("GET", endpoint, "/v1/"+projectID+"/security-group-rules", q, nil)
+		rules, err := huaweiFetchGroupRules(s, endpoint, projectID, sg.ID)
 		if err != nil {
-			return nil, fmt.Errorf("华为云安全组规则查询失败：%w", err)
-		}
-		var vr struct {
-			SecurityGroupRules []struct {
-				ID             string `json:"id"`
-				Direction      string `json:"direction"`
-				Protocol       string `json:"protocol"`
-				PortRangeMin   int    `json:"port_range_min"`
-				PortRangeMax   int    `json:"port_range_max"`
-				RemoteIPPrefix string `json:"remote_ip_prefix"`
-				Description    string `json:"description"`
-			} `json:"security_group_rules"`
-		}
-		if json.Unmarshal(rbody, &vr) != nil {
-			return nil, fmt.Errorf("华为云安全组规则响应解析失败")
-		}
-		rules := []CloudSGRule{}
-		for _, r := range vr.SecurityGroupRules {
-			if r.Direction != "ingress" {
-				continue // 出站规则默认全通，面板仅托管入站放行
-			}
-			port := "ALL"
-			if r.PortRangeMin > 0 {
-				port = fmt.Sprintf("%d", r.PortRangeMin)
-				if r.PortRangeMax != r.PortRangeMin && r.PortRangeMax > 0 {
-					port = fmt.Sprintf("%d-%d", r.PortRangeMin, r.PortRangeMax)
-				}
-			}
-			proto := strings.ToLower(r.Protocol)
-			if proto == "" {
-				proto = "all"
-			}
-			rules = append(rules, CloudSGRule{
-				Ref:         r.ID,
-				Protocol:    proto,
-				Port:        port,
-				Source:      r.RemoteIPPrefix,
-				Action:      "accept",
-				Description: r.Description,
-			})
+			return nil, err
 		}
 		groups = append(groups, CloudSGGroup{ID: sg.ID, Name: sg.Name, Rules: rules})
 	}
 	return groups, nil
 }
 
-// huaweiProjectID 查询项目列表，取与地域同名项目的 project_id（兜底取第一个）。
+type huaweiV3Rule struct {
+	ID             string `json:"id"`
+	Direction      string `json:"direction"`
+	Ethertype      string `json:"ethertype"`
+	Protocol       string `json:"protocol"`
+	Multiport      string `json:"multiport"`
+	RemoteIPPrefix string `json:"remote_ip_prefix"`
+	Action         string `json:"action"`
+	Description    string `json:"description"`
+}
+
+type huaweiV1Rule struct {
+	ID             string `json:"id"`
+	Direction      string `json:"direction"`
+	Ethertype      string `json:"ethertype"`
+	Protocol       string `json:"protocol"`
+	PortRangeMin   int    `json:"port_range_min"`
+	PortRangeMax   int    `json:"port_range_max"`
+	RemoteIPPrefix string `json:"remote_ip_prefix"`
+	Action         string `json:"action"`
+	Description    string `json:"description"`
+}
+
+func mapHuaweiV3Rules(raw []huaweiV3Rule) []CloudSGRule {
+	rules := []CloudSGRule{}
+	for _, r := range raw {
+		if r.Direction != "ingress" {
+			continue
+		}
+		port := strings.TrimSpace(r.Multiport)
+		if port == "" || strings.EqualFold(port, "all") {
+			port = "ALL"
+		}
+		proto := strings.ToLower(strings.TrimSpace(r.Protocol))
+		if proto == "" {
+			proto = "all"
+		}
+		action := "accept"
+		if strings.EqualFold(strings.TrimSpace(r.Action), "deny") {
+			action = "drop"
+		}
+		rules = append(rules, CloudSGRule{
+			Ref:         r.ID,
+			Protocol:    proto,
+			Port:        port,
+			Source:      r.RemoteIPPrefix,
+			Action:      action,
+			Ethertype:   r.Ethertype,
+			Description: r.Description,
+		})
+	}
+	return rules
+}
+
+func mapHuaweiV1Rules(raw []huaweiV1Rule) []CloudSGRule {
+	rules := []CloudSGRule{}
+	for _, r := range raw {
+		if r.Direction != "ingress" {
+			continue
+		}
+		port := "ALL"
+		if r.PortRangeMin > 0 {
+			port = fmt.Sprintf("%d", r.PortRangeMin)
+			if r.PortRangeMax != r.PortRangeMin && r.PortRangeMax > 0 {
+				port = fmt.Sprintf("%d-%d", r.PortRangeMin, r.PortRangeMax)
+			}
+		}
+		proto := strings.ToLower(strings.TrimSpace(r.Protocol))
+		if proto == "" {
+			proto = "all"
+		}
+		action := "accept"
+		if strings.EqualFold(strings.TrimSpace(r.Action), "deny") {
+			action = "drop"
+		}
+		rules = append(rules, CloudSGRule{
+			Ref:         r.ID,
+			Protocol:    proto,
+			Port:        port,
+			Source:      r.RemoteIPPrefix,
+			Action:      action,
+			Ethertype:   r.Ethertype,
+			Description: r.Description,
+		})
+	}
+	return rules
+}
+
+// huaweiFetchGroupRules 优先走 VPC v3 接口以准确获取 action（allow/deny）与 multiport，失败自动回退 v1。
+func huaweiFetchGroupRules(s hwsign.Signer, endpoint, projectID, sgID string) ([]CloudSGRule, error) {
+	q := url.Values{}
+	q.Set("security_group_id", sgID)
+	q.Set("limit", "200")
+	if body, err := s.Do("GET", endpoint, "/v3/"+projectID+"/vpc/security-group-rules", q, nil); err == nil {
+		var v3 struct {
+			SecurityGroupRules []huaweiV3Rule `json:"security_group_rules"`
+		}
+		if json.Unmarshal(body, &v3) == nil {
+			return mapHuaweiV3Rules(v3.SecurityGroupRules), nil
+		}
+	}
+	rbody, err := s.Do("GET", endpoint, "/v1/"+projectID+"/security-group-rules", q, nil)
+	if err != nil {
+		return nil, fmt.Errorf("华为云安全组规则查询失败：%w", err)
+	}
+	var vr struct {
+		SecurityGroupRules []huaweiV1Rule `json:"security_group_rules"`
+	}
+	if json.Unmarshal(rbody, &vr) != nil {
+		return nil, fmt.Errorf("华为云安全组规则响应解析失败")
+	}
+	return mapHuaweiV1Rules(vr.SecurityGroupRules), nil
+}
+
+type hwProjectCacheEntry struct {
+	id string
+	at time.Time
+}
+
+var (
+	hwProjectMu    sync.RWMutex
+	hwProjectCache = map[string]hwProjectCacheEntry{}
+)
+
+const hwProjectCacheTTL = 30 * time.Minute
+
+func resetHuaweiProjectCache() {
+	hwProjectMu.Lock()
+	hwProjectCache = map[string]hwProjectCacheEntry{}
+	hwProjectMu.Unlock()
+}
+
+// huaweiProjectID 查询项目列表，取与地域同名项目的 project_id（兜底取第一个），带 30 分钟缓存。
 func huaweiProjectID(s hwsign.Signer, region string) (string, error) {
+	key := s.AK + "|" + region
+	hwProjectMu.RLock()
+	if ent, ok := hwProjectCache[key]; ok && time.Since(ent.at) < hwProjectCacheTTL {
+		hwProjectMu.RUnlock()
+		return ent.id, nil
+	}
+	hwProjectMu.RUnlock()
+
 	body, err := s.Do("GET", "https://iam.myhuaweicloud.com", "/v3/projects", nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("华为云 IAM 查询失败（请检查 AK/SK 与网络）：%w", err)
@@ -353,12 +479,17 @@ func huaweiProjectID(s hwsign.Signer, region string) (string, error) {
 	if json.Unmarshal(body, &v) != nil || len(v.Projects) == 0 {
 		return "", fmt.Errorf("华为云 IAM 未返回项目列表，请确认 AK/SK 可用")
 	}
+	chosen := v.Projects[0].ID
 	for _, p := range v.Projects {
 		if region != "" && p.Name == region && p.ID != "" {
-			return p.ID, nil
+			chosen = p.ID
+			break
 		}
 	}
-	return v.Projects[0].ID, nil
+	hwProjectMu.Lock()
+	hwProjectCache[key] = hwProjectCacheEntry{id: chosen, at: time.Now()}
+	hwProjectMu.Unlock()
+	return chosen, nil
 }
 
 // ---- 新增/删除规则 ----
@@ -542,6 +673,64 @@ func cloudSGDelete(c *gin.Context) {
 	}
 	invalidateCloudSG(req.Node)
 	core.OK(c, gin.H{"deleted": true})
+}
+
+func cloudSGBatchDelete(c *gin.Context) {
+	var req struct {
+		Node uint     `json:"node"`
+		Refs []string `json:"refs"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Refs) == 0 {
+		core.Err(c, 400, "请选择要删除的云侧规则")
+		return
+	}
+	if len(req.Refs) > 100 {
+		core.Err(c, 400, "单次批量删除最多 100 条")
+		return
+	}
+	creds, ok := dashboard.GetTrafficCloudCreds(dbh, req.Node)
+	if !ok {
+		core.Err(c, 400, "未配置云凭据：请到仪表盘「流量包详情 → 配置」填写")
+		return
+	}
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		deleted int
+		failed  int
+		lastErr string
+	)
+	sem := make(chan struct{}, 4)
+	for _, rawRef := range req.Refs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ref string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			err := deleteCloudSGRule(creds, ref)
+			mu.Lock()
+			if err != nil {
+				failed++
+				lastErr = err.Error()
+			} else {
+				deleted++
+			}
+			mu.Unlock()
+		}(ref)
+	}
+	wg.Wait()
+	if deleted > 0 {
+		invalidateCloudSG(req.Node)
+	}
+	msg := fmt.Sprintf("已删除 %d 条云侧规则", deleted)
+	if failed > 0 {
+		msg += fmt.Sprintf("，失败 %d 条（%s）", failed, lastErr)
+	}
+	core.OK(c, gin.H{"deleted": deleted, "failed": failed, "message": msg})
 }
 
 // deleteCloudSGRule 按服务商分发删除：腾讯按规则属性，阿里/华为按规则 ID。

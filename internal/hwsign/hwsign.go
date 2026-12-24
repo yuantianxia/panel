@@ -138,8 +138,9 @@ func sha256Sum(b []byte) []byte {
 
 func truncateErr(b []byte) string {
 	s := strings.TrimSpace(string(b))
-	if len(s) > 300 {
-		s = s[:300] + "…"
+	runes := []rune(s)
+	if len(runes) > 300 {
+		return string(runes[:300]) + "…"
 	}
 	return s
 }
