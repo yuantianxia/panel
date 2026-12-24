@@ -68,6 +68,7 @@ export function useDashboardModel() {
   const [nodes, setNodes] = useState<NodeRow[]>([])
   const [nodeSel, setNodeSel] = useState('local')
   const [bindDlg, setBindDlg] = useState(false)
+  const [winBindDlg, setWinBindDlg] = useState(false)
   const request = useRef(0)
   const inFlight = useRef(false)
   // ---- 流量包详情状态 ----
@@ -245,5 +246,5 @@ export function useDashboardModel() {
   const worst = Math.max(Number(current.cpu) || 0, Number(current.mem_pct) || 0, diskMax || 0, loadPenalty)
   const health = !loaded ? { tone: 'neutral' as const, text: '正在采集系统指标…' } : worst > 85 ? { tone: 'danger' as const, text: '资源占用告警' } : worst > 70 ? { tone: 'warn' as const, text: '资源占用偏高' } : { tone: 'ok' as const, text: '系统运行正常' }
 
-  return { current, host, disks, procs, history, loaded, remote, remoteNodes, nodeSel, setNodeSel, bindDlg, setBindDlg, diskMax, diskDesc, pctTone, loadTone, health, refresh, traffic, trafficLoading, trafficDlg, setTrafficDlg, trafficSaving, trafficDetecting, trafficForm, setTrafficForm, openTrafficDlg, saveTraffic, detectTraffic, refreshTraffic }
+  return { current, host, disks, procs, history, loaded, remote, remoteNodes, nodeSel, setNodeSel, bindDlg, setBindDlg, winBindDlg, setWinBindDlg, diskMax, diskDesc, pctTone, loadTone, health, refresh, traffic, trafficLoading, trafficDlg, setTrafficDlg, trafficSaving, trafficDetecting, trafficForm, setTrafficForm, openTrafficDlg, saveTraffic, detectTraffic, refreshTraffic }
 }

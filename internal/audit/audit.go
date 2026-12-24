@@ -128,6 +128,12 @@ var opRules = []struct {
 	desc string
 }{
 	{regexp.MustCompile(`^POST /api/auth/login$`), "用户登录"},
+	{regexp.MustCompile(`^POST /api/auth/bind/generate$`), "生成 APP 绑定密钥"},
+	{regexp.MustCompile(`^POST /api/auth/bind/unbind$`), "解绑 APP 设备"},
+	{regexp.MustCompile(`^POST /api/auth/bind/login$`), "APP 密钥绑定登录"},
+	{regexp.MustCompile(`^POST /api/auth/windows-bind/generate$`), "生成 Windows 绑定密钥"},
+	{regexp.MustCompile(`^POST /api/auth/windows-bind/unbind$`), "解绑 Windows 客户端"},
+	{regexp.MustCompile(`^POST /api/auth/windows-bind/login$`), "Windows 密钥绑定登录"},
 	{regexp.MustCompile(`^POST /api/auth/oauth/bind$`), "OAuth 第三方账号绑定登录"},
 	{regexp.MustCompile(`^POST /api/auth/oauth/unbind/[^/]+$`), "解绑 OAuth 第三方账号"},
 	{regexp.MustCompile(`^PUT /api/auth/oauth/config$`), "修改第三方登录（OAuth）配置"},

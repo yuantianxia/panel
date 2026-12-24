@@ -26,7 +26,9 @@ export default function AccountTab({ model }: { model: SettingModel }) {
       width: 150,
       cell: (row) => row.client === 'app'
         ? <StatusPill label={'APP' + (row.device_name ? ' · ' + row.device_name : '')} tone="ok" />
-        : <StatusPill label="Web" tone="info" />
+        : row.client === 'windows'
+          ? <StatusPill label={'Windows' + (row.device_name ? ' · ' + row.device_name : '')} tone="info" />
+          : <StatusPill label="Web" tone="neutral" />
     },
     {
       key: 'ua',

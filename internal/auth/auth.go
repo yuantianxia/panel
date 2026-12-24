@@ -30,15 +30,18 @@ const (
 	CookieEntrance = "wm_entrance"
 )
 
-// 会话客户端类型（docs/APP.md §4.2）：web 走 Cookie 24h；app 走 Bearer 30 天滑动续期。
+// 会话客户端类型（docs/APP.md §4.2）：web 走 Cookie 24h；app 与 windows 走 30 天滑动续期。
 const (
-	SessionClientWeb = "web"
-	SessionClientApp = "app"
+	SessionClientWeb     = "web"
+	SessionClientApp     = "app"
+	SessionClientWindows = "windows"
 
-	appSessionTTL = 30 * 24 * time.Hour // APP 会话有效期
-	appRenewBelow = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
-	webSessionTTL = 24 * time.Hour      // Web 会话有效期
-	webRenewBelow = 12 * time.Hour      // 剩余寿命低于此值时自动续期
+	appSessionTTL     = 30 * 24 * time.Hour // APP 会话有效期
+	appRenewBelow     = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
+	windowsSessionTTL = 30 * 24 * time.Hour // Windows 客户端会话有效期
+	windowsRenewBelow = 15 * 24 * time.Hour // 剩余寿命低于此值时自动续期
+	webSessionTTL     = 24 * time.Hour      // Web 会话有效期
+	webRenewBelow     = 12 * time.Hour      // 剩余寿命低于此值时自动续期
 )
 
 // Role 面板角色：admin 全权限；operator 可操作全部功能（无用户管理）；viewer 只读。
@@ -236,6 +239,11 @@ func (s *Service) Register(api gin.IRouter) {
 	authed.POST("/auth/bind/generate", s.bindGenerate)
 	authed.POST("/auth/bind/unbind", s.bindUnbind)
 	api.POST("/auth/bind/login", s.bindLogin)
+	authed.GET("/auth/windows-bind/info", s.windowsBindInfo)
+	authed.GET("/auth/windows-bind/status", s.windowsBindStatus)
+	authed.POST("/auth/windows-bind/generate", s.windowsBindGenerate)
+	authed.POST("/auth/windows-bind/unbind", s.windowsBindUnbind)
+	api.POST("/auth/windows-bind/login", s.windowsBindLogin)
 	authed.POST("/auth/qr/confirm", s.qrConfirm)
 	authed.POST("/auth/qr/approve", s.qrApprove)
 }
@@ -400,7 +408,7 @@ func (s *Service) bearerSession(c *gin.Context, token string) (*core.Session, bo
 		return nil, false
 	}
 	var sess core.Session
-	if err := s.db.Where("token = ? AND client = ?", token, SessionClientApp).First(&sess).Error; err != nil {
+	if err := s.db.Where("token = ? AND client IN ?", token, []string{SessionClientApp, SessionClientWindows}).First(&sess).Error; err != nil {
 		c.Set("bearer_session", (*core.Session)(nil))
 		return nil, false
 	}
@@ -461,6 +469,24 @@ func (s *Service) applySession(c *gin.Context, sess *core.Session) bool {
 		if err := s.db.Model(&core.Session{}).Where("token = ?", sess.Token).
 			Update("expires_at", time.Now().Add(appSessionTTL)).Error; err != nil {
 			slog.Warn("APP 会话续期失败", "err", err)
+		}
+	}
+
+	// Windows 客户端会话滑动续期：剩余寿命 <15 天自动续至 30 天，并同步刷新 Cookie 有效期
+	if sess.Client == SessionClientWindows && time.Until(sess.ExpiresAt) < windowsRenewBelow {
+		newExp := time.Now().Add(windowsSessionTTL)
+		if err := s.db.Model(&core.Session{}).Where("token = ?", sess.Token).
+			Update("expires_at", newExp).Error; err != nil {
+			slog.Warn("Windows 客户端会话续期失败", "err", err)
+		} else {
+			sess.ExpiresAt = newExp
+			if tok, err := c.Cookie(CookieSession); err == nil && tok == sess.Token {
+				http.SetCookie(c.Writer, &http.Cookie{
+					Name: CookieSession, Value: sess.Token, Path: "/", HttpOnly: true,
+					SameSite: http.SameSiteLaxMode, MaxAge: int(windowsSessionTTL.Seconds()),
+					Secure: s.secureCookies(),
+				})
+			}
 		}
 	}
 

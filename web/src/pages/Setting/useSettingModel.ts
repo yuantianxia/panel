@@ -55,7 +55,7 @@ export const SETTING_SECTIONS: { key: string; label: string; description: string
   { key: 'appearance', label: '外观与导航', description: '面板名称、背景图、侧边栏开关', icon: Palette },
   { key: 'account', label: '账号与安全', description: '凭据、两因素验证、在线会话', icon: Shield },
   { key: 'api', label: 'API 与 MCP', description: '开放 API、AI 客户端接入', icon: Plug },
-  { key: 'integrations', label: '应用与集成', description: '移动 APP、CDN、第三方登录', icon: Puzzle },
+  { key: 'integrations', label: '应用与集成', description: '移动 APP、Windows、CDN、第三方登录', icon: Puzzle },
   { key: 'network', label: '网络与证书', description: 'HTTPS 证书、域名反向代理', icon: Stamp },
   { key: 'ops', label: '系统运维', description: '运行参数、升级与备份恢复', icon: Wrench }
 ]
@@ -492,6 +492,7 @@ export function useSettingModel() {
   const [appForm, setAppForm] = useState<any>({ public_url: '', apk_url: '', latest_version: '', release_notes: '' })
   const [appSaving, setAppSaving] = useState(false)
   const [bindDlg, setBindDlg] = useState(false)
+  const [winBindDlg, setWinBindDlg] = useState(false)
 
   const updateAppForm = (patch: Record<string, any>) => setAppForm((current: any) => ({ ...current, ...patch }))
 
@@ -1530,7 +1531,7 @@ export function useSettingModel() {
     apiPermLabel, mcpPermLabel, loadTokens, genToken, savePerm, clearToken,
     fwStatus, tlsEnabled, fwOk, fwLabel, promptShown, setPromptShown, mcpPrompt, guideLoading, loadAgentGuide, copyPrompt,
     /* 应用与集成 */
-    appForm, updateAppForm, appSaving, bindDlg, setBindDlg, loadAppConfig, saveAppConfig,
+    appForm, updateAppForm, appSaving, bindDlg, setBindDlg, winBindDlg, setWinBindDlg, loadAppConfig, saveAppConfig,
     cdnStatus, cdnPackages, cdnForm, updateCdnField, cdnKeySaving, loadCdnStatus, saveCdnKey, clearCdnKey, pkgLabel,
     oauthLoading, oauthSaving, oauthProvs, oauthEnabled, oauthGlobal, updateOAuthGlobal, oauthSecrets, updateOAuthSecret, oauthBinds,
     loadOAuth, addOAuthProv, updateOAuthProv, removeOAuthProv, saveOAuth, oauthCallbackURL, copyText, oauthLinkNow, oauthUnbindNow,

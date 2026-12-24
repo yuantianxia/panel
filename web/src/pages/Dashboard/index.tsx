@@ -1,6 +1,7 @@
-import { Activity, ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Package, RefreshCw, Server, Smartphone, TrendingUp } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, Cpu, Gauge, HardDrive, MemoryStick, Monitor, Package, RefreshCw, Server, Smartphone, TrendingUp } from 'lucide-react'
 import { useState, type ComponentType, type ReactNode } from 'react'
 import { AppBindDialog } from '../../components/AppBindDialog'
+import { WindowsBindDialog } from '../../components/WindowsBindDialog'
 import { Alert, Button, DataTable, Dialog, FormField, Input, Panel, SelectField, StatusPill, type DataTableColumn } from '../../components/kit'
 import { EChart, lineChartOption, networkChartOption } from '../../components/kit/EChart'
 import { themeStore } from '../../app/stores/theme'
@@ -178,6 +179,7 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SelectField ariaLabel="监控对象" className="w-[240px]" options={monitorOptions} value={model.nodeSel} onChange={(value) => model.setNodeSel(String(value))} />
             <Button size="sm" icon={Smartphone} onClick={() => model.setBindDlg(true)}>绑定 APP</Button>
+            <Button size="sm" icon={Monitor} onClick={() => model.setWinBindDlg(true)}>绑定 Windows</Button>
           </div>
         </div>
         <div className={'relative grid items-stretch gap-3 px-5 py-3 xl:px-6 ' + (trafficSupported ? 'xl:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_minmax(420px,.85fr)]' : 'xl:grid-cols-[minmax(0,1.2fr)_minmax(420px,.8fr)]')}>
@@ -326,6 +328,7 @@ export default function DashboardPage() {
       </Dialog>
 
       <AppBindDialog open={model.bindDlg} onOpenChange={model.setBindDlg} />
+      <WindowsBindDialog open={model.winBindDlg} onOpenChange={model.setWinBindDlg} />
     </main>
   )
 }

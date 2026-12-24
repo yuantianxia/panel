@@ -1,5 +1,6 @@
-import { Cloud, Link2, Plus, RefreshCw, Smartphone, User } from 'lucide-react'
+import { Cloud, Link2, Monitor, Plus, RefreshCw, Smartphone, User } from 'lucide-react'
 import { AppBindDialog } from '../../components/AppBindDialog'
+import { WindowsBindDialog } from '../../components/WindowsBindDialog'
 import {
   Alert, Button, Descriptions, EmptyState, FormField, Input, PageHeader, Panel,
   PasswordInput, SelectField, StatusPill, TextAreaField
@@ -12,29 +13,45 @@ export default function IntegrationsTab({ model }: { model: SettingModel }) {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="应用与集成"
-        description="移动 APP、CDN 加速与第三方登录。"
+        description="移动 APP、Windows 桌面客户端、CDN 加速与第三方登录。"
       />
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        <Panel title="移动 APP" description="安卓 APP 连接与自更新：对外地址用于扫码登录二维码；APK 地址供 APP 检查更新与下载" icon={Smartphone}
-          footer={<>
-            <Button size="sm" type="primary" onClick={() => model.setBindDlg(true)}>绑定移动 APP</Button>
-            <Button size="sm" type="primary" loading={model.appSaving} onClick={() => void model.saveAppConfig()}>保存 APP 配置</Button>
-          </>}
-        >
-          <FormField label="面板对外地址">
-            <Input value={model.appForm.public_url} placeholder="留空按反代头/请求头自动推导，如 https://panel.example.com" onChange={(value) => model.updateAppForm({ public_url: value })} />
-          </FormField>
-          <FormField label="APK 下载地址">
-            <Input value={model.appForm.apk_url} placeholder="https://…/clupanel-panel.apk" onChange={(value) => model.updateAppForm({ apk_url: value })} />
-          </FormField>
-          <FormField label="APP 最新版本">
-            <Input value={model.appForm.latest_version} placeholder="如 1.0.0（APP 启动时比对提示更新）" onChange={(value) => model.updateAppForm({ latest_version: value })} />
-          </FormField>
-          <FormField label="更新说明">
-            <TextAreaField value={model.appForm.release_notes} rows={3} placeholder="本版更新内容" onChange={(value) => model.updateAppForm({ release_notes: value })} />
-          </FormField>
-        </Panel>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel title="移动 APP" description="手机 APP 扫码免密绑定与自更新：对外地址用于二维码；APK 地址供 APP 检查更新与下载" icon={Smartphone}
+            footer={<>
+              <Button size="sm" type="primary" onClick={() => model.setBindDlg(true)}>绑定移动 APP</Button>
+              <Button size="sm" type="primary" loading={model.appSaving} onClick={() => void model.saveAppConfig()}>保存 APP 配置</Button>
+            </>}
+          >
+            <FormField label="面板对外地址">
+              <Input value={model.appForm.public_url} placeholder="留空按反代头/请求头自动推导，如 https://panel.example.com" onChange={(value) => model.updateAppForm({ public_url: value })} />
+            </FormField>
+            <FormField label="APK 下载地址">
+              <Input value={model.appForm.apk_url} placeholder="https://…/clupanel-panel.apk" onChange={(value) => model.updateAppForm({ apk_url: value })} />
+            </FormField>
+            <FormField label="APP 最新版本">
+              <Input value={model.appForm.latest_version} placeholder="如 1.0.0（APP 启动时比对提示更新）" onChange={(value) => model.updateAppForm({ latest_version: value })} />
+            </FormField>
+            <FormField label="更新说明">
+              <TextAreaField value={model.appForm.release_notes} rows={3} placeholder="本版更新内容" onChange={(value) => model.updateAppForm({ release_notes: value })} />
+            </FormField>
+          </Panel>
+
+          <Panel
+            title="Windows 桌面客户端"
+            description="使用独立绑定密钥连接 CluPanel Windows 原生桌面端，支持多服务器标签免密登录、SSH 终端与 SFTP/FTP 文件管理"
+            icon={Monitor}
+            footer={<Button size="sm" type="primary" icon={Monitor} onClick={() => model.setWinBindDlg(true)}>绑定 Windows 客户端</Button>}
+          >
+            <Alert tone="neutral">
+              Windows 客户端绑定与手机 APP 绑定完全独立，拥有独立的密钥、设备记录与 30 天滑动会话，两端可同时在线互不顶替。
+            </Alert>
+            <p className="text-xs leading-6 text-muted">
+              点击「绑定 Windows 客户端」生成专属 <span className="font-mono">clupanel://winbind</span> 链接后，可在桌面端一键粘贴导入或通过协议直接唤起。
+            </p>
+          </Panel>
+        </div>
 
         <Panel title="CDN 加速" description="网站创建 / 编辑时可一键接入 CDN 加速：自动创建厂商侧资源、上传绑定证书、下发 CNAME 解析。先在此保存各云厂商凭据。" icon={Cloud}
           actions={<Button size="sm" icon={RefreshCw} onClick={() => void model.loadCdnStatus()}>刷新</Button>}
@@ -226,6 +243,7 @@ export default function IntegrationsTab({ model }: { model: SettingModel }) {
       </Panel>
 
       <AppBindDialog open={model.bindDlg} onOpenChange={model.setBindDlg} />
+      <WindowsBindDialog open={model.winBindDlg} onOpenChange={model.setWinBindDlg} />
     </div>
   )
 }

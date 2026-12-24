@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import api from '../../api'
 import { AppBindDialog } from '../../components/AppBindDialog'
+import { WindowsBindDialog } from '../../components/WindowsBindDialog'
 import { Drawer, DropdownMenu, Tooltip } from '../../components/kit'
-import { ChevronDown, Ellipsis, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Shield, Smartphone, Sun } from '../icons'
+import { ChevronDown, Ellipsis, LogOut, Menu, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Shield, Smartphone, Sun } from '../icons'
 import { useStore } from '../stores/react'
 import { authStore, logout } from '../stores/auth'
 import { brandStore, loadBrand } from '../stores/brand'
@@ -81,6 +82,7 @@ export function MainLayout() {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('wm_rail_mini') === '1')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [bindDlg, setBindDlg] = useState(false)
+  const [winBindDlg, setWinBindDlg] = useState(false)
   const [hiddenNav, setHiddenNav] = useState<Set<string>>(new Set())
   const [secure] = useState(() => window.location.protocol === 'https:')
 
@@ -119,6 +121,7 @@ export function MainLayout() {
 
   const onCommand = (cmd: string) => {
     if (cmd === 'bindapp') setBindDlg(true)
+    if (cmd === 'bindwin') setWinBindDlg(true)
     if (cmd === 'theme') toggleTheme()
     if (cmd === 'logout') void logout().then(() => navigate('/login'))
   }
@@ -191,14 +194,24 @@ export function MainLayout() {
               <i className="size-1.5 rounded-full bg-current opacity-80" aria-hidden />
               {secure ? '安全连接' : '明文连接'}
             </span>
-            <Tooltip title="绑定 APP">
+            <Tooltip title="绑定移动 APP">
               <button
                 type="button"
                 className="grid size-7 place-items-center rounded-lg text-muted hover:bg-surface-tertiary hover:text-foreground"
-                aria-label="绑定 APP"
+                aria-label="绑定移动 APP"
                 onClick={() => setBindDlg(true)}
               >
                 <Smartphone className="size-4" />
+              </button>
+            </Tooltip>
+            <Tooltip title="绑定 Windows 客户端">
+              <button
+                type="button"
+                className="grid size-7 place-items-center rounded-lg text-muted hover:bg-surface-tertiary hover:text-foreground"
+                aria-label="绑定 Windows 客户端"
+                onClick={() => setWinBindDlg(true)}
+              >
+                <Monitor className="size-4" />
               </button>
             </Tooltip>
             <Tooltip title={theme.dark ? '切换到亮色' : '切换到暗色'}>
@@ -223,7 +236,8 @@ export function MainLayout() {
                 </>
               }
               items={[
-                { id: 'bindapp', label: '绑定 APP', icon: Smartphone },
+                { id: 'bindapp', label: '绑定移动 APP', icon: Smartphone },
+                { id: 'bindwin', label: '绑定 Windows', icon: Monitor },
                 { id: 'theme', label: theme.dark ? '亮色外观' : '暗色外观', icon: theme.dark ? Sun : Moon },
                 { id: 'logout', label: '退出登录', icon: LogOut, variant: 'danger' }
               ]}
@@ -269,6 +283,7 @@ export function MainLayout() {
       </nav>
 
       <AppBindDialog open={bindDlg} onOpenChange={setBindDlg} />
+      <WindowsBindDialog open={winBindDlg} onOpenChange={setWinBindDlg} />
     </div>
   )
 }
