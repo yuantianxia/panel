@@ -41,12 +41,13 @@ export function passwordError(pwd: string): string {
 }
 
 export function genPassword(length = 16): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+  const alphabet = letters + '23456789'
   const extra = '!@#%*+-_='
   const all = alphabet + extra
   const bytes = new Uint32Array(length)
   crypto.getRandomValues(bytes)
-  const chars = Array.from(bytes, (n, i) => (i === 0 ? alphabet[n % alphabet.length] : all[n % all.length]))
+  const chars = Array.from(bytes, (n, i) => (i === 0 ? letters[n % letters.length] : all[n % all.length]))
   return chars.join('')
 }
 
