@@ -18,11 +18,18 @@
 # - main/auto_tag 的 go 门与前端门拆成两条并行 Pipeline（各自独立工作区与缓存卷）。
 #   main.push 拆分后 go build 在 go-gate 内嵌的是提交对象里的 dist——干净重建差异由
 #   frontend-gate 单独报告，发布语义由 tag_push 的串行 all 门兜底，不受影响。
+# - 制品库自清理：go-gate 末尾按 push_at 只保留 dockerfile-caches 最新 1 个缓存镜像，
+#   其余全删。删除需 registry-package-delete:rw 权限——用 panel-secrets 注入的
+#   REGISTRY_CLEAN_TOKEN，未配置时降级为仅报告（403 警告），不阻塞门禁。
 # - tag_push 发布流水线保持单条串行 `ci-gate.mjs all`：干净重建替换 web/dist 后必须
 #   在同一工作区 go build/发布，拆分会破坏“发布二进制始终嵌入当前源码”的协议，不可拆。
 main:
   push:
     go-gate:
+      imports:
+        # 密钥仓库注入：REGISTRY_CLEAN_TOKEN（制品删除需 registry-package-delete:rw 权限，
+        # 流水线自动注入的 CNB_TOKEN 无此权限）；未配置时清理阶段降级为仅报告，不影响门禁。
+        - https://cnb.cool/hanyuxin/panel-secrets/-/blob/main/env.yml
       runner:
         cpus: 4
       docker:
@@ -53,6 +60,35 @@ main:
             cd "$CNB_BUILD_WORKSPACE"
             cd "$(git rev-parse --show-toplevel)"
             node scripts/ci-gate.mjs go
+        - name: 清理制品库旧缓存镜像（只保留最新）
+          script: |
+            set -eu
+            # docker.build 的缓存镜像（dockerfile-caches）按 versionBy 哈希累积版本；
+            # 此阶段按 push_at 只保留最新 1 个，其余全删。仅 go-gate 执行，避免与 frontend-gate 并发竞争。
+            PKG_NAME='panel/dockerfile-caches'
+            PKG_ENC=$(jq -rn --arg s "$PKG_NAME" '$s|@uri')
+            API="$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/packages/docker/$PKG_ENC"
+            TOKEN="${REGISTRY_CLEAN_TOKEN:-$CNB_TOKEN}"
+            [ -n "$REGISTRY_CLEAN_TOKEN" ] || echo "⚠️ 未配置 REGISTRY_CLEAN_TOKEN（需 registry-package-delete:rw 权限，见 panel-secrets 密钥仓库），尝试流水线令牌；删除 403 时请补配"
+            RESP=$(curl -sf -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "$API/-/tags?page=1&page_size=100") \
+              || { echo "⚠️ 清理跳过：获取制品 tag 列表失败（权限/网络）"; exit 0; }
+            COUNT=$(echo "$RESP" | jq '[.docker[]?] | length')
+            [ "$COUNT" -gt 1 ] || { echo "✓ 制品库仅 $COUNT 个版本，无需清理"; exit 0; }
+            KEEP=$(echo "$RESP" | jq -r '[.docker[]?] | sort_by(.last_pusher.push_at) | reverse | .[0].name')
+            echo "保留最新: $KEEP"
+            DELETED=0
+            FAILED=0
+            for TAG in $(echo "$RESP" | jq -r '[.docker[]?] | sort_by(.last_pusher.push_at) | reverse | .[1:][].name'); do
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "$API/-/tag/$TAG") || CODE=ERR
+              if [ "$CODE" = "200" ] || [ "$CODE" = "204" ]; then
+                echo "🗑️ 已删旧缓存镜像: $TAG"
+                DELETED=$((DELETED+1))
+              else
+                echo "⚠️ 删除失败(HTTP:$CODE): $TAG"
+                FAILED=$((FAILED+1))
+              fi
+            done
+            echo "✅ 制品库清理完成：删除 $DELETED 个旧版本，仅保留 $KEEP${FAILED:+（⚠️ $FAILED 个失败，多为令牌缺 registry-package-delete:rw 权限）}"
     frontend-gate:
       runner:
         cpus: 4
