@@ -371,7 +371,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ImportQrInteractiveAsync()
     {
-        var text = await NativeDialogs.PromptAsync(RootGrid.XamlRoot, "导入绑定二维码", "粘贴 clupanel://bind?... 链接、二维码文本或面板入口地址：", "", "", "解析并继续", multiline: true);
+        var text = await NativeDialogs.PromptAsync(RootGrid.XamlRoot, "导入绑定链接", "粘贴面板「绑定 Windows」生成的 clupanel://winbind?... 链接（兼容旧版 clupanel://bind）或面板入口地址：", "", "", "解析并继续", multiline: true);
         if (!string.IsNullOrWhiteSpace(text)) await OpenServerDialogFromPasteAsync(text);
     }
 
@@ -582,6 +582,7 @@ public sealed partial class MainWindow : Window
     private void OnNewServerTitleClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
     private void OnAddServerSidebarClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
     private void OnImportQrSidebarClick(object sender, RoutedEventArgs e) => _ = ImportQrInteractiveAsync();
+    private void OnOpenHomeSidebarClick(object sender, RoutedEventArgs e) => WorkspaceTabView.SelectedItem = HomeTabItem;
     private void OnOpenTransfersSidebarClick(object sender, RoutedEventArgs e) => OpenTransfersTab();
     private void OnOpenSettingsSidebarClick(object sender, RoutedEventArgs e) => OpenSettingsTab();
     private async void OnProbeAllSidebarClick(object sender, RoutedEventArgs e) => await ViewModel.ProbeAllAsync();

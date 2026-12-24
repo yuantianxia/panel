@@ -154,13 +154,12 @@ public sealed partial class TerminalPaneView : UserControl
     private void SendInitOptions()
     {
         var s = AppServices.Settings.Current;
-        var theme = ActualTheme == ElementTheme.Light ? "light" : "dark";
         SendToWeb("init", new
         {
             fontFamily = s.TerminalFontFamily,
             fontSize = s.TerminalFontSize,
             scrollback = s.TerminalScrollback,
-            theme
+            theme = "dark"
         });
     }
 

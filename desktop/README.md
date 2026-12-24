@@ -25,6 +25,7 @@ desktop/
     Models/                          # ServerProfile、AppSettings、TransferItem（纯逻辑，可单测）
     ViewModels/                      # CommunityToolkit.Mvvm 视图模型
     Converters/                      # x:Bind 静态格式化与画刷辅助
+    Styles/AppTheme.xaml             # Fluent 蓝浅色/深色双主题令牌与按钮/卡片/文字样式
     Helpers/                         # URL/绑定二维码解析、POSIX 路径、版本比较、DPAPI、Win32
     Services/                        # ServerStore、SettingsStore、SSH/终端会话、文件抽象、传输队列、更新检查、自动登录脚本
     Integration/                     # 托盘图标、协议/开机自启注册表、文件选择器、单实例服务

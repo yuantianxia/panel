@@ -6,102 +6,172 @@
     xmlns:models="using:CluPanel.Desktop.Models"
     xmlns:vm="using:CluPanel.Desktop.ViewModels">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="8" Padding="12"
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="10" Padding="16"
+        Background="{ThemeResource AppWindowBackgroundBrush}"
         AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
-    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="10">
-      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
-        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="96" SelectionChanged="OnModeChanged">
+
+    <!-- 第 1 行：模式、导航与面包屑 -->
+    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="10,8">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
+        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="96" MinHeight="32"
+                  VerticalAlignment="Center" SelectionChanged="OnModeChanged">
           <ComboBoxItem Content="SFTP" />
           <ComboBoxItem Content="FTP" />
         </ComboBox>
-        <Button Grid.Column="1" Content="上级" Click="OnUpClick" Style="{StaticResource CompactButton}" />
-        <Button Grid.Column="2" Content="刷新" Click="OnRefreshClick" Style="{StaticResource CompactButton}" />
-        <Button Grid.Column="3" Content="重连" Click="OnReconnectClick" Style="{StaticResource CompactButton}" />
-        <ScrollViewer Grid.Column="4" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
-          <ItemsControl ItemsSource="{Binding Breadcrumbs}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="2" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:BreadcrumbItem">
-                <Button Content="{x:Bind Label}" Background="Transparent" BorderThickness="0" Padding="6,4"
-                        Tag="{x:Bind Path}" Click="OnBreadcrumbClick" />
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-        </ScrollViewer>
-        <Button Grid.Column="5" Content="传输队列" Click="OnOpenTransfersClick" Style="{StaticResource CompactButton}" />
+
+        <Button Grid.Column="1" Style="{StaticResource IconButton}" Click="OnUpClick"
+                ToolTipService.ToolTip="上级目录">
+          <FontIcon Glyph="&#xE70E;" FontSize="14" />
+        </Button>
+        <Button Grid.Column="2" Style="{StaticResource IconButton}" Click="OnRefreshClick"
+                ToolTipService.ToolTip="刷新目录">
+          <FontIcon Glyph="&#xE72C;" FontSize="14" />
+        </Button>
+        <Button Grid.Column="3" Style="{StaticResource IconButton}" Click="OnReconnectClick"
+                ToolTipService.ToolTip="重新连接">
+          <SymbolIcon Symbol="Sync" />
+        </Button>
+
+        <Border Grid.Column="4" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8"
+                MinHeight="32" Padding="6,0" VerticalAlignment="Center" Margin="4,0">
+          <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                        VerticalAlignment="Center">
+            <ItemsControl ItemsSource="{Binding Breadcrumbs}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" Spacing="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:BreadcrumbItem">
+                  <Button Content="{x:Bind Label}" Tag="{x:Bind Path}" Click="OnBreadcrumbClick"
+                          Style="{StaticResource GhostButton}" MinHeight="28" Padding="8,0" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Border>
+
+        <Button Grid.Column="5" Content="复制路径" Click="OnCopyPathClick"
+                Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
+        <Button Grid.Column="6" Content="传输队列" Click="OnOpenTransfersClick"
+                Style="{StaticResource SecondaryButton}" VerticalAlignment="Center" Margin="2,0,0,0" />
       </Grid>
     </Border>
 
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,200,160,Auto,Auto,Auto,Auto" ColumnSpacing="6">
+    <!-- 第 2 行：路径跳转、筛选与远程搜索 -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,200,180,Auto,Auto,Auto" ColumnSpacing="8">
       <TextBox Grid.Column="0" x:Name="AddressBox" Text="{Binding AddressInput, Mode=TwoWay}"
-               PlaceholderText="输入远端路径后回车跳转" KeyDown="OnAddressKeyDown" />
-      <Button Grid.Column="1" Content="跳转" Click="OnGoClick" Style="{StaticResource CompactButton}" />
+               PlaceholderText="输入远端路径后回车跳转" KeyDown="OnAddressKeyDown" MinHeight="32" />
+      <Button Grid.Column="1" Content="跳转" Click="OnGoClick" Style="{StaticResource SecondaryButton}" />
+
       <TextBox Grid.Column="2" x:Name="FilterBox" Text="{Binding FilterText, Mode=TwoWay}"
-               PlaceholderText="筛选当前列表…" />
-      <TextBox Grid.Column="3" x:Name="SearchBox" PlaceholderText="远程搜索文件名" KeyDown="OnSearchKeyDown" />
-      <ToggleButton Grid.Column="4" x:Name="RecursiveToggle" Content="递归" IsChecked="True" MinHeight="30" Padding="9,5" FontSize="12" />
-      <Button Grid.Column="5" Content="搜索" Click="OnSearchClick" Style="{StaticResource CompactButton}" />
-      <Button Grid.Column="6" x:Name="ExitSearchButton" Content="退出搜索" Visibility="Collapsed" Click="OnExitSearchClick" Style="{StaticResource CompactButton}" />
-      <Button Grid.Column="7" Content="复制路径" Click="OnCopyPathClick" Style="{StaticResource CompactButton}" />
+               PlaceholderText="筛选当前列表…" MinHeight="32" />
+      <TextBox Grid.Column="3" x:Name="SearchBox" PlaceholderText="远程搜索文件名"
+               KeyDown="OnSearchKeyDown" MinHeight="32" />
+
+      <ToggleButton Grid.Column="4" x:Name="RecursiveToggle" Content="递归" IsChecked="True"
+                    MinHeight="32" Padding="10,0" FontSize="12" VerticalAlignment="Center" />
+      <Button Grid.Column="5" Content="搜索" Click="OnSearchClick" Style="{StaticResource SecondaryButton}" />
+      <Button Grid.Column="6" x:Name="ExitSearchButton" Content="退出搜索" Visibility="Collapsed"
+              Click="OnExitSearchClick" Style="{StaticResource PrimaryButton}" />
     </Grid>
 
-    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6">
-      <Button Content="上传文件" Background="#2563eb" Foreground="White" Click="OnUploadFilesClick" Style="{StaticResource CompactButton}" />
-      <Button Content="上传文件夹" Click="OnUploadFolderClick" Style="{StaticResource CompactButton}" />
-      <Button Content="下载所选" Click="OnDownloadSelectedClick" Style="{StaticResource CompactButton}" />
-      <Button Content="新建文件夹" Click="OnNewFolderClick" Style="{StaticResource CompactButton}" />
-      <Button Content="重命名" Click="OnRenameClick" Style="{StaticResource CompactButton}" />
-      <Button Content="权限" Click="OnChmodClick" Style="{StaticResource CompactButton}" />
-      <Button Content="在线编辑" Click="OnEditClick" Style="{StaticResource CompactButton}" />
-      <Button Content="删除" Foreground="#dc2626" Click="OnDeleteClick" Style="{StaticResource CompactButton}" />
-    </StackPanel>
-
-    <Grid Grid.Row="3" ColumnDefinitions="*,110,150,90" Padding="12,0,28,0">
-      <Button Grid.Column="0" Content="{Binding SortLabelName}" Background="Transparent" BorderThickness="0" Padding="0,2" HorizontalAlignment="Left" Tag="Name" Click="OnSortClick" />
-      <Button Grid.Column="1" Content="{Binding SortLabelSize}" Background="Transparent" BorderThickness="0" Padding="4,2" HorizontalAlignment="Left" Tag="Size" Click="OnSortClick" />
-      <Button Grid.Column="2" Content="{Binding SortLabelModified}" Background="Transparent" BorderThickness="0" Padding="4,2" HorizontalAlignment="Left" Tag="Modified" Click="OnSortClick" />
-      <TextBlock Grid.Column="3" Text="权限" Padding="4,2" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-    </Grid>
-
-    <Grid Grid.Row="4">
-      <ListView x:Name="FilesListView" ItemsSource="{Binding Entries}"
-                SelectionMode="Multiple" IsDoubleTapEnabled="True" DoubleTapped="OnFilesDoubleTapped"
-                RightTapped="OnListRightTapped" SelectionChanged="OnSelectionChanged">
-        <ListView.ItemContainerStyle>
-          <Style TargetType="ListViewItem">
-            <Setter Property="Padding" Value="8,6" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="Margin" Value="0,0,0,2" />
-          </Style>
-        </ListView.ItemContainerStyle>
-        <ListView.ItemTemplate>
-          <DataTemplate x:DataType="models:FileEntryItem">
-            <Grid ColumnDefinitions="*,110,150,90">
-              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-                <SymbolIcon Symbol="Folder" Foreground="#eab308" Visibility="{x:Bind conv:UiFormat.DirVisibility(IsDirectory)}" />
-                <SymbolIcon Symbol="Document" Visibility="{x:Bind conv:UiFormat.FileVisibility(IsDirectory)}" />
-                <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    <!-- 第 3 行：文件操作工具条 -->
+    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="10,8">
+      <Grid ColumnDefinitions="*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+          <Button Click="OnUploadFilesClick" Style="{StaticResource PrimaryButton}">
+            <Button.Content>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE898;" FontSize="13" />
+                <TextBlock Text="上传文件" FontSize="13" />
               </StackPanel>
-              <TextBlock Grid.Column="1" Text="{x:Bind SizeLabel}" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-              <TextBlock Grid.Column="2" Text="{x:Bind ModifiedLabel}" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-              <TextBlock Grid.Column="3" Text="{x:Bind Permissions}" VerticalAlignment="Center" FontFamily="{StaticResource MonoFont}" FontSize="11" />
-            </Grid>
-          </DataTemplate>
-        </ListView.ItemTemplate>
-      </ListView>
-      <ProgressRing x:Name="LoadingRing" IsActive="False" Visibility="Collapsed" Width="40" Height="40" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="24" />
-    </Grid>
+            </Button.Content>
+          </Button>
+          <Button Content="上传文件夹" Click="OnUploadFolderClick" Style="{StaticResource SecondaryButton}" />
+          <Button Content="下载所选" Click="OnDownloadSelectedClick" Style="{StaticResource SecondaryButton}" />
 
-    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12">
+          <Border Width="1" Margin="4,4" Background="{ThemeResource AppBorderBrush}" />
+
+          <Button Content="新建文件夹" Click="OnNewFolderClick" Style="{StaticResource CompactButton}" />
+          <Button Content="重命名" Click="OnRenameClick" Style="{StaticResource CompactButton}" />
+          <Button Content="权限" Click="OnChmodClick" Style="{StaticResource CompactButton}" />
+          <Button Content="在线编辑" Click="OnEditClick" Style="{StaticResource CompactButton}" />
+          <Button Content="删除" Click="OnDeleteClick" Style="{StaticResource DangerGhostButton}" Margin="4,0,0,0" />
+        </StackPanel>
+        <TextBlock Grid.Column="1" Text="双击打开 · 右键更多操作" Style="{StaticResource CaptionText}"
+                   VerticalAlignment="Center" Margin="16,0,4,0" />
+      </Grid>
+    </Border>
+
+    <!-- 文件表格卡片 -->
+    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="0">
+      <Grid RowDefinitions="Auto,*">
+        <Border Grid.Row="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="12,12,0,0"
+                BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="*,96,144,104" ColumnSpacing="12" Padding="16,0" MinHeight="36">
+            <Button Grid.Column="0" Content="{Binding SortLabelName}" Tag="Name" Click="OnSortClick"
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
+            <Button Grid.Column="1" Content="{Binding SortLabelSize}" Tag="Size" Click="OnSortClick"
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
+            <Button Grid.Column="2" Content="{Binding SortLabelModified}" Tag="Modified" Click="OnSortClick"
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
+            <TextBlock Grid.Column="3" Text="权限" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+          <ListView x:Name="FilesListView" ItemsSource="{Binding Entries}"
+                    Background="{ThemeResource AppSurfaceBrush}" Padding="0"
+                    SelectionMode="Multiple" IsDoubleTapEnabled="True" DoubleTapped="OnFilesDoubleTapped"
+                    RightTapped="OnListRightTapped" SelectionChanged="OnSelectionChanged">
+            <ListView.ItemContainerStyle>
+              <Style TargetType="ListViewItem">
+                <Setter Property="Padding" Value="16,0" />
+                <Setter Property="Margin" Value="0" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+              </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+              <DataTemplate x:DataType="models:FileEntryItem">
+                <Grid ColumnDefinitions="*,96,144,104" ColumnSpacing="12">
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
+                    <SymbolIcon Symbol="Folder" Foreground="#EAB308"
+                                Visibility="{x:Bind conv:UiFormat.DirVisibility(IsDirectory)}" VerticalAlignment="Center" />
+                    <SymbolIcon Symbol="Document" Foreground="{ThemeResource AppTextTertiaryBrush}"
+                                Visibility="{x:Bind conv:UiFormat.FileVisibility(IsDirectory)}" VerticalAlignment="Center" />
+                    <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyText}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+                  <TextBlock Grid.Column="1" Text="{x:Bind SizeLabel}" Style="{StaticResource SubtleText}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="2" Text="{x:Bind ModifiedLabel}" Style="{StaticResource SubtleText}"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="3" Text="{x:Bind Permissions}" Style="{StaticResource MonoText}" FontSize="11"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </ListView.ItemTemplate>
+          </ListView>
+          <ProgressRing x:Name="LoadingRing" IsActive="False" Visibility="Collapsed" Width="36" Height="36"
+                        VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="20" />
+        </Grid>
+      </Grid>
+    </Border>
+
+    <!-- 底部状态栏 -->
+    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Padding="4,0">
+      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16">
         <TextBlock Text="{Binding StatusText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
-        <TextBlock Text="{Binding SearchStatusText}" Style="{StaticResource SubtleText}" Foreground="#2563eb" VerticalAlignment="Center" />
+        <TextBlock Text="{Binding SearchStatusText}" FontSize="12" FontWeight="Medium"
+                   Foreground="{ThemeResource AppAccentTextBrush}" VerticalAlignment="Center" />
       </StackPanel>
-      <TextBlock x:Name="SelectionCountText" Grid.Column="1" Text="未选中项目" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+      <TextBlock x:Name="SelectionCountText" Grid.Column="1" Text="未选中项目"
+                 Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
     </Grid>
   </Grid>
 </UserControl>

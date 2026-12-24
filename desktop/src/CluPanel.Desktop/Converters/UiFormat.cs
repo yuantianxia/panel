@@ -49,4 +49,44 @@ public static class UiFormat
 
     public static string FormatTime(DateTimeOffset time) =>
         time == default ? "从未打开" : time.LocalDateTime.ToString("MM-dd HH:mm");
+
+    private static readonly SolidColorBrush[] AvatarBrushes =
+    [
+        new(ColorHelper.FromArgb(255, 37, 99, 235)),
+        new(ColorHelper.FromArgb(255, 79, 70, 229)),
+        new(ColorHelper.FromArgb(255, 8, 145, 178)),
+        new(ColorHelper.FromArgb(255, 5, 150, 105)),
+        new(ColorHelper.FromArgb(255, 217, 119, 6)),
+        new(ColorHelper.FromArgb(255, 124, 58, 237))
+    ];
+
+    public static Brush AvatarBrush(string? name)
+    {
+        uint hash = 0;
+        foreach (var ch in name ?? "") hash = hash * 31 + ch;
+        return AvatarBrushes[hash % (uint)AvatarBrushes.Length];
+    }
+
+    public static string InitialOf(string? name)
+    {
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length == 0) return "S";
+        return char.IsLetter(trimmed[0]) ? trimmed[0].ToString().ToUpperInvariant() : trimmed[..1];
+    }
+
+    public static string ProbeStatusLabel(string state) => state switch
+    {
+        "Online" => "在线",
+        "Offline" => "离线",
+        "Checking" => "检测中",
+        _ => "未检测"
+    };
+
+    public static Brush ProbeSoftBrush(string state) => state switch
+    {
+        "Online" => new SolidColorBrush(ColorHelper.FromArgb(32, 22, 163, 74)),
+        "Offline" => new SolidColorBrush(ColorHelper.FromArgb(36, 220, 38, 38)),
+        "Checking" => new SolidColorBrush(ColorHelper.FromArgb(36, 217, 119, 6)),
+        _ => new SolidColorBrush(ColorHelper.FromArgb(28, 100, 116, 139))
+    };
 }

@@ -8,23 +8,36 @@
     DefaultButton="Primary"
     PrimaryButtonClick="OnPrimaryButtonClick">
 
-  <Grid Width="900" RowDefinitions="Auto,Auto,*" RowSpacing="10">
+  <Grid Width="940" MinHeight="600" RowDefinitions="Auto,Auto,*" RowSpacing="12">
+
     <InfoBar x:Name="EditorInfoBar" Grid.Row="0" IsOpen="False" Severity="Error" IsClosable="True" />
-    <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="10">
-      <TextBlock Text="编码：" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-      <ComboBox x:Name="EncodingCombo" Grid.Column="1" MinWidth="180" SelectedIndex="0">
-        <ComboBoxItem Content="UTF-8（无 BOM）" Tag="UTF-8" />
-        <ComboBoxItem Content="UTF-8（带 BOM）" Tag="UTF-8 BOM" />
-        <ComboBoxItem Content="GB18030 / GBK（中文兼容）" Tag="GB18030" />
-        <ComboBoxItem Content="UTF-16 LE" Tag="UTF-16 LE" />
-        <ComboBoxItem Content="UTF-16 BE" Tag="UTF-16 BE" />
-      </ComboBox>
-      <TextBlock x:Name="DirtyLabel" Grid.Column="2" VerticalAlignment="Center" Text="已加载" Style="{StaticResource SubtleText}" />
-      <TextBlock Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" Text="等宽编辑 · 关闭前未保存内容将丢失" Style="{StaticResource SubtleText}" />
-    </Grid>
-    <Border Grid.Row="2" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+
+    <!-- 编码与状态工具栏 -->
+    <Border Grid.Row="1" Style="{StaticResource SunkenBorder}" Padding="14,10">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="12">
+        <TextBlock Grid.Column="0" Text="文件编码" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+        <ComboBox x:Name="EncodingCombo" Grid.Column="1" MinWidth="190" SelectedIndex="0">
+          <ComboBoxItem Content="UTF-8（无 BOM）" Tag="UTF-8" />
+          <ComboBoxItem Content="UTF-8（带 BOM）" Tag="UTF-8 BOM" />
+          <ComboBoxItem Content="GB18030 / GBK（简体中文）" Tag="GB18030" />
+          <ComboBoxItem Content="UTF-16 LE（小端）" Tag="UTF-16 LE" />
+          <ComboBoxItem Content="UTF-16 BE（大端）" Tag="UTF-16 BE" />
+        </ComboBox>
+        <Border Grid.Column="2" Style="{StaticResource AccentChipBorder}" Padding="10,4" VerticalAlignment="Center">
+          <TextBlock x:Name="DirtyLabel" Text="已加载" Style="{StaticResource AccentChipText}" FontSize="12" />
+        </Border>
+        <TextBlock Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"
+                   Text="等宽编辑 · 不换行 · 未保存内容关闭后将丢失" Style="{StaticResource CaptionText}" />
+      </Grid>
+    </Border>
+
+    <!-- 编辑区 -->
+    <Border Grid.Row="2" Background="{ThemeResource AppSurfaceBrush}"
+            BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="1"
+            CornerRadius="8" Padding="0">
       <TextBox x:Name="EditorBox" AcceptsReturn="True" TextWrapping="NoWrap"
-               FontFamily="{StaticResource MonoFont}" FontSize="13" MinHeight="460"
+               FontFamily="{StaticResource MonoFont}" FontSize="13" MinHeight="480"
+               BorderThickness="0" Background="Transparent" Padding="14,12"
                TextChanged="OnTextChanged" />
     </Border>
   </Grid>

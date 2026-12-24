@@ -29,6 +29,11 @@ public sealed partial class HomeView : UserControl
     {
         ViewModel = viewModel;
         DataContext = viewModel;
+        ViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(MainViewModel.AllServersCount) or null or "")
+                DispatcherQueue.TryEnqueue(RefreshState);
+        };
         RefreshState();
     }
 

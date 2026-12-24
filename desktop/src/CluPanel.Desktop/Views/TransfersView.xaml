@@ -5,76 +5,101 @@
     xmlns:conv="using:CluPanel.Desktop.Converters"
     xmlns:models="using:CluPanel.Desktop.Models">
 
-  <Grid RowDefinitions="Auto,*" RowSpacing="12" Padding="20">
-    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="16">
-      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+  <Grid RowDefinitions="Auto,*" RowSpacing="12" Padding="20" Background="{ThemeResource AppWindowBackgroundBrush}">
+
+    <!-- 顶部概览卡片 -->
+    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="16,14">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
         <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
-          <TextBlock Text="传输队列" FontSize="20" FontWeight="SemiBold" />
-          <TextBlock x:Name="SummaryText" Text="暂无传输任务" Style="{StaticResource SubtleText}" />
+          <TextBlock Text="传输队列" Style="{StaticResource SectionTitleText}" FontSize="18" />
+          <TextBlock x:Name="SummaryText" Text="暂无传输任务" Style="{StaticResource SubtleText}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
-          <TextBlock Text="并发数" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-          <ComboBox x:Name="ParallelBox" SelectedIndex="2" MinWidth="72" SelectionChanged="OnParallelChanged">
-            <ComboBoxItem Content="1" />
-            <ComboBoxItem Content="2" />
-            <ComboBoxItem Content="3" />
-            <ComboBoxItem Content="4" />
-            <ComboBoxItem Content="5" />
-            <ComboBoxItem Content="6" />
-          </ComboBox>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,6,0">
+            <TextBlock Text="并发数" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
+            <ComboBox x:Name="ParallelBox" SelectedIndex="2" MinWidth="72" MinHeight="30" VerticalAlignment="Center"
+                      SelectionChanged="OnParallelChanged" ToolTipService.ToolTip="同时进行的传输任务数量">
+              <ComboBoxItem Content="1" />
+              <ComboBoxItem Content="2" />
+              <ComboBoxItem Content="3" />
+              <ComboBoxItem Content="4" />
+              <ComboBoxItem Content="5" />
+              <ComboBoxItem Content="6" />
+            </ComboBox>
+          </StackPanel>
+          <Button Content="取消全部" Click="OnCancelAllClick" Style="{StaticResource DangerGhostButton}" VerticalAlignment="Center" />
+          <Button Content="清空已完成" Click="OnClearFinishedClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
+          <Button Content="刷新" Click="OnRefreshClick" Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
+          <Button Content="关闭标签" Click="OnCloseTabClick" Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
         </StackPanel>
-        <Button Grid.Column="2" Content="全部取消" Click="OnCancelAllClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
-        <Button Grid.Column="3" Content="清空已完成" Click="OnClearFinishedClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
-        <Button Grid.Column="4" Content="刷新状态" Click="OnRefreshClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
-        <Button Grid.Column="5" Content="关闭标签" Click="OnCloseTabClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
       </Grid>
     </Border>
 
+    <!-- 传输列表与空态 -->
     <Grid Grid.Row="1">
       <ListView x:Name="TransfersList" SelectionMode="None">
         <ListView.ItemContainerStyle>
           <Style TargetType="ListViewItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="Padding" Value="4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
           </Style>
         </ListView.ItemContainerStyle>
         <ListView.ItemTemplate>
           <DataTemplate x:DataType="models:TransferItem">
-            <Border Style="{StaticResource CardBorder}" Padding="12,10" Margin="0,0,0,8">
-              <Grid ColumnDefinitions="Auto,*,240,110,Auto" ColumnSpacing="14">
-                <Border Grid.Column="0" Background="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}" CornerRadius="6" Padding="8,4" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Bind DirectionLabel}" Foreground="White" FontSize="12" />
-                </Border>
-                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Bind FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{x:Bind ServerName}" Style="{StaticResource SubtleText}" />
-                  <TextBlock Text="{x:Bind ErrorMessage}" FontSize="11" Foreground="#dc2626" TextWrapping="Wrap"
-                             Visibility="{x:Bind conv:UiFormat.Vis(HasError), Mode=OneWay}" />
+            <Border Style="{StaticResource CardBorder}" Padding="16" Margin="0,0,0,10">
+              <Grid ColumnDefinitions="Auto,*,220,96,Auto" ColumnSpacing="12">
+
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                  <Border Style="{StaticResource AccentChipBorder}" Padding="10,4">
+                    <TextBlock Style="{StaticResource AccentChipText}" Text="{x:Bind DirectionLabel}" />
+                  </Border>
                 </StackPanel>
-                <StackPanel Grid.Column="2" Spacing="4" VerticalAlignment="Center">
-                  <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Minimum="0" Maximum="100" Height="6" />
+
+                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                  <TextBlock Text="{x:Bind FileName}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind FileName}" />
+                  <TextBlock Text="{x:Bind ServerName}" Style="{StaticResource SubtleText}" FontSize="11"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{x:Bind ErrorMessage}" FontSize="11" Foreground="{ThemeResource AppDangerTextBrush}"
+                             TextWrapping="Wrap" Visibility="{x:Bind conv:UiFormat.Vis(HasError), Mode=OneWay}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
+                  <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Minimum="0" Maximum="100" Height="6"
+                               Foreground="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}" />
                   <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{x:Bind SizeLabel}" Style="{StaticResource SubtleText}" FontSize="11" />
-                    <TextBlock Grid.Column="1" Text="{x:Bind SpeedLabel}" Style="{StaticResource SubtleText}" FontSize="11" Foreground="#2563eb" />
+                    <TextBlock Text="{x:Bind SizeLabel}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind SpeedLabel}" Style="{StaticResource CaptionText}" Margin="8,0,0,0"
+                               Foreground="{ThemeResource AppAccentTextBrush}" />
                   </Grid>
                 </StackPanel>
-                <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center" HorizontalAlignment="Center">
-                  <TextBlock Text="{x:Bind StatusLabel}" FontSize="13" FontWeight="Medium" HorizontalAlignment="Center" />
-                  <TextBlock Text="{x:Bind ProgressText}" Style="{StaticResource SubtleText}" FontSize="11" HorizontalAlignment="Center" />
+
+                <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="{x:Bind StatusLabel}" FontSize="12" FontWeight="Medium"
+                             Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{x:Bind ProgressText}" Style="{StaticResource CaptionText}" FontFamily="{StaticResource MonoFont}" />
                 </StackPanel>
+
                 <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <Button Content="暂停" Tag="{x:Bind Id}" Click="OnPauseClick" Style="{StaticResource CompactButton}" />
-                  <Button Content="继续" Tag="{x:Bind Id}" Click="OnResumeClick" Style="{StaticResource CompactButton}" />
-                  <Button Content="取消" Tag="{x:Bind Id}" Click="OnCancelClick" Style="{StaticResource CompactButton}" />
-                  <Button Content="重试" Tag="{x:Bind Id}" Click="OnRetryClick" Style="{StaticResource CompactButton}" />
-                  <Button Content="移除" Tag="{x:Bind Id}" Click="OnRemoveClick" Style="{StaticResource CompactButton}" />
+                  <Button Content="暂停" Tag="{x:Bind Id}" Click="OnPauseClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
+                  <Button Content="继续" Tag="{x:Bind Id}" Click="OnResumeClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
+                  <Button Content="取消" Tag="{x:Bind Id}" Click="OnCancelClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
+                  <Button Content="重试" Tag="{x:Bind Id}" Click="OnRetryClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
+                  <Button Content="移除" Tag="{x:Bind Id}" Click="OnRemoveClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
                 </StackPanel>
+
               </Grid>
             </Border>
           </DataTemplate>
         </ListView.ItemTemplate>
       </ListView>
-      <TextBlock x:Name="EmptyHint" Text="暂无传输任务。在「文件」标签页上传/下载文件时会自动加入队列。" Style="{StaticResource SubtleText}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+
+      <TextBlock x:Name="EmptyHint" Text="暂无传输任务。在「文件」标签页上传或下载文件时会自动加入队列。"
+                 Style="{StaticResource SubtleText}" FontSize="13" TextAlignment="Center" TextWrapping="Wrap"
+                 MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
     </Grid>
+
   </Grid>
 </UserControl>

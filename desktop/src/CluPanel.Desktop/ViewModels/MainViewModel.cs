@@ -20,6 +20,7 @@ public sealed class MainViewModel : ObservableObject
         {
             ActiveTransferCount = count;
             OnPropertyChanged(nameof(ActiveTransferText));
+            OnPropertyChanged(nameof(ActiveTransferBadgeText));
         };
         ActiveTransferCount = AppServices.Transfers.Items.Count(x => x.IsActive);
     }
@@ -45,6 +46,7 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public string ActiveTransferText => ActiveTransferCount > 0 ? ActiveTransferCount.ToString() : "";
+    public string ActiveTransferBadgeText => ActiveTransferCount > 0 ? $"传输中 {ActiveTransferCount}" : "传输队列";
 
     public string SidebarWidthLabel => AppServices.Settings.Current.SidebarExpanded ? "Collapse" : "Expand";
 
@@ -83,9 +85,13 @@ public sealed class MainViewModel : ObservableObject
             ? $"共 {_allServers.Count} 台服务器 · 在线 {OnlineCount()}"
             : $"匹配 {filtered.Count} / {_allServers.Count} 台服务器";
         OnPropertyChanged(nameof(AllServersCount));
+        OnPropertyChanged(nameof(OnlineServersCount));
+        OnPropertyChanged(nameof(VisibleServersCount));
     }
 
     public int AllServersCount => _allServers.Count;
+    public int OnlineServersCount => OnlineCount();
+    public int VisibleServersCount => VisibleServers.Count;
 
     private int OnlineCount() => _allServers.Count(s => s.IsOnline);
 

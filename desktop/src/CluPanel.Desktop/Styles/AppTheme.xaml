@@ -1,0 +1,431 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="AppWindowBackgroundBrush" Color="#F3F5F9" />
+      <SolidColorBrush x:Key="AppSidebarBackgroundBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="AppTitleBarBackgroundBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="AppSurfaceBrush" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="AppSurfaceAltBrush" Color="#F8FAFC" />
+      <SolidColorBrush x:Key="AppSurfaceSunkenBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="AppBorderBrush" Color="#E2E8F0" />
+      <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#CBD5E1" />
+
+      <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#475569" />
+      <SolidColorBrush x:Key="AppTextTertiaryBrush" Color="#64748B" />
+
+      <SolidColorBrush x:Key="AppAccentBrush" Color="#2563EB" />
+      <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#1E40AF" />
+      <SolidColorBrush x:Key="AppAccentSoftBrush" Color="#EFF6FF" />
+      <SolidColorBrush x:Key="AppAccentSoftHoverBrush" Color="#DBEAFE" />
+      <SolidColorBrush x:Key="AppAccentSoftBorderBrush" Color="#BFDBFE" />
+      <SolidColorBrush x:Key="AppAccentTextBrush" Color="#2563EB" />
+
+      <SolidColorBrush x:Key="AppSuccessBrush" Color="#16A34A" />
+      <SolidColorBrush x:Key="AppSuccessSoftBrush" Color="#DCFCE7" />
+      <SolidColorBrush x:Key="AppSuccessTextBrush" Color="#15803D" />
+      <SolidColorBrush x:Key="AppWarningBrush" Color="#D97706" />
+      <SolidColorBrush x:Key="AppWarningSoftBrush" Color="#FEF3C7" />
+      <SolidColorBrush x:Key="AppWarningTextBrush" Color="#B45309" />
+      <SolidColorBrush x:Key="AppDangerBrush" Color="#DC2626" />
+      <SolidColorBrush x:Key="AppDangerHoverBrush" Color="#B91C1C" />
+      <SolidColorBrush x:Key="AppDangerPressedBrush" Color="#991B1B" />
+      <SolidColorBrush x:Key="AppDangerSoftBrush" Color="#FEE2E2" />
+      <SolidColorBrush x:Key="AppDangerTextBrush" Color="#DC2626" />
+
+      <SolidColorBrush x:Key="AppHoverFillBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="AppActiveFillBrush" Color="#EFF6FF" />
+      <SolidColorBrush x:Key="AppDisabledFillBrush" Color="#E2E8F0" />
+
+      <SolidColorBrush x:Key="AppTerminalHeaderBrush" Color="#162238" />
+      <SolidColorBrush x:Key="AppTerminalHeaderBorderBrush" Color="#263552" />
+      <SolidColorBrush x:Key="AppTerminalBackgroundBrush" Color="#0F172A" />
+      <SolidColorBrush x:Key="AppTerminalTitleBrush" Color="#E2E8F0" />
+      <SolidColorBrush x:Key="AppTerminalSubtleBrush" Color="#94A3B8" />
+    </ResourceDictionary>
+
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="AppWindowBackgroundBrush" Color="#0B1120" />
+      <SolidColorBrush x:Key="AppSidebarBackgroundBrush" Color="#0E1729" />
+      <SolidColorBrush x:Key="AppTitleBarBackgroundBrush" Color="#0E1729" />
+      <SolidColorBrush x:Key="AppSurfaceBrush" Color="#131E33" />
+      <SolidColorBrush x:Key="AppSurfaceAltBrush" Color="#17243C" />
+      <SolidColorBrush x:Key="AppSurfaceSunkenBrush" Color="#0F182B" />
+      <SolidColorBrush x:Key="AppBorderBrush" Color="#233252" />
+      <SolidColorBrush x:Key="AppBorderStrongBrush" Color="#33456B" />
+
+      <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#F1F5F9" />
+      <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#94A3B8" />
+      <SolidColorBrush x:Key="AppTextTertiaryBrush" Color="#64748B" />
+
+      <SolidColorBrush x:Key="AppAccentBrush" Color="#2563EB" />
+      <SolidColorBrush x:Key="AppAccentHoverBrush" Color="#3B82F6" />
+      <SolidColorBrush x:Key="AppAccentPressedBrush" Color="#1D4ED8" />
+      <SolidColorBrush x:Key="AppAccentSoftBrush" Color="#16294D" />
+      <SolidColorBrush x:Key="AppAccentSoftHoverBrush" Color="#1D3A6E" />
+      <SolidColorBrush x:Key="AppAccentSoftBorderBrush" Color="#1E40AF" />
+      <SolidColorBrush x:Key="AppAccentTextBrush" Color="#60A5FA" />
+
+      <SolidColorBrush x:Key="AppSuccessBrush" Color="#22C55E" />
+      <SolidColorBrush x:Key="AppSuccessSoftBrush" Color="#10301E" />
+      <SolidColorBrush x:Key="AppSuccessTextBrush" Color="#4ADE80" />
+      <SolidColorBrush x:Key="AppWarningBrush" Color="#F59E0B" />
+      <SolidColorBrush x:Key="AppWarningSoftBrush" Color="#33240A" />
+      <SolidColorBrush x:Key="AppWarningTextBrush" Color="#FBBF24" />
+      <SolidColorBrush x:Key="AppDangerBrush" Color="#DC2626" />
+      <SolidColorBrush x:Key="AppDangerHoverBrush" Color="#EF4444" />
+      <SolidColorBrush x:Key="AppDangerPressedBrush" Color="#B91C1C" />
+      <SolidColorBrush x:Key="AppDangerSoftBrush" Color="#3B1416" />
+      <SolidColorBrush x:Key="AppDangerTextBrush" Color="#F87171" />
+
+      <SolidColorBrush x:Key="AppHoverFillBrush" Color="#1A2942" />
+      <SolidColorBrush x:Key="AppActiveFillBrush" Color="#16294D" />
+      <SolidColorBrush x:Key="AppDisabledFillBrush" Color="#1E293B" />
+
+      <SolidColorBrush x:Key="AppTerminalHeaderBrush" Color="#131E33" />
+      <SolidColorBrush x:Key="AppTerminalHeaderBorderBrush" Color="#233252" />
+      <SolidColorBrush x:Key="AppTerminalBackgroundBrush" Color="#0B1120" />
+      <SolidColorBrush x:Key="AppTerminalTitleBrush" Color="#E2E8F0" />
+      <SolidColorBrush x:Key="AppTerminalSubtleBrush" Color="#94A3B8" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+  <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+  <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas</FontFamily>
+
+  <!-- 文本排版 -->
+  <Style x:Key="PageTitleText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="24" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
+  </Style>
+  <Style x:Key="SectionTitleText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="16" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
+  </Style>
+  <Style x:Key="CardTitleText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
+  </Style>
+  <Style x:Key="BodyText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
+  </Style>
+  <Style x:Key="SubtleText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextSecondaryBrush}" />
+  </Style>
+  <Style x:Key="CaptionText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+  </Style>
+  <Style x:Key="MonoText" TargetType="TextBlock">
+    <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextSecondaryBrush}" />
+  </Style>
+  <Style x:Key="EyebrowText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="CharacterSpacing" Value="80" />
+    <Setter Property="Foreground" Value="{ThemeResource AppAccentTextBrush}" />
+  </Style>
+
+  <!-- 容器与徽章 -->
+  <Style x:Key="CardBorder" TargetType="Border">
+    <Setter Property="Background" Value="{ThemeResource AppSurfaceBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AppBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="Padding" Value="20" />
+  </Style>
+
+  <Style x:Key="SunkenBorder" TargetType="Border">
+    <Setter Property="Background" Value="{ThemeResource AppSurfaceAltBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AppBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
+    <Setter Property="Padding" Value="12" />
+  </Style>
+
+  <Style x:Key="ChipBorder" TargetType="Border">
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="Background" Value="{ThemeResource AppSurfaceAltBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AppBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style x:Key="ChipText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{ThemeResource AppTextSecondaryBrush}" />
+  </Style>
+  <Style x:Key="AccentChipBorder" TargetType="Border">
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="8,3" />
+    <Setter Property="Background" Value="{ThemeResource AppAccentSoftBrush}" />
+  </Style>
+  <Style x:Key="AccentChipText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Foreground" Value="{ThemeResource AppAccentTextBrush}" />
+  </Style>
+
+  <!-- 主按钮 -->
+  <Style x:Key="PrimaryButton" TargetType="Button">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="RootBorder" CornerRadius="8" Background="{ThemeResource AppAccentBrush}" BorderThickness="0" />
+            <Grid Margin="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Foreground="#FFFFFF"  />
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppAccentHoverBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppAccentPressedBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDisabledFillBrush}" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 次按钮 -->
+  <Style x:Key="SecondaryButton" TargetType="Button">
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="RootBorder" CornerRadius="8" Background="{ThemeResource AppSurfaceBrush}" BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="1" />
+            <Grid Margin="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Foreground="{ThemeResource AppTextPrimaryBrush}"  />
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppHoverFillBrush}" />
+                  <Setter Target="RootBorder.BorderBrush" Value="{ThemeResource AppBorderStrongBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppSurfaceSunkenBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppSurfaceAltBrush}" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 幽灵按钮（透明底，悬停浅灰） -->
+  <Style x:Key="GhostButton" TargetType="Button">
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="RootBorder" CornerRadius="7" Background="Transparent" BorderThickness="0" />
+            <Grid Margin="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Foreground="{ThemeResource AppTextSecondaryBrush}"  />
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppHoverFillBrush}" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextPrimaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppSurfaceSunkenBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="Transparent" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 危险幽灵按钮 -->
+  <Style x:Key="DangerGhostButton" TargetType="Button">
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="RootBorder" CornerRadius="7" Background="Transparent" BorderThickness="0" />
+            <Grid Margin="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Foreground="{ThemeResource AppDangerTextBrush}"  />
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDangerSoftBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDangerSoftBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="Transparent" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 实心危险按钮 -->
+  <Style x:Key="DangerButton" TargetType="Button">
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid>
+            <Border x:Name="RootBorder" CornerRadius="8" Background="{ThemeResource AppDangerBrush}" BorderThickness="0" />
+            <Grid Margin="{TemplateBinding Padding}">
+              <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                              Foreground="#FFFFFF"  />
+            </Grid>
+            <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+              <VisualState x:Name="Normal" />
+              <VisualState x:Name="PointerOver">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDangerHoverBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Pressed">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDangerPressedBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+              <VisualState x:Name="Disabled">
+                <VisualState.Setters>
+                  <Setter Target="RootBorder.Background" Value="{ThemeResource AppDisabledFillBrush}" />
+                  <Setter Target="Presenter.Foreground" Value="{ThemeResource AppTextTertiaryBrush}" />
+                </VisualState.Setters>
+              </VisualState>
+            </VisualStateGroup>
+          </VisualStateManager.VisualStateGroups>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+
+  <!-- 图标按钮（32x32 方形透明） -->
+  <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+    <Setter Property="Width" Value="32" />
+    <Setter Property="MinWidth" Value="32" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+
+  <!-- 兼容旧引用与侧栏样式 -->
+  <Style x:Key="CompactButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="Padding" Value="10,0" />
+    <Setter Property="FontSize" Value="12" />
+  </Style>
+
+  <Style x:Key="SidebarActionButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+    <Setter Property="MinHeight" Value="38" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+  </Style>
+
+  <Style x:Key="TabChipButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}" />
+
+</ResourceDictionary>

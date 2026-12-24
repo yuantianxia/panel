@@ -8,164 +8,213 @@
     DefaultButton="Primary"
     PrimaryButtonClick="OnPrimaryButtonClick">
 
-  <Grid Width="640" RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="10">
+  <Grid Width="720" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12">
+
     <InfoBar Grid.Row="0" IsOpen="{x:Bind ViewModel.HasDialogError, Mode=OneWay}"
              Severity="Error" Title="无法保存" Message="{x:Bind ViewModel.DialogError, Mode=OneWay}" IsClosable="False" />
 
-    <Border Grid.Row="1" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8" Padding="12">
+    <!-- 快速导入横幅 -->
+    <Border Grid.Row="1" Background="{ThemeResource AppAccentSoftBrush}"
+            BorderBrush="{ThemeResource AppAccentSoftBorderBrush}" BorderThickness="1"
+            CornerRadius="10" Padding="14">
       <StackPanel Spacing="8">
-        <TextBlock Text="快速导入：粘贴绑定二维码文本、clupanel:// 链接或完整面板入口地址" Style="{StaticResource SubtleText}" />
+        <TextBlock Text="快速识别绑定链接" Style="{StaticResource CardTitleText}" />
         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-          <TextBox x:Name="PasteBox" Grid.Column="0" PlaceholderText="clupanel://bind?... 或 https://host:port/s/entrance" />
-          <Button Grid.Column="1" Content="解析填入" Click="OnParseClick" />
-          <Button Grid.Column="2" Content="剪贴板解析" Click="OnClipboardParseClick" />
+          <TextBox x:Name="PasteBox" Grid.Column="0"
+                   PlaceholderText="clupanel://winbind?... 或 https://host:port/s/entrance" />
+          <Button Grid.Column="1" Content="解析填入" Click="OnParseClick" Style="{StaticResource PrimaryButton}" />
+          <Button Grid.Column="2" Content="剪贴板读取" Click="OnClipboardParseClick" Style="{StaticResource SecondaryButton}" />
         </Grid>
-        <TextBlock x:Name="ParseHintText" Style="{StaticResource SubtleText}" Text="提示：bind 链接会自动提取长期绑定密钥（免密登录），login 一次性票据不会被保存。" TextWrapping="Wrap" />
+        <TextBlock x:Name="ParseHintText" MinHeight="18" TextWrapping="Wrap" Style="{StaticResource SubtleText}"
+                   Text="提示：winbind 链接会自动提取专属免密绑定密钥（与手机 APP 绑定互不冲突），同时兼容旧版 bind 链接与普通入口地址。" />
       </StackPanel>
     </Border>
 
-    <Pivot Grid.Row="2" Grid.RowSpan="2" Height="480">
+    <!-- 分类表单 -->
+    <Pivot Grid.Row="2" Height="330" Background="Transparent">
+
+      <!-- 1. 基本信息 -->
       <PivotItem Header="基本信息">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="10" Padding="4,10,4,10">
+          <StackPanel Spacing="12" Padding="2,12,6,12">
             <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-              <StackPanel Grid.Column="0" Spacing="4">
-                <TextBlock Text="显示名称" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="显示名称" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.Name, Mode=TwoWay}" PlaceholderText="留空自动使用主机地址" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Text="分组（用于搜索归类）" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="分组（用于搜索归类）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.Group, Mode=TwoWay}" PlaceholderText="例如：生产环境 / 测试机" />
               </StackPanel>
             </Grid>
-            <StackPanel Spacing="4">
-              <TextBlock Text="面板地址（Host）" Style="{StaticResource SubtleText}" />
-              <TextBox Text="{x:Bind ViewModel.Host, Mode=TwoWay}" PlaceholderText="https://example.com:8888 或直接粘贴含 /s/ 的完整地址" LostFocus="OnHostLostFocus" />
+
+            <StackPanel Spacing="5">
+              <TextBlock Text="面板地址（Host）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+              <TextBox Text="{x:Bind ViewModel.Host, Mode=TwoWay}" LostFocus="OnHostLostFocus"
+                       PlaceholderText="https://example.com:8888 或直接粘贴含 /s/ 的完整地址" />
             </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="安全入口（Entrance）" Style="{StaticResource SubtleText}" />
-              <TextBox Text="{x:Bind ViewModel.Entrance, Mode=TwoWay}" PlaceholderText="例如：a1b2c3d4 或 /s/a1b2c3d4" />
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="安全入口（Entrance）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+                <TextBox Text="{x:Bind ViewModel.Entrance, Mode=TwoWay}" PlaceholderText="例如：a1b2c3d4 或 /s/a1b2c3d4" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="标签（逗号分隔）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+                <TextBox Text="{x:Bind ViewModel.TagsText, Mode=TwoWay}" PlaceholderText="如：香港, 生产, 高防" />
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="5">
+              <TextBlock Text="备注" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+              <TextBox Text="{x:Bind ViewModel.Notes, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" Height="52" />
             </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="标签（逗号分隔）" Style="{StaticResource SubtleText}" />
-              <TextBox Text="{x:Bind ViewModel.TagsText, Mode=TwoWay}" PlaceholderText="如：香港, 生产, 高防" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="备注" Style="{StaticResource SubtleText}" />
-              <TextBox Text="{x:Bind ViewModel.Notes, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" Height="56" />
-            </StackPanel>
-            <CheckBox IsChecked="{x:Bind ViewModel.AllowUntrustedCert, Mode=TwoWay}"
+
+            <CheckBox IsChecked="{x:Bind ViewModel.AllowUntrustedCert, Mode=TwoWay}" MinHeight="28"
                       Content="允许自签 / 不受信任的 HTTPS 证书（仅对当前服务器生效）" />
           </StackPanel>
         </ScrollViewer>
       </PivotItem>
 
+      <!-- 2. 登录与免密 -->
       <PivotItem Header="登录与免密">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="10" Padding="4,10,4,10">
-            <InfoBar IsOpen="True" IsClosable="False" Severity="Informational"
-                     Title="免密登录优先级"
-                     Message="优先使用绑定密钥（bind_key）免密换取会话；未设置绑定密钥时自动填充面板账号密码。所有凭据均以 Windows DPAPI 加密后保存在本机。" />
-            <StackPanel Spacing="4">
-              <TextBlock Text="绑定密钥（Bind Key，推荐）" Style="{StaticResource SubtleText}" />
+          <StackPanel Spacing="12" Padding="2,12,6,12">
+            <StackPanel Spacing="5">
+              <TextBlock Text="Windows 绑定密钥（Bind Key，推荐）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
               <PasswordBox Password="{x:Bind ViewModel.BindKey, Mode=TwoWay}" PasswordRevealMode="Peek"
-                           PlaceholderText="面板「绑定 APP」二维码中的 key 字段" />
+                           PlaceholderText="面板「绑定 Windows」生成的绑定密钥（兼容旧版绑定码）" />
             </StackPanel>
+
             <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
-              <StackPanel Grid.Column="0" Spacing="4">
-                <TextBlock Text="面板用户名" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="面板用户名" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.Username, Mode=TwoWay}" PlaceholderText="面板登录账号" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Text="面板密码" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="面板密码" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <PasswordBox Password="{x:Bind ViewModel.Password, Mode=TwoWay}" PasswordRevealMode="Peek"
                              PlaceholderText="可选，填入后自动填充登录表单" />
               </StackPanel>
             </Grid>
+
+            <InfoBar IsOpen="True" IsClosable="False" Severity="Informational"
+                     Title="免密登录优先级说明"
+                     Message="优先使用上方绑定密钥（bind_key）免密换取会话；未设置绑定密钥时自动使用面板账号密码登录。所有凭据均以 Windows DPAPI 加密后保存在本机。" />
           </StackPanel>
         </ScrollViewer>
       </PivotItem>
 
+      <!-- 3. SSH 终端 -->
       <PivotItem Header="SSH 终端">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="10" Padding="4,10,4,10">
-            <Grid ColumnDefinitions="2*,*,*" ColumnSpacing="10">
-              <StackPanel Grid.Column="0" Spacing="4">
-                <TextBlock Text="SSH 主机（留空用面板主机）" Style="{StaticResource SubtleText}" />
+          <StackPanel Spacing="12" Padding="2,12,6,12">
+            <Grid ColumnDefinitions="2*,*,*" ColumnSpacing="12">
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="SSH 主机（留空用面板主机）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.SshHost, Mode=TwoWay}" PlaceholderText="默认与面板地址相同" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Text="端口" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="端口" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.SshPort, Mode=TwoWay}" PlaceholderText="22" />
               </StackPanel>
-              <StackPanel Grid.Column="2" Spacing="4">
-                <TextBlock Text="用户名" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="2" Spacing="5">
+                <TextBlock Text="用户名" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.SshUser, Mode=TwoWay}" PlaceholderText="root" />
               </StackPanel>
             </Grid>
-            <StackPanel Spacing="4">
-              <TextBlock Text="SSH 密码" Style="{StaticResource SubtleText}" />
-              <PasswordBox Password="{x:Bind ViewModel.SshPassword, Mode=TwoWay}" PasswordRevealMode="Peek"
-                           PlaceholderText="密码或私钥至少填写一项用于免交互登录" />
-            </StackPanel>
-            <StackPanel Spacing="4">
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="SSH 密码" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+                <PasswordBox Password="{x:Bind ViewModel.SshPassword, Mode=TwoWay}" PasswordRevealMode="Peek"
+                             PlaceholderText="密码或私钥至少填一项" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="私钥口令（Passphrase，可选）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+                <PasswordBox Password="{x:Bind ViewModel.SshPassphrase, Mode=TwoWay}" PasswordRevealMode="Peek"
+                             PlaceholderText="私钥加密时填写" />
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="5">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="SSH 私钥（PEM / OpenSSH 格式）" Style="{StaticResource SubtleText}" />
-                <Button Grid.Column="1" Content="选择私钥文件…" Click="OnPickKeyClick" Style="{StaticResource CompactButton}" />
+                <TextBlock Grid.Column="0" Text="SSH 私钥（PEM / OpenSSH 格式）" Style="{StaticResource SubtleText}"
+                           FontWeight="Medium" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="选择私钥文件…" Click="OnPickKeyClick"
+                        Style="{StaticResource CompactButton}" />
               </Grid>
               <TextBox Text="{x:Bind ViewModel.SshKey, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="NoWrap"
-                       FontFamily="{StaticResource MonoFont}" FontSize="11" Height="110" />
+                       FontFamily="{StaticResource MonoFont}" FontSize="11" Height="96" />
             </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="私钥口令（Passphrase，可选）" Style="{StaticResource SubtleText}" />
-              <PasswordBox Password="{x:Bind ViewModel.SshPassphrase, Mode=TwoWay}" PasswordRevealMode="Peek" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="已知主机指纹（SHA256:...，首次确认后自动写入）" Style="{StaticResource SubtleText}" />
+
+            <StackPanel Spacing="5">
+              <TextBlock Text="已知主机指纹（SHA256:...，首次确认后自动写入）" Style="{StaticResource SubtleText}" FontWeight="Medium" />
               <TextBox Text="{x:Bind ViewModel.SshHostKey, Mode=TwoWay}" FontFamily="{StaticResource MonoFont}" FontSize="11" />
             </StackPanel>
           </StackPanel>
         </ScrollViewer>
       </PivotItem>
 
-      <PivotItem Header="FTP / FTPS">
+      <!-- 4. FTP -->
+      <PivotItem Header="FTP">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Spacing="10" Padding="4,10,4,10">
-            <TextBlock Text="SFTP 直接使用上方 SSH 配置。需要 FTP/FTPS 文件传输时在此填写。" Style="{StaticResource SubtleText}" TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="2*,*,*" ColumnSpacing="10">
-              <StackPanel Grid.Column="0" Spacing="4">
-                <TextBlock Text="FTP 主机" Style="{StaticResource SubtleText}" />
+          <StackPanel Spacing="12" Padding="2,12,6,12">
+            <TextBlock Text="SFTP 文件传输直接使用「SSH 终端」页的配置。仅在服务器不支持 SFTP、需要 FTP 协议时填写以下参数。"
+                       Style="{StaticResource SubtleText}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="2*,*,*" ColumnSpacing="12">
+              <StackPanel Grid.Column="0" Spacing="5">
+                <TextBlock Text="FTP 主机" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.FtpHost, Mode=TwoWay}" PlaceholderText="默认与面板主机相同" />
               </StackPanel>
-              <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Text="端口" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="1" Spacing="5">
+                <TextBlock Text="端口" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.FtpPort, Mode=TwoWay}" PlaceholderText="21 / 990" />
               </StackPanel>
-              <StackPanel Grid.Column="2" Spacing="4">
-                <TextBlock Text="用户名" Style="{StaticResource SubtleText}" />
+              <StackPanel Grid.Column="2" Spacing="5">
+                <TextBlock Text="用户名" Style="{StaticResource SubtleText}" FontWeight="Medium" />
                 <TextBox Text="{x:Bind ViewModel.FtpUser, Mode=TwoWay}" PlaceholderText="留空为 anonymous" />
               </StackPanel>
             </Grid>
-            <StackPanel Spacing="4">
-              <TextBlock Text="FTP 密码" Style="{StaticResource SubtleText}" />
-              <PasswordBox Password="{x:Bind ViewModel.FtpPassword, Mode=TwoWay}" PasswordRevealMode="Peek" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="FTP 密码" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+              <PasswordBox Password="{x:Bind ViewModel.FtpPassword, Mode=TwoWay}" PasswordRevealMode="Peek"
+                           PlaceholderText="匿名登录可留空" />
             </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="加密方式" Style="{StaticResource SubtleText}" />
+          </StackPanel>
+        </ScrollViewer>
+      </PivotItem>
+
+      <!-- 5. FTPS -->
+      <PivotItem Header="FTPS">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12" Padding="2,12,6,12">
+            <TextBlock Text="FTPS 在上方 FTP 主机、端口与账号的基础上叠加 SSL/TLS 加密传输，主机与凭据沿用「FTP」页配置。"
+                       Style="{StaticResource SubtleText}" TextWrapping="Wrap" />
+            <StackPanel Spacing="5">
+              <TextBlock Text="加密方式" Style="{StaticResource SubtleText}" FontWeight="Medium" />
               <ComboBox SelectedIndex="{x:Bind ViewModel.FtpSslIndex, Mode=TwoWay}" HorizontalAlignment="Stretch">
                 <ComboBoxItem Content="明文 FTP（端口通常 21）" />
                 <ComboBoxItem Content="显式 FTPS（AUTH TLS，端口通常 21）" />
                 <ComboBoxItem Content="隐式 FTPS（直连 TLS，端口通常 990）" />
               </ComboBox>
             </StackPanel>
+            <InfoBar IsOpen="True" IsClosable="False" Severity="Informational"
+                     Title="如何选择加密模式"
+                     Message="显式 FTPS 先以普通连接建立再升级 TLS（推荐，兼容大多数防火墙）；隐式 FTPS 从连接建立即使用 TLS，通常配合 990 端口。" />
           </StackPanel>
         </ScrollViewer>
       </PivotItem>
     </Pivot>
 
-    <Grid Grid.Row="4" ColumnDefinitions="Auto,*" ColumnSpacing="12" Margin="0,4,0,0">
-      <Button Grid.Column="0" Content="测试面板连接" Click="OnTestConnectionClick" />
-      <TextBlock Grid.Column="1" x:Name="TestStatusText" VerticalAlignment="Center" TextWrapping="Wrap" Style="{StaticResource SubtleText}" />
-    </Grid>
+    <!-- 底部测试连接条 -->
+    <Border Grid.Row="3" Style="{StaticResource SunkenBorder}" Padding="12,10">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+        <Button Grid.Column="0" Content="测试面板连接" Click="OnTestConnectionClick"
+                Style="{StaticResource SecondaryButton}" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1" x:Name="TestStatusText" VerticalAlignment="Center"
+                   TextWrapping="Wrap" Style="{StaticResource SubtleText}" />
+      </Grid>
+    </Border>
   </Grid>
 </ContentDialog>
