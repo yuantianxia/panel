@@ -43,9 +43,22 @@ scripts/build-desktop.ps1            # 一键发布脚本（仓库根目录）
 
 ```powershell
 # 仓库根目录
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1        # 输出 bin/desktop/publish/CluPanel.Desktop.exe
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Zip    # 额外打包 zip
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Installer  # 单文件安装包（需 Inno Setup 6）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1              # 输出 bin/desktop/publish/CluPanel.Desktop.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Zip         # 额外打包 zip
 dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj -c Release
 ```
+
+### 单文件安装包（Inno Setup）
+
+前置条件：本机安装 **Inno Setup 6.5+**（`winget install -e --id JRSoftware.InnoSetup`，或安装时通过 `-InnoSetupPath` 指定 `ISCC.exe` 路径）。
+
+产物：`bin/desktop/CluPanel-Desktop-Setup-<版本>.exe`（版本号取自 csproj `<Version>`），将整个自包含 `publish` 目录压缩为单个中文安装向导 exe，特性：
+
+- 默认免 UAC 安装到 `%LocalAppData%\Programs\CluPanel`（也可在安装向导中选择「为所有用户安装」到 Program Files）。
+- 创建桌面快捷方式（可选勾选）与开始菜单快捷方式，在 Windows「设置 → 应用」中提供卸载入口。
+- 覆盖安装前自动关闭运行中的客户端进程；升级/卸载默认保留 `%AppData%\CluPanel\desktop` 配置与凭据（交互式卸载时会询问是否一并删除数据，默认不删）。
+- 自动注册 `clupanel://` 协议（HKCU），启动前检测 WebView2 Runtime 是否存在并给出提示。
+- 支持静默安装/升级：`CluPanel-Desktop-Setup-<版本>.exe /VERYSILENT /NORESTART`；应用内更新下载到 `.exe` 安装包后会直接启动安装程序。
 
 > 免安装（unpackaged）发布说明：csproj 已配置 `ProjectPriFileName=resources.pri`，并在 `Publish` 后自动把合并框架资源后的 `resources.pri` 与全部松散 `.xbf` 拷入发布目录，分发时务必拷贝整个 `publish` 目录而非单个 exe。

@@ -2,7 +2,9 @@
 param(
     [string]$Configuration = "Release",
     [string]$OutputDir = "",
-    [switch]$Zip
+    [switch]$Zip,
+    [switch]$Installer,
+    [string]$InnoSetupPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,6 +30,23 @@ function Resolve-DotNetRoot {
     throw "未找到带 SDK 的 dotnet，请先安装 .NET 8 SDK（https://dotnet.microsoft.com/download/dotnet/8.0）。"
 }
 
+function Resolve-ISCC {
+    param([string]$ExplicitPath)
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) { $candidates += $ExplicitPath }
+    if (-not [string]::IsNullOrWhiteSpace($env:ISCC)) { $candidates += $env:ISCC }
+    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) { $candidates += $cmd.Source }
+    $candidates += Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
+    $pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+    if (-not [string]::IsNullOrWhiteSpace($pf86)) { $candidates += (Join-Path $pf86 "Inno Setup 6\ISCC.exe") }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) { $candidates += (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe") }
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return (Resolve-Path $c).Path }
+    }
+    throw "未找到 Inno Setup 6 编译器（ISCC.exe）。请先安装 Inno Setup 6（winget install -e --id JRSoftware.InnoSetup），或通过 -InnoSetupPath 指定 ISCC.exe 路径。"
+}
+
 $dotNetRoot = Resolve-DotNetRoot
 $env:DOTNET_ROOT = $dotNetRoot
 $env:PATH = "$dotNetRoot;$env:PATH"
@@ -48,4 +67,25 @@ if ($Zip) {
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -Path (Join-Path $OutputDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
     Write-Host "压缩包：$zipPath"
+}
+
+if ($Installer) {
+    $iscc = Resolve-ISCC -ExplicitPath $InnoSetupPath
+    [xml]$projXml = Get-Content -LiteralPath $project -Raw -Encoding UTF8
+    $version = ($projXml.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+    if ([string]::IsNullOrWhiteSpace($version)) { $version = "3.0.0" }
+
+    $issPath = Join-Path $repoRoot "desktop\installer\CluPanel.Desktop.iss"
+    $installerOutDir = Join-Path $repoRoot "bin\desktop"
+    if (-not (Test-Path $installerOutDir)) { New-Item -ItemType Directory -Path $installerOutDir | Out-Null }
+
+    $publishFull = (Resolve-Path $OutputDir).Path
+    Write-Host "==> ISCC $issPath (版本 $version)"
+    & $iscc "/DAppVersion=$version" "/DPublishDir=$publishFull" "/DOutputDir=$installerOutDir" "$issPath"
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup 安装包编译失败（exit $LASTEXITCODE）" }
+
+    $setupExe = Join-Path $installerOutDir "CluPanel-Desktop-Setup-$version.exe"
+    if (-not (Test-Path $setupExe)) { throw "未找到安装包产物 $setupExe" }
+    $sizeMb = [Math]::Round((Get-Item $setupExe).Length / 1MB, 1)
+    Write-Host "单文件安装包（${sizeMb} MB）：$setupExe"
 }

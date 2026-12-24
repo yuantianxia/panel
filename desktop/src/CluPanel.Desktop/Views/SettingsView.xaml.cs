@@ -230,8 +230,16 @@ public sealed partial class SettingsView : UserControl
             UpdateProgressBar.IsIndeterminate = true;
             UpdateStatusText.Text = "正在下载更新包…";
             var path = await AppServices.Update.DownloadUpdateAsync(_lastUpdate, new Progress<double>(p => { UpdateProgressBar.IsIndeterminate = false; UpdateProgressBar.Value = p; }));
-            UpdateStatusText.Text = "更新包已下载：" + path + "（解压后替换旧版程序即可，配置目录不受影响）";
-            Win32Interop.RevealInExplorer(path);
+            if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                UpdateStatusText.Text = "安装包已下载：" + path + "，正在启动安装程序（覆盖安装后配置与凭据不受影响）…";
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            else
+            {
+                UpdateStatusText.Text = "更新包已下载：" + path + "（解压后替换旧版程序即可，配置目录不受影响）";
+                Win32Interop.RevealInExplorer(path);
+            }
         }
         catch (Exception ex) { UpdateStatusText.Text = "下载更新失败：" + ex.Message; }
         finally

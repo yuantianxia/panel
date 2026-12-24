@@ -150,12 +150,16 @@ C# / WinUI 3 原生桌面应用（.NET 8 + Windows App SDK 1.8，x64 自包含�
 构建命令（Windows，需 .NET 8 SDK）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1   # 可选追加 -Zip 生成压缩包
+# 单文件安装包（推荐分发方式，需 Inno Setup 6：winget install -e --id JRSoftware.InnoSetup）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Installer
+# 或仅生成免安装目录（可选追加 -Zip 生成压缩包）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
 # 或在已安装 make 的环境下：
+make desktop-installer
 make desktop
 ```
 
-产物位于 `bin/desktop/publish/CluPanel.Desktop.exe`（整个 `publish` 目录可直接拷贝分发）。桌面客户端不随面板 Release 自动分发，需在 Windows 上构建。架构与目录说明见 `desktop/README.md`。
+安装包产物为单个 `bin/desktop/CluPanel-Desktop-Setup-<版本>.exe`（默认免管理员权限安装到用户目录，生成开始菜单与桌面快捷方式、支持覆盖升级与设置中卸载，用户配置不受影响）。免安装目录位于 `bin/desktop/publish/`。桌面客户端不随面板 Release 自动分发，需在 Windows 上构建。架构与目录说明见 `desktop/README.md`。
 
 ### Android APP
 
@@ -206,7 +210,8 @@ make linux           # 先构建前端，再交叉编译 Linux amd64
 make linux-arm64     # 先构建前端，再交叉编译 Linux arm64
 make agent           # 多节点 Agent（Linux amd64，不嵌入前端）
 make agent-arm64     # 多节点 Agent（Linux arm64）
-make desktop         # Windows 桌面客户端（-H windowsgui）
+make desktop         # Windows 桌面客户端免安装发布目录（C# / WinUI 3）
+make desktop-installer # Windows 桌面客户端单文件安装包（Inno Setup）
 make release         # 全平台构建并打包 tar.gz 到 bin/
 make vet             # go vet ./...
 ```

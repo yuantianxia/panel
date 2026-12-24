@@ -19,6 +19,10 @@ linux-arm64: build-web
 desktop:
 	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
 
+# Windows 桌面端单文件安装包（需 Inno Setup 6，输出 bin/desktop/CluPanel-Desktop-Setup-<版本>.exe）
+desktop-installer:
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1 -Installer
+
 release: linux linux-arm64 agent agent-arm64
 	cd bin && tar -czf clupanel-linux-amd64.tar.gz clupanel clupanel-agent && tar -czf clupanel-linux-arm64.tar.gz clupanel-arm64 clupanel-agent-arm64
 
