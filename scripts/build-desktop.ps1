@@ -4,8 +4,13 @@ param(
     [string]$OutputDir = "",
     [switch]$Zip,
     [switch]$Installer,
-    [string]$InnoSetupPath = ""
+    [string]$InnoSetupPath = "",
+    [string]$Version = ""
 )
+
+if (-not [string]::IsNullOrWhiteSpace($Version) -and $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "非法版本号 '$Version'，格式应为 X.Y.Z（例如 3.0.1）。"
+}
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -55,7 +60,11 @@ if (-not (Test-Path $dotnetExe)) { $dotnetExe = "dotnet" }
 
 $project = Join-Path $repoRoot "desktop\src\CluPanel.Desktop\CluPanel.Desktop.csproj"
 Write-Host "==> dotnet publish $project -> $OutputDir"
-& $dotnetExe publish $project -c $Configuration -r win-x64 --self-contained true -p:Platform=x64 -o $OutputDir --nologo
+$publishArgs = @('publish', $project, '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-p:Platform=x64', '-o', $OutputDir, '--nologo')
+if (-not [string]::IsNullOrWhiteSpace($Version)) {
+    $publishArgs += @("-p:Version=$Version", "-p:AssemblyVersion=$Version.0", "-p:FileVersion=$Version.0", "-p:InformationalVersion=$Version")
+}
+& $dotnetExe @publishArgs
 if ($LASTEXITCODE -ne 0) { throw "桌面客户端发布失败（exit $LASTEXITCODE）" }
 
 $exe = Join-Path $OutputDir "CluPanel.Desktop.exe"
@@ -71,8 +80,11 @@ if ($Zip) {
 
 if ($Installer) {
     $iscc = Resolve-ISCC -ExplicitPath $InnoSetupPath
-    [xml]$projXml = Get-Content -LiteralPath $project -Raw -Encoding UTF8
-    $version = ($projXml.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+    $version = $Version
+    if ([string]::IsNullOrWhiteSpace($version)) {
+        [xml]$projXml = Get-Content -LiteralPath $project -Raw -Encoding UTF8
+        $version = ($projXml.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+    }
     if ([string]::IsNullOrWhiteSpace($version)) { $version = "3.0.0" }
 
     $issPath = Join-Path $repoRoot "desktop\installer\CluPanel.Desktop.iss"

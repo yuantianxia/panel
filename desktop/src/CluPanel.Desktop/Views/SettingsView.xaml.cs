@@ -213,7 +213,7 @@ public sealed partial class SettingsView : UserControl
     {
         UpdateStatusText.Text = "正在检查更新…";
         DownloadUpdateButton.IsEnabled = false;
-        _lastUpdate = await AppServices.Update.CheckAsync(UpdateFeedBox.Text, "3.0.0");
+        _lastUpdate = await AppServices.Update.CheckAsync(UpdateFeedBox.Text, UpdateService.CurrentVersionText);
         UpdateStatusText.Text = string.IsNullOrWhiteSpace(_lastUpdate.Message)
             ? (_lastUpdate.HasUpdate ? $"发现新版本：{_lastUpdate.LatestVersion}" : $"当前已是最新版本（{_lastUpdate.CurrentVersion}）")
             : _lastUpdate.Message + (string.IsNullOrWhiteSpace(_lastUpdate.LatestVersion) ? "" : $"（最新：{_lastUpdate.LatestVersion}）");

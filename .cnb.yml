@@ -1,0 +1,48 @@
+# Windows 分支 CNB 流水线（仅作用于 Windows 分支，不影响 main 的 go-gate / frontend-gate）。
+# WinUI 3 需要 Windows 宿主 + Windows SDK 10.0.26100 + .NET 8 SDK + Inno Setup 6，
+# 因此指定根组织自托管 Windows 构建节点（namespace: group，宿主机 PowerShell 直跑、免 Docker）。
+# 发版：在 Windows 分支提交上打 desktop-vX.Y.Z 标签并推送，自动测试/打包/上传 Release/回写更新清单。
+
+Windows:
+  push:
+    desktop-verify:
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: test-and-package
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location $env:CNB_BUILD_WORKSPACE
+            $dotnet = $null
+            $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+            if ($cmd -and (& $cmd.Source --list-sdks 2>$null)) { $dotnet = $cmd.Source }
+            if (-not $dotnet) { $dotnet = Join-Path $env:USERPROFILE '.dotnet\dotnet.exe' }
+            $env:DOTNET_ROOT = Split-Path -Parent $dotnet
+            $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+            & $dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj -c Release --nologo
+            if ($LASTEXITCODE -ne 0) { throw "dotnet test 失败（exit $LASTEXITCODE）" }
+            & .\scripts\build-desktop.ps1 -Zip -Installer
+            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
+
+$:
+  tag_push:
+    desktop-release:
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: release-desktop
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location $env:CNB_BUILD_WORKSPACE
+            if ($env:CNB_BRANCH -notmatch '^desktop-v(\d+\.\d+\.\d+)$') {
+              Write-Host "跳过非桌面端标签：$env:CNB_BRANCH"
+              exit 0
+            }
+            $version = $Matches[1]
+            & .\scripts\build-desktop.ps1 -Zip -Installer -Version $version
+            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
+            & .\scripts\desktop-release.ps1 -Tag $env:CNB_BRANCH

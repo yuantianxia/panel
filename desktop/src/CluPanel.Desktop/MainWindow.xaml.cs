@@ -677,8 +677,8 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            if (!AppServices.Settings.Current.AutoCheckUpdate || string.IsNullOrWhiteSpace(AppServices.Settings.Current.UpdateFeedUrl)) return;
-            var r = await AppServices.Update.CheckAsync(AppServices.Settings.Current.UpdateFeedUrl, "3.0.0");
+            if (!AppServices.Settings.Current.AutoCheckUpdate) return;
+            var r = await AppServices.Update.CheckAsync(AppServices.Settings.Current.UpdateFeedUrl, UpdateService.CurrentVersionText);
             if (r.HasUpdate) ShowToast($"发现桌面端新版本 {_lastVersionText(r)}，可在「设置」中下载更新");
         }
         catch { }

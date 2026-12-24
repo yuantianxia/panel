@@ -19,8 +19,8 @@ public sealed class AppSettings
 
     public bool AutoCheckUpdate { get; set; } = true;
 
-    /// <summary>桌面端更新清单 JSON 地址；为空时使用默认仓库 Releases 页检查。</summary>
-    public string UpdateFeedUrl { get; set; } = "";
+    /// <summary>桌面端更新清单 JSON 地址；为空时回退到 Windows 分支 release/desktop-update.json。</summary>
+    public string UpdateFeedUrl { get; set; } = "https://cnb.cool/hanyuxin/panel/-/git/raw/Windows/release/desktop-update.json";
 
     public string TerminalFontFamily { get; set; } = "Cascadia Mono, Consolas, monospace";
 

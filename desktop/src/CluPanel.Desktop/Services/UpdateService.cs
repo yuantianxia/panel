@@ -20,26 +20,20 @@ public sealed class UpdateCheckResult
 public sealed class UpdateService
 {
     private const string DefaultReleasePage = "https://cnb.cool/hanyuxin/panel/releases";
+    public const string DefaultFeedUrl = "https://cnb.cool/hanyuxin/panel/-/git/raw/Windows/release/desktop-update.json";
+
+    public static string CurrentVersionText =>
+        (typeof(UpdateService).Assembly.GetName().Version ?? new Version(3, 0, 0)).ToString(3);
 
     public async Task<UpdateCheckResult> CheckAsync(string? feedUrl, string currentVersion, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(feedUrl))
-        {
-            return new UpdateCheckResult
-            {
-                HasUpdate = false,
-                CurrentVersion = currentVersion,
-                LatestVersion = currentVersion,
-                ReleasePageUrl = DefaultReleasePage,
-                Message = "未配置桌面端更新清单地址。桌面端当前随仓库源码发布，可前往 Releases 页获取最新版本。"
-            };
-        }
+        string effectiveFeed = string.IsNullOrWhiteSpace(feedUrl) ? DefaultFeedUrl : feedUrl.Trim();
 
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "CluPanel-Desktop");
-            using var response = await http.GetAsync(feedUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var response = await http.GetAsync(effectiveFeed, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
@@ -91,7 +85,7 @@ public sealed class UpdateService
 
             latest = latest.Trim();
             if (latest.StartsWith("v", StringComparison.OrdinalIgnoreCase)) latest = latest[1..];
-            if (string.IsNullOrWhiteSpace(releaseUrl)) releaseUrl = feedUrl;
+            if (string.IsNullOrWhiteSpace(releaseUrl)) releaseUrl = effectiveFeed;
 
             bool hasUpdate = VersionComparer.Compare(latest, currentVersion) > 0;
             return new UpdateCheckResult
@@ -113,7 +107,7 @@ public sealed class UpdateService
                 HasUpdate = false,
                 CurrentVersion = currentVersion,
                 LatestVersion = currentVersion,
-                ReleasePageUrl = feedUrl,
+                ReleasePageUrl = DefaultReleasePage,
                 Message = $"自动检查未完成（{ShortReason(ex)}），可直接打开发布页查看"
             };
         }

@@ -66,3 +66,28 @@ dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj -
 - 支持静默安装/升级：`CluPanel-Desktop-Setup-<版本>.exe /VERYSILENT /NORESTART`；应用内更新下载到 `.exe` 安装包后会直接启动安装程序。
 
 > 免安装（unpackaged）发布说明：csproj 已配置 `ProjectPriFileName=resources.pri`，并在 `Publish` 后自动把合并框架资源后的 `resources.pri` 与全部松散 `.xbf` 拷入发布目录，分发时务必拷贝整个 `publish` 目录而非单个 exe。
+
+## CNB 构建与发版（自托管 Windows 节点）
+
+CNB 默认云端构建节点是 Linux 容器，无法编译 WinUI 3（XAML / `resources.pri` / Inno Setup 都依赖 Windows）。仓库 `.cnb.yml`（本分支）配置为在 **CNB 根组织自托管 Windows 构建节点**（`runner.namespace: group`、`tags: [windows]`）上以宿主机 PowerShell 直接执行（不使用 Docker）：
+
+- 推送 `Windows` 分支 → 触发 `desktop-verify`：运行 xUnit 单测，再执行 `scripts/build-desktop.ps1 -Zip -Installer` 验证打包（不发布）。
+- 推送 `desktop-vX.Y.Z` 标签 → 触发 `desktop-release`：
+  1. 严格校验标签格式（非 `desktop-v*` 标签如 `panel-v*` 直接跳过）；
+  2. `build-desktop.ps1 -Zip -Installer -Version X.Y.Z` 以标签版本号构建（同步覆盖程序集 `AssemblyVersion` / `FileVersion` 与安装包 `AppVersion`）；
+  3. `scripts/desktop-release.ps1` 创建 CNB Release（`make_latest: 'false'`，不抢占面板 `latest` 指针），上传并全量下载校验安装包、zip 与 `desktop-update.json` 的 SHA256；
+  4. 将更新清单回写到 `Windows` 分支的 `release/desktop-update.json`（提交信息带 `[ci skip]`，普通 push CAS，不强推）。
+
+客户端「设置 → 检查更新」与启动时自动检查默认读取固定地址：
+`https://cnb.cool/hanyuxin/panel/-/git/raw/Windows/release/desktop-update.json`（发版回写后自动生效，也可在设置中自定义清单地址覆盖）。
+
+### 一次性接入 Windows 构建机（需组织管理员操作一次）
+
+1. 准备一台 Windows 构建机，预装：
+   - Git for Windows（CNB 自托管 Runner 必需）
+   - .NET 8 SDK（建议机器级安装到 `C:\Program Files\dotnet`，或确保 Runner 运行账号 PATH 可找到 `dotnet`）
+   - Windows SDK `10.0.26100.0`
+   - Inno Setup 6（安装到 `%LOCALAPPDATA%\Programs\Inno Setup 6` 或 `C:\Program Files (x86)\Inno Setup 6`，也可设环境变量 `ISCC` 指向 `ISCC.exe`）
+2. 在 CNB 根组织网页打开 **组织设置 → 构建节点 → + 新增 Runner**（若菜单不存在，说明组织未开放自定义节点，需联系 CNB 平台管理员开通），名称自定义，标签填写 **`windows`**（可另加自定义标签，但流水线要求的 `windows` 标签必须存在）。
+3. 在弹出的「连接指引」中复制 Windows 一键接入脚本，在上述 Windows 构建机上以管理员 PowerShell 执行完成接入（Open API 不提供创建 Runner 接口，这一步必须在网页获取脚本）。
+4. 构建机接入并上线后，推送 `Windows` 分支或 `desktop-v*` 标签即自动由该节点构建；节点离线时对应流水线会失败或等待匹配节点。
