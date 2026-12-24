@@ -1,0 +1,636 @@
+using CluPanel.Desktop.Helpers;
+using CluPanel.Desktop.Integration;
+using CluPanel.Desktop.Models;
+using CluPanel.Desktop.Services;
+using CluPanel.Desktop.ViewModels;
+using CluPanel.Desktop.Views;
+using CluPanel.Desktop.Views.Dialogs;
+using Microsoft.UI;
+using Win32Interop = CluPanel.Desktop.Helpers.Win32Interop;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics;
+using WinRT.Interop;
+
+namespace CluPanel.Desktop;
+
+public sealed partial class MainWindow : Window
+{
+    public MainViewModel ViewModel { get; } = new();
+    private readonly nint _hwnd;
+    private readonly AppWindow _appWindow;
+    private readonly Dictionary<TabViewItem, Func<Task>> _tabDisposers = new();
+    private readonly Dictionary<TabViewItem, string> _tabServerIds = new();
+    private readonly Dictionary<string, TabViewItem> _canonicalTabs = new(StringComparer.Ordinal);
+    private HomeView _homeView = null!;
+    private TrayIconService? _tray;
+    private DispatcherTimer? _toastTimer;
+    private bool _exiting;
+    private bool _hidingToTray;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Title = "云枢面板 · CluPanel Desktop";
+        RootGrid.DataContext = ViewModel;
+
+        _hwnd = WindowNative.GetWindowHandle(this);
+        _appWindow = this.AppWindow;
+        FilePickerService.OwnerHwnd = _hwnd;
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        RootGrid.Loaded += (_, _) => UpdateTitleBarInset();
+
+        try
+        {
+            var ico = Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico");
+            if (File.Exists(ico)) _appWindow.SetIcon(ico);
+        }
+        catch { }
+
+        _homeView = new HomeView(ViewModel);
+        HomeTabItem.Content = _homeView;
+        WireHomeEvents();
+
+        ViewModel.RefreshServers();
+        ApplySidebarState();
+        ApplyThemeSetting(AppServices.Settings.Current.Theme);
+        InitTray();
+        InitWindowState();
+        InitToastTimer();
+
+        AppServices.Transfers.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() => UpdateTransferBadge(count));
+        UpdateTransferBadge(AppServices.Transfers.Items.Count(x => x.IsActive));
+
+        ViewModel.ServerDeleted += id => DispatcherQueue.TryEnqueue(() =>
+        {
+            var targets = _tabServerIds.Where(kv => kv.Value == id).Select(kv => kv.Key).ToList();
+            foreach (var tab in targets) _ = CloseTabItemAsync(tab, skipConfirm: true);
+        });
+        AppServices.Servers.ServersChanged += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            _homeView.RefreshState();
+            RefreshTrayServers();
+        });
+
+        _appWindow.Closing += OnAppWindowClosing;
+        Activated += (_, args) =>
+        {
+            if (_startupProbed) return;
+            _startupProbed = true;
+            _ = ViewModel.ProbeAllAsync();
+            _ = CheckUpdateOnStartupAsync();
+        };
+    }
+
+    private bool _startupProbed;
+
+    private void UpdateTitleBarInset()
+    {
+        var scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        AppTitleBar.Padding = new Thickness(12, 0, Math.Max(0, _appWindow.TitleBar.RightInset / scale), 0);
+    }
+
+    private void InitToastTimer()
+    {
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _toastTimer.Tick += (_, _) => { ToastBar.IsOpen = false; _toastTimer.Stop(); };
+    }
+
+    private void InitTray()
+    {
+        try
+        {
+            _tray = new TrayIconService();
+            RefreshTrayServers();
+            _tray.ActivateRequested += () => DispatcherQueue.TryEnqueue(RestoreFromTray);
+            _tray.CommandRequested += cmd => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (cmd == "quit") { ExitApplication(); return; }
+                RestoreFromTray();
+                if (cmd == "home") { WorkspaceTabView.SelectedItem = HomeTabItem; return; }
+                if (cmd == "settings") { OpenSettingsTab(); return; }
+                if (cmd.StartsWith("server:", StringComparison.Ordinal)) _ = OpenPanelAsync(cmd[7..]);
+            });
+        }
+        catch { }
+    }
+
+    private void RefreshTrayServers()
+    {
+        try { _tray?.SetServers(AppServices.Servers.List().Select(p => (p.Id, p.EffectiveName)).ToList()); } catch { }
+    }
+
+    private void InitWindowState()
+    {
+        var s = AppServices.Settings.Current;
+        if (s.WindowWidth >= 900 && s.WindowHeight >= 600)
+            _appWindow.Resize(new SizeInt32(s.WindowWidth, s.WindowHeight));
+        if (s.WindowX is int x && s.WindowY is int y && x > -10000 && x < 20000 && y > -10000 && y < 20000)
+            _appWindow.Move(new PointInt32(x, y));
+        if (s.WindowMaximized && _appWindow.Presenter is OverlappedPresenter op)
+            op.Maximize();
+
+        _appWindow.Changed += (_, _) =>
+        {
+            if (_exiting || _hidingToTray) return;
+            if (_appWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized && AppServices.Settings.Current.MinimizeToTray)
+                HideToTray();
+        };
+    }
+
+    private void SaveWindowGeometry()
+    {
+        try
+        {
+            var s = AppServices.Settings.Current;
+            int width = s.WindowWidth, height = s.WindowHeight;
+            int? x = s.WindowX, y = s.WindowY;
+            bool max = false;
+            if (_appWindow.Presenter is OverlappedPresenter op)
+            {
+                max = op.State == OverlappedPresenterState.Maximized;
+                if (op.State == OverlappedPresenterState.Restored && Win32Interop.GetWindowRect(_hwnd, out var rect))
+                {
+                    width = rect.Right - rect.Left;
+                    height = rect.Bottom - rect.Top;
+                    x = rect.Left;
+                    y = rect.Top;
+                }
+            }
+            AppServices.Settings.Update(st =>
+            {
+                st.WindowWidth = width;
+                st.WindowHeight = height;
+                st.WindowX = x;
+                st.WindowY = y;
+                st.WindowMaximized = max;
+            });
+        }
+        catch { }
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_exiting) { CleanupResources(); return; }
+        if (AppServices.Settings.Current.CloseToTray)
+        {
+            args.Cancel = true;
+            HideToTray();
+            return;
+        }
+        SaveWindowGeometry();
+        _exiting = true;
+        CleanupResources();
+    }
+
+    private void HideToTray()
+    {
+        _hidingToTray = true;
+        try
+        {
+            Win32Interop.HideWindow(_hwnd);
+            _appWindow.Hide();
+            _tray?.ShowBalloon("云枢面板", "已最小化到系统托盘，点击托盘图标可恢复窗口。");
+        }
+        catch { }
+        finally
+        {
+            DispatcherQueue.TryEnqueue(() => _hidingToTray = false);
+        }
+    }
+
+    public void RestoreFromTray()
+    {
+        try
+        {
+            _appWindow.Show();
+            if (_appWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized)
+                op.Restore();
+            Win32Interop.ShowWindow(_hwnd, Win32Interop.SW_RESTORE);
+            Win32Interop.ActivateWindow(_hwnd);
+        }
+        catch { }
+    }
+
+    public void ScheduleHideToTray()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        timer.Tick += (_, _) => { timer.Stop(); if (!_exiting) HideToTray(); };
+        timer.Start();
+    }
+
+    public void ScheduleProtocolImport(string url)
+    {
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            RestoreFromTray();
+            await Task.Delay(300);
+            if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("clupanel://", StringComparison.OrdinalIgnoreCase)) return;
+            await OpenServerDialogFromPasteAsync(url);
+        });
+    }
+
+    public void ExitApplication()
+    {
+        _exiting = true;
+        SaveWindowGeometry();
+        CleanupResources();
+        Close();
+    }
+
+    private void CleanupResources()
+    {
+        try
+        {
+            foreach (var kv in _tabDisposers.ToList()) _ = kv.Value();
+            _tabDisposers.Clear();
+            _tray?.Dispose();
+            _tray = null;
+        }
+        catch { }
+    }
+
+    public void ApplyThemeSetting(string theme)
+    {
+        RootGrid.RequestedTheme = theme switch
+        {
+            "Light" => ElementTheme.Light,
+            "Dark" => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        foreach (var item in WorkspaceTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (item.Content is TerminalWorkspaceView tw) tw.ApplyTheme();
+        }
+    }
+
+    private void OnCycleThemeClick(object sender, RoutedEventArgs e)
+    {
+        var cur = AppServices.Settings.Current.Theme;
+        var next = cur == "Dark" ? "Light" : "Dark";
+        AppServices.Settings.Update(s => s.Theme = next);
+        ApplyThemeSetting(next);
+    }
+
+    private void UpdateTransferBadge(int count)
+    {
+        TitleTransferCountText.Text = count > 0 ? count.ToString() : "";
+        SidebarTransferBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SidebarTransferCountText.Text = count.ToString();
+        try { _tray?.SetTooltip(count > 0 ? $"云枢面板（{count} 项传输中）" : "云枢面板"); } catch { }
+    }
+
+    private void ApplySidebarState()
+    {
+        bool expanded = AppServices.Settings.Current.SidebarExpanded;
+        SidebarPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    {
+        AppServices.Settings.Update(s => s.SidebarExpanded = !s.SidebarExpanded);
+        ApplySidebarState();
+    }
+
+    private void WireHomeEvents()
+    {
+        _homeView.OpenPanelRequested += id => _ = OpenPanelAsync(id);
+        _homeView.OpenSshRequested += id => _ = OpenSshAsync(id);
+        _homeView.OpenFileRequested += (id, mode) => _ = OpenFileAsync(id, mode);
+        _homeView.EditServerRequested += id => _ = EditServerAsync(id);
+        _homeView.AddServerRequested += () => _ = ShowAddServerDialogAsync();
+        _homeView.ImportQrRequested += () => _ = ImportQrInteractiveAsync();
+        _homeView.ImportConfigRequested += () => _ = ImportConfigAsync();
+        _homeView.ExportConfigRequested += inc => _ = ExportConfigAsync(inc);
+        _homeView.OpenTransfersRequested += () => OpenTransfersTab();
+    }
+
+    private TabViewItem CreateTab(string header, object content, string? iconSymbol = null, string? tag = null)
+    {
+        var item = new TabViewItem
+        {
+            Header = header,
+            Content = content,
+            IsClosable = true,
+            Tag = tag
+        };
+        if (iconSymbol != null)
+        {
+            if (Enum.TryParse<Symbol>(iconSymbol, out var sym))
+                item.IconSource = new SymbolIconSource { Symbol = sym };
+        }
+        WorkspaceTabView.TabItems.Add(item);
+        WorkspaceTabView.SelectedItem = item;
+        return item;
+    }
+
+    private TabViewItem? FindCanonical(string key) =>
+        _canonicalTabs.TryGetValue(key, out var item) && WorkspaceTabView.TabItems.Contains(item) ? item : null;
+
+    private void RegisterCanonical(string key, TabViewItem item, Func<Task>? disposer = null, string? serverId = null)
+    {
+        _canonicalTabs[key] = item;
+        if (disposer != null) _tabDisposers[item] = disposer;
+        if (serverId != null) _tabServerIds[item] = serverId;
+    }
+
+    private async Task ShowAddServerDialogAsync(string? pasteText = null)
+    {
+        var dlg = new ServerEditDialog(null, pasteText) { XamlRoot = RootGrid.XamlRoot };
+        await dlg.ShowAsync();
+        if (dlg.SavedProfile != null)
+        {
+            ViewModel.RefreshServers();
+            _ = ViewModel.ProbeServerAsync(dlg.SavedProfile.Id);
+            ShowToast($"已保存「{dlg.SavedProfile.EffectiveName}」");
+        }
+    }
+
+    private async Task EditServerAsync(string serverId)
+    {
+        var p = AppServices.Servers.Get(serverId);
+        if (p == null) return;
+        var dlg = new ServerEditDialog(p) { XamlRoot = RootGrid.XamlRoot };
+        await dlg.ShowAsync();
+        if (dlg.SavedProfile != null)
+        {
+            ViewModel.RefreshServers();
+            ShowToast("服务器配置已更新（新开的连接/标签将使用新配置）");
+        }
+    }
+
+    public async void RequestDeleteServerAsync(string id)
+    {
+        await ViewModel.DeleteServerAsync(id, RootGrid.XamlRoot);
+    }
+
+    private async Task ImportQrInteractiveAsync()
+    {
+        var text = await NativeDialogs.PromptAsync(RootGrid.XamlRoot, "导入绑定二维码", "粘贴 clupanel://bind?... 链接、二维码文本或面板入口地址：", "", "", "解析并继续", multiline: true);
+        if (!string.IsNullOrWhiteSpace(text)) await OpenServerDialogFromPasteAsync(text);
+    }
+
+    private async Task OpenServerDialogFromPasteAsync(string text)
+    {
+        var parsed = PanelUrlParser.ParseBindText(text);
+        if (!parsed.Success)
+        {
+            await NativeDialogs.ShowMessageAsync(RootGrid.XamlRoot, "无法识别链接", parsed.Error);
+            return;
+        }
+        var existing = AppServices.Servers.List().FirstOrDefault(p => p.Host.Equals(parsed.Host, StringComparison.OrdinalIgnoreCase));
+        var existingFull = existing != null ? AppServices.Servers.Get(existing.Id) : null;
+        var dlg = new ServerEditDialog(existingFull, text) { XamlRoot = RootGrid.XamlRoot };
+        await dlg.ShowAsync();
+        if (dlg.SavedProfile != null)
+        {
+            ViewModel.RefreshServers();
+            _ = ViewModel.ProbeServerAsync(dlg.SavedProfile.Id);
+            ShowToast($"已保存「{dlg.SavedProfile.EffectiveName}」");
+        }
+    }
+
+    private async Task ImportConfigAsync()
+    {
+        try
+        {
+            var files = await FilePickerService.PickFilesToOpenAsync("选择服务器配置 JSON", ".json", false);
+            var file = files.FirstOrDefault();
+            if (file == null) return;
+            var json = await File.ReadAllTextAsync(file);
+            var overwrite = await NativeDialogs.ConfirmAsync(RootGrid.XamlRoot, "导入配置", "若存在相同地址的服务器，是否覆盖？选择「取消」则跳过已有项。", "覆盖", "跳过");
+            int n = await AppServices.Servers.ImportJsonAsync(json, overwrite);
+            ViewModel.RefreshServers();
+            ShowToast($"已导入/更新 {n} 台服务器");
+        }
+        catch (Exception ex) { ShowToast("导入失败：" + ex.Message, true); }
+    }
+
+    private async Task ExportConfigAsync(bool includeSecrets)
+    {
+        try
+        {
+            var json = await AppServices.Servers.ExportJsonAsync(includeSecrets);
+            var path = await FilePickerService.PickSaveFileAsync(includeSecrets ? "servers-full.json" : "servers.json", ".json");
+            if (string.IsNullOrEmpty(path)) return;
+            await File.WriteAllTextAsync(path, json);
+            ShowToast("已导出：" + path);
+        }
+        catch (Exception ex) { ShowToast("导出失败：" + ex.Message, true); }
+    }
+
+    public Task OpenPanelAsync(string serverId, bool forceNew = false)
+    {
+        try
+        {
+            string key = "panel:" + serverId;
+            if (!forceNew && FindCanonical(key) is { } existing)
+            {
+                WorkspaceTabView.SelectedItem = existing;
+                return Task.CompletedTask;
+            }
+            var profile = AppServices.Servers.Get(serverId);
+            if (profile == null) return Task.CompletedTask;
+            _ = AppServices.Servers.TouchOpenedAsync(serverId);
+            SettingsUpdateLastServer(serverId);
+            var view = new PanelTabView(profile);
+            view.DuplicateRequested += id => _ = OpenPanelAsync(id, forceNew: true);
+            var header = profile.EffectiveName;
+            var item = CreateTab(header, view, "Globe");
+            if (!forceNew) RegisterCanonical(key, item, () => { view.DisposeResources(); return Task.CompletedTask; }, serverId);
+            else
+            {
+                _tabDisposers[item] = () => { view.DisposeResources(); return Task.CompletedTask; };
+                _tabServerIds[item] = serverId;
+            }
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            ShowToast("打开面板标签失败：" + ex.Message, true);
+        }
+        return Task.CompletedTask;
+    }
+
+    private void SettingsUpdateLastServer(string serverId)
+    {
+        AppServices.Settings.Update(s => s.LastOpenedServerId = serverId);
+    }
+
+    public async Task OpenSshAsync(string serverId)
+    {
+        try
+        {
+            string key = "ssh:" + serverId;
+            if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
+            var profile = AppServices.Servers.Get(serverId);
+            if (profile == null) return;
+            var view = new TerminalWorkspaceView(profile);
+            var item = CreateTab($"终端 · {profile.EffectiveName}", view, "CommandPrompt", "ssh:" + serverId);
+            RegisterCanonical(key, item, () => { view.DisposeResources(); return Task.CompletedTask; }, serverId);
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            ShowToast("打开终端失败：" + ex.Message, true);
+        }
+        await Task.CompletedTask;
+    }
+
+    public async Task OpenFileAsync(string serverId, string mode = "sftp")
+    {
+        try
+        {
+            mode = mode.ToLowerInvariant() == "ftp" ? "ftp" : "sftp";
+            string key = "file:" + mode + ":" + serverId;
+            if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
+            var profile = AppServices.Servers.Get(serverId);
+            if (profile == null) return;
+            var view = new FileManagerView(profile, mode);
+            string label = mode == "ftp" ? "FTP" : "文件";
+            var item = CreateTab($"{label} · {profile.EffectiveName}", view, "FolderOpen", key);
+            RegisterCanonical(key, item, view.DisposeResourcesAsync, serverId);
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            ShowToast("打开文件管理失败：" + ex.Message, true);
+        }
+        await Task.CompletedTask;
+    }
+
+    public void OpenTransfersTab()
+    {
+        const string key = "special:transfers";
+        if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
+        var view = new TransfersView();
+        var item = CreateTab("传输队列", view, "Sync");
+        view.CloseRequested += () => _ = CloseTabItemAsync(item, skipConfirm: true);
+        RegisterCanonical(key, item);
+    }
+
+    public void OpenSettingsTab()
+    {
+        const string key = "special:settings";
+        if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
+        var view = new SettingsView();
+        var item = CreateTab("设置", view, "Setting");
+        RegisterCanonical(key, item);
+    }
+
+    private async Task CloseTabItemAsync(TabViewItem item, bool skipConfirm = false)
+    {
+        if (ReferenceEquals(item, HomeTabItem)) { WorkspaceTabView.SelectedItem = HomeTabItem; return; }
+        if (!WorkspaceTabView.TabItems.Contains(item)) return;
+
+        if (!skipConfirm && AppServices.Settings.Current.ConfirmOnTerminalClose && item.Tag is string tag && tag.StartsWith("ssh:", StringComparison.Ordinal))
+        {
+            var ok = await NativeDialogs.ConfirmAsync(RootGrid.XamlRoot, "关闭 SSH 终端", "该标签包含 SSH 终端会话，关闭后远程会话将断开。确定关闭？", "关闭终端", "取消");
+            if (!ok) return;
+        }
+
+        WorkspaceTabView.TabItems.Remove(item);
+        foreach (var kvp in _canonicalTabs.Where(kv => ReferenceEquals(kv.Value, item)).ToList())
+            _canonicalTabs.Remove(kvp.Key);
+        _tabServerIds.Remove(item);
+
+        if (_tabDisposers.Remove(item, out var dispose))
+        {
+            try { await dispose(); } catch { }
+        }
+    }
+
+    private void OnTabViewCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
+    {
+        if (args.Tab is TabViewItem item) _ = CloseTabItemAsync(item);
+    }
+
+    private void OnTabViewAddTabClick(TabView sender, object args) => _ = ShowAddServerDialogAsync();
+
+    public void ShowToast(string message, bool isError = false)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ToastBar.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+            ToastBar.Title = isError ? "提示" : "";
+            ToastBar.Message = message.Length > 260 ? message[..260] + "…" : message;
+            ToastBar.IsOpen = true;
+            _toastTimer?.Stop();
+            _toastTimer?.Start();
+        });
+    }
+
+    private async Task CheckUpdateOnStartupAsync()
+    {
+        try
+        {
+            if (!AppServices.Settings.Current.AutoCheckUpdate || string.IsNullOrWhiteSpace(AppServices.Settings.Current.UpdateFeedUrl)) return;
+            var r = await AppServices.Update.CheckAsync(AppServices.Settings.Current.UpdateFeedUrl, "3.0.0");
+            if (r.HasUpdate) ShowToast($"发现桌面端新版本 {_lastVersionText(r)}，可在「设置」中下载更新");
+        }
+        catch { }
+    }
+
+    private static string _lastVersionText(UpdateCheckResult r) => r.LatestVersion;
+
+    private void OnTitleTransfersClick(object sender, RoutedEventArgs e) => OpenTransfersTab();
+    private void OnNewServerTitleClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
+    private void OnAddServerSidebarClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
+    private void OnImportQrSidebarClick(object sender, RoutedEventArgs e) => _ = ImportQrInteractiveAsync();
+    private void OnOpenTransfersSidebarClick(object sender, RoutedEventArgs e) => OpenTransfersTab();
+    private void OnOpenSettingsSidebarClick(object sender, RoutedEventArgs e) => OpenSettingsTab();
+    private async void OnProbeAllSidebarClick(object sender, RoutedEventArgs e) => await ViewModel.ProbeAllAsync();
+
+    private void OnSidebarServerClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is ServerItemViewModel vm) _ = OpenPanelAsync(vm.Id);
+    }
+
+    private void OnSidebarSshButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id }) _ = OpenSshAsync(id);
+    }
+
+    private void OnSidebarFileButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id }) _ = OpenFileAsync(id, "sftp");
+    }
+
+    private void OnSidebarServerRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        ListViewItem? container = null;
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && container == null)
+        {
+            if (dep is ListViewItem lvi) container = lvi;
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        if (container?.DataContext is not ServerItemViewModel vm) return;
+
+        var menu = new MenuFlyout();
+        void Add(string label, Action action)
+        {
+            var mi = new MenuFlyoutItem { Text = label };
+            mi.Click += (_, _) => action();
+            menu.Items.Add(mi);
+        }
+        Add("打开面板", () => _ = OpenPanelAsync(vm.Id));
+        Add("新标签再开一个面板", () => _ = OpenPanelAsync(vm.Id, forceNew: true));
+        Add("SSH 终端", () => _ = OpenSshAsync(vm.Id));
+        Add("文件管理（SFTP）", () => _ = OpenFileAsync(vm.Id, "sftp"));
+        Add("文件管理（FTP）", () => _ = OpenFileAsync(vm.Id, "ftp"));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("测试面板连接", () => _ = ViewModel.ProbeServerAsync(vm.Id));
+        Add("编辑配置", () => _ = EditServerAsync(vm.Id));
+        Add("复制面板地址", () => { App.CopyToClipboard(vm.Model.PanelUrl); ShowToast("已复制面板入口地址"); });
+        Add("在系统浏览器打开", () => Win32Interop.OpenInShell(vm.Model.PanelUrl));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("删除服务器", () => RequestDeleteServerAsync(vm.Id));
+        menu.ShowAt(container, e.GetPosition(container));
+    }
+}

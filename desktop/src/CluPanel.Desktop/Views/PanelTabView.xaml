@@ -1,0 +1,34 @@
+<UserControl
+    x:Class="CluPanel.Desktop.Views.PanelTabView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <Grid RowDefinitions="Auto,Auto,*">
+    <Border Grid.Row="0" Padding="10,8" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
+        <Button Grid.Column="0" x:Name="BackButton" Content="后退" IsEnabled="False" Click="OnBackClick" Style="{StaticResource CompactButton}" />
+        <Button Grid.Column="1" x:Name="ForwardButton" Content="前进" IsEnabled="False" Click="OnForwardClick" Style="{StaticResource CompactButton}" />
+        <Button Grid.Column="2" Content="刷新" Click="OnRefreshClick" Style="{StaticResource CompactButton}" />
+        <Button Grid.Column="3" Content="面板首页" Click="OnHomeClick" Style="{StaticResource CompactButton}" />
+        <Button Grid.Column="4" Content="外部打开" Click="OnExternalClick" Style="{StaticResource CompactButton}" />
+        <TextBox Grid.Column="5" x:Name="AddressBox" PlaceholderText="面板地址" VerticalAlignment="Center" KeyDown="OnAddressKeyDown" />
+        <Button Grid.Column="6" Content="重新免密登录" Click="OnReinjectClick" Style="{StaticResource CompactButton}" ToolTipService.ToolTip="重新注入绑定密钥/账密免登录脚本并刷新当前页" />
+        <Button Grid.Column="7" Content="在新标签重开" Click="OnDuplicateClick" Style="{StaticResource CompactButton}" />
+      </Grid>
+    </Border>
+
+    <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" Severity="Informational" />
+
+    <Grid Grid.Row="2">
+      <WebView2 x:Name="PanelWebView" />
+      <Border x:Name="LoadingOverlay" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="32">
+        <StackPanel Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520">
+          <ProgressRing IsActive="True" Width="36" Height="36" HorizontalAlignment="Center" />
+          <TextBlock x:Name="LoadingText" Text="正在启动面板浏览器…" FontSize="15" FontWeight="Medium" HorizontalAlignment="Center" />
+          <TextBlock Text="当前服务器使用独立的 WebView2 Cookie 容器，与其他面板标签互不影响。" Style="{StaticResource SubtleText}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button x:Name="RetryButton" Content="重试连接" Visibility="Collapsed" HorizontalAlignment="Center" Click="OnRetryClick" />
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

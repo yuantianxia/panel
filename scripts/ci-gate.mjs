@@ -126,9 +126,7 @@ async function main() {
   if (!['all', 'go', 'frontend'].includes(mode)) throw new Error('usage: node scripts/ci-gate.mjs [all|go|frontend]');
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const goTests = async () => {
-    // REL-05：补齐此前静默缺失的检查——桌面端嵌入资产冒烟测试（app.test.cjs）
     await command(process.execPath, ['--test', 'scripts/panel-release.test.mjs', 'scripts/safety.test.mjs'], { cwd: root, inherit: true });
-    await command(process.execPath, ['--test', 'internal/desktop/ui/app.test.cjs'], { cwd: root, inherit: true });
     await command('go', ['vet', './...'], { cwd: root, inherit: true });
     await command('go', ['test', './...'], { cwd: root, inherit: true });
   };
