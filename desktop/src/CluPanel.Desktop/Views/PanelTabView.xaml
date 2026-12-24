@@ -39,6 +39,10 @@
           <Button Style="{StaticResource IconButton}" Click="OnExternalClick" ToolTipService.ToolTip="在系统浏览器中外部打开">
             <FontIcon Glyph="&#xE8A7;" FontSize="14" />
           </Button>
+          <Button x:Name="FullScreenButton" Style="{StaticResource IconButton}" Click="OnFullScreenClick"
+                  AutomationProperties.Name="全屏显示" ToolTipService.ToolTip="全屏并隐藏标签栏（F11，Esc 或右上角按钮退出）">
+            <FontIcon x:Name="FullScreenIcon" Glyph="&#xE740;" FontSize="14" />
+          </Button>
           <Button Content="新标签重开" Style="{StaticResource CompactButton}" VerticalAlignment="Center"
                   Click="OnDuplicateClick" ToolTipService.ToolTip="在新标签页中打开当前面板" />
         </StackPanel>

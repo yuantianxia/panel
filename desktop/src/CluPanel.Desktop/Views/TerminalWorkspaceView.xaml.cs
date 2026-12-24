@@ -8,24 +8,23 @@ namespace CluPanel.Desktop.Views;
 public sealed partial class TerminalWorkspaceView : UserControl
 {
     private readonly ServerProfile _profile;
-    private readonly TerminalPaneView _pane1;
-    private readonly TerminalPaneView _pane2;
-    private TerminalPaneView _activePane;
+    private TerminalPaneView _pane1 = null!;
+    private TerminalPaneView _pane2 = null!;
+    private TerminalPaneView _activePane = null!;
     private IReadOnlyList<QuickCommand> _quickCommands = Array.Empty<QuickCommand>();
     private bool _soloMode;
+    private bool _suppressBackend;
 
-    public TerminalWorkspaceView() : this(new ServerProfile()) { }
+    public TerminalWorkspaceView() : this(new ServerProfile(), "panel") { }
 
-    public TerminalWorkspaceView(ServerProfile profile)
+    public TerminalWorkspaceView(ServerProfile profile, string sessionMode = "panel")
     {
         InitializeComponent();
         _profile = profile.Clone();
-        _pane1 = new TerminalPaneView(_profile, "会话 1");
-        _pane2 = new TerminalPaneView(_profile, "会话 2");
-        _activePane = _pane1;
-        Pane1Host.Content = _pane1;
-        _pane1.Activated += () => SetActive(_pane1);
-        _pane2.Activated += () => SetActive(_pane2);
+        _suppressBackend = true;
+        BackendBox.SelectedIndex = sessionMode.Equals("ssh", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        _suppressBackend = false;
+        CreatePanes(BackendBox.SelectedIndex == 1 ? "ssh" : "panel");
         LoadQuickCommands();
         GotFocus += (_, _) => LoadQuickCommands();
         AppServices.Settings.SettingsChanged += _ => DispatcherQueue.TryEnqueue(() =>
@@ -35,6 +34,31 @@ public sealed partial class TerminalWorkspaceView : UserControl
             LoadQuickCommands();
         });
     }
+
+    private void CreatePanes(string mode)
+    {
+        _pane1?.DisposeResources();
+        _pane2?.DisposeResources();
+        _pane1 = new TerminalPaneView(_profile, "会话 1", mode);
+        _pane2 = new TerminalPaneView(_profile, "会话 2", mode);
+        _activePane = _pane1;
+        Pane1Host.Content = _pane1;
+        Pane2Host.Content = _pane2;
+        _pane1.Activated += () => SetActive(_pane1);
+        _pane2.Activated += () => SetActive(_pane2);
+        Pane2Host.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnBackendChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressBackend || !IsLoaded) return;
+        string mode = BackendBox.SelectedIndex == 1 ? "ssh" : "panel";
+        CreatePanes(mode);
+        UpdateLayoutForSplit();
+        _pane1.FocusInput();
+    }
+
+    private void OnFullScreenClick(object sender, RoutedEventArgs e) => App.MainWindowRef?.ToggleFullScreen();
 
     private void OnPanesGridLoaded(object sender, RoutedEventArgs e) => UpdateLayoutForSplit();
 
@@ -55,7 +79,7 @@ public sealed partial class TerminalWorkspaceView : UserControl
 
     private void OnSplitChanged(object sender, RoutedEventArgs e)
     {
-        if (_soloMode) return;
+        if (_soloMode || _pane1 == null) return;
         UpdateLayoutForSplit();
         DispatcherQueue.TryEnqueue(() =>
         {

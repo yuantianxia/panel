@@ -14,6 +14,7 @@ public static class AppServices
     public static AutoLoginService AutoLogin { get; private set; } = null!;
     public static UpdateService Update { get; private set; } = null!;
     public static SshConnectionService Ssh { get; private set; } = null!;
+    public static PanelSessionService PanelSession { get; private set; } = null!;
     public static FileConnectionManager FileConnections { get; private set; } = null!;
     public static SingleInstanceService SingleInstance { get; set; } = null!;
 
@@ -34,6 +35,7 @@ public static class AppServices
         AutoLogin = new AutoLoginService();
         Update = new UpdateService();
         Ssh = new SshConnectionService();
+        PanelSession = new PanelSessionService();
         FileConnections = new FileConnectionManager(Ssh);
 
         Ssh.HostKeyTrustedPersistAsync = (serverId, fingerprint) => Servers.UpdateHostKeyAsync(serverId, fingerprint);

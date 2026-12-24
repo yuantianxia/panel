@@ -22,26 +22,35 @@ public sealed class FileManagerViewModel : ObservableObject, IAsyncDisposable
         Profile = server.Clone();
         _ssh = AppServices.Ssh;
         SessionKey = Guid.NewGuid().ToString("N");
-        Mode = mode.ToLowerInvariant();
+        Mode = NormalizeMode(mode);
     }
+
+    private static string NormalizeMode(string? mode) => mode?.ToLowerInvariant() switch
+    {
+        "ftp" => "ftp",
+        "sftp" => "sftp",
+        _ => "panel"
+    };
 
     public string SessionKey { get; }
     public string ServerId { get; }
     public ServerProfile Profile { get; private set; }
     public string ServerName => Profile.EffectiveName;
 
-    private string _mode = "sftp";
+    private string _mode = "panel";
     public string Mode
     {
         get => _mode;
         set { if (SetProperty(ref _mode, value)) { OnPropertyChanged(nameof(ModeLabel)); OnPropertyChanged(nameof(ModeIndex)); } }
     }
 
-    public string ModeLabel => Mode == "ftp"
-        ? (Profile.Ftp.SslMode == 0 ? "FTP" : "FTPS")
-        : "SFTP";
+    public string ModeLabel => Mode == "panel"
+        ? "面板直通"
+        : Mode == "ftp"
+            ? (Profile.Ftp.SslMode == 0 ? "FTP" : "FTPS")
+            : "SFTP";
 
-    public int ModeIndex => Mode == "ftp" ? 1 : 0;
+    public int ModeIndex => Mode == "panel" ? 0 : Mode == "ftp" ? 2 : 1;
 
     private string _currentPath = "/";
     public string CurrentPath { get => _currentPath; set => SetProperty(ref _currentPath, value); }
@@ -381,8 +390,8 @@ public sealed class FileManagerViewModel : ObservableObject, IAsyncDisposable
 
     private static string Short(string msg)
     {
-        var clean = (msg ?? "未知错误").Replace('\n', ' ').Trim();
-        return clean.Length > 180 ? clean[..180] + "…" : clean;
+        var clean = (msg ?? "未知错误").Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return clean.Length > 600 ? clean[..600] + "…" : clean;
     }
 
     public async ValueTask DisposeAsync()

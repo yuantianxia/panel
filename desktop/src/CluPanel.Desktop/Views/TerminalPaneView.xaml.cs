@@ -12,7 +12,8 @@ namespace CluPanel.Desktop.Views;
 public sealed partial class TerminalPaneView : UserControl
 {
     private readonly ServerProfile _profile;
-    private TerminalSession? _session;
+    private readonly string _sessionMode;
+    private ITerminalSession? _session;
     private CoreWebView2Environment? _env;
     private bool _initSent;
     private bool _sessionStarted;
@@ -26,12 +27,15 @@ public sealed partial class TerminalPaneView : UserControl
     public string SessionStatus { get; private set; } = "初始化中";
     public bool IsRunning => _session?.IsConnected == true;
 
-    public TerminalPaneView() : this(new ServerProfile(), "SSH") { }
+    public string SessionMode => _sessionMode;
 
-    public TerminalPaneView(ServerProfile profile, string label)
+    public TerminalPaneView() : this(new ServerProfile(), "终端", "panel") { }
+
+    public TerminalPaneView(ServerProfile profile, string label, string sessionMode = "panel")
     {
         InitializeComponent();
         _profile = profile.Clone();
+        _sessionMode = string.Equals(sessionMode, "ssh", StringComparison.OrdinalIgnoreCase) ? "ssh" : "panel";
         PaneTitleText.Text = label;
         StatusTextBlock.Text = "启动终端…";
         TermWebView.Loaded += async (_, _) => await InitializeWebAsync();
@@ -50,6 +54,8 @@ public sealed partial class TerminalPaneView : UserControl
             var core = TermWebView.CoreWebView2;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "document.addEventListener('keydown',function(e){if(e.key==='F11'){e.preventDefault();window.chrome.webview.postMessage('clu-fullscreen');}else if(e.key==='Escape'){window.chrome.webview.postMessage('clu-esc');}},true);");
 
             var assetDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Terminal");
             core.SetVirtualHostNameToFolderMapping("terminal.local", assetDir, CoreWebView2HostResourceAccessKind.Allow);
@@ -74,6 +80,8 @@ public sealed partial class TerminalPaneView : UserControl
         string? raw = null;
         try { raw = args.TryGetWebMessageAsString(); } catch { }
         if (string.IsNullOrWhiteSpace(raw)) return;
+        if (raw == "clu-fullscreen") { DispatcherQueue.TryEnqueue(() => App.MainWindowRef?.ToggleFullScreen()); return; }
+        if (raw == "clu-esc") { DispatcherQueue.TryEnqueue(() => { if (App.MainWindowRef?.IsFullScreen == true) App.MainWindowRef.SetFullScreen(false); }); return; }
 
         JsonDocument doc;
         try { doc = JsonDocument.Parse(raw); } catch { return; }
@@ -176,7 +184,9 @@ public sealed partial class TerminalPaneView : UserControl
             if (_session == null)
             {
                 var fresh = AppServices.Servers.Get(_profile.Id) ?? _profile;
-                _session = new TerminalSession(fresh, AppServices.Ssh);
+                _session = _sessionMode == "ssh"
+                    ? new TerminalSession(fresh, AppServices.Ssh)
+                    : new PanelTerminalSession(fresh);
                 _session.DataReceived += bytes =>
                 {
                     var b64 = Convert.ToBase64String(bytes);
@@ -187,10 +197,15 @@ public sealed partial class TerminalPaneView : UserControl
                     DispatcherQueue.TryEnqueue(() => ApplyStatus(status));
                 };
             }
-            ApplyStatus("正在连接 SSH…");
-            WriteLocalLine($"正在连接 {_profile.EffectiveSshUser}@{_profile.EffectiveSshHost}:{_profile.EffectiveSshPort} …\r\n");
+            ErrorInfoBar.IsOpen = false;
+            ApplyStatus("正在连接…");
+            WriteLocalLine(_sessionMode == "ssh"
+                ? $"正在连接 SSH {_profile.EffectiveSshUser}@{_profile.EffectiveSshHost}:{_profile.EffectiveSshPort} …\r\n"
+                : $"正在通过面板会话（继承面板权限）连接本机终端 {_profile.DisplayHost} …\r\n");
             await _session.StartAsync(cols, rows);
             ApplyStatus(_session.StatusText);
+            if (!_session.IsConnected && _sessionMode == "ssh")
+                WriteLocalLine("\r\n\u001b[31m[" + _session.StatusText.Replace('\n', ' ') + "]\u001b[0m\r\n");
             TermWebView.Focus(FocusState.Programmatic);
         }
         catch (Exception ex)
@@ -208,6 +223,7 @@ public sealed partial class TerminalPaneView : UserControl
             await StartSessionAsync(_lastCols, _lastRows);
             return;
         }
+        ErrorInfoBar.IsOpen = false;
         try
         {
             WriteLocalLine("\r\n[正在重新连接…]\r\n");
@@ -224,12 +240,23 @@ public sealed partial class TerminalPaneView : UserControl
     private void ApplyStatus(string status)
     {
         SessionStatus = status;
-        StatusTextBlock.Text = status.Length > 90 ? status[..90] + "…" : status;
+        StatusTextBlock.Text = status.Length > 140 ? status[..140] + "…" : status;
+        ToolTipService.SetToolTip(StatusTextBlock, status);
         var lower = status.ToLowerInvariant();
         string color = "#94a3b8";
         if (_session?.IsConnected == true || lower.Contains("已连接") || lower.Contains("connected") && !lower.Contains("disconnect")) color = "#22c55e";
-        else if (lower.Contains("失败") || lower.Contains("断开") || lower.Contains("closed") || lower.Contains("error")) color = "#ef4444";
+        else if (lower.Contains("失败") || lower.Contains("断开") || lower.Contains("closed") || lower.Contains("error") || lower.Contains("会话退出")) color = "#ef4444";
         else if (lower.Contains("正在") || lower.Contains("连接")) color = "#f59e0b";
+        if (color == "#ef4444" && status != "已断开")
+        {
+            ErrorInfoBar.Title = _sessionMode == "panel" ? "面板终端无法调用（已继承面板权限）" : "SSH 直连失败";
+            ErrorInfoBar.Message = status;
+            ErrorInfoBar.IsOpen = true;
+        }
+        else if (color == "#22c55e")
+        {
+            ErrorInfoBar.IsOpen = false;
+        }
         StatusDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, Convert.ToByte(color.Substring(1, 2), 16), Convert.ToByte(color.Substring(3, 2), 16), Convert.ToByte(color.Substring(5, 2), 16)));
     }
 
@@ -265,7 +292,15 @@ public sealed partial class TerminalPaneView : UserControl
 
     public void SendInput(string text) => _session?.WriteInput(text);
 
-    public void Disconnect() => _session?.Disconnect();
+    public void Disconnect()
+    {
+        _session?.Disconnect();
+        ErrorInfoBar.IsOpen = false;
+    }
+
+    private async void OnPaneReconnectClick(object sender, RoutedEventArgs e) => await ReconnectAsync();
+    private void OnPaneFullScreenClick(object sender, RoutedEventArgs e) => App.MainWindowRef?.ToggleFullScreen();
+    private async void OnRetryErrorClick(object sender, RoutedEventArgs e) => await ReconnectAsync();
 
     public void DisposeResources()
     {

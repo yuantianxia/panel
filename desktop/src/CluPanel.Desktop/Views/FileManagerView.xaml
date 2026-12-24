@@ -6,17 +6,20 @@
     xmlns:models="using:CluPanel.Desktop.Models"
     xmlns:vm="using:CluPanel.Desktop.ViewModels">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="10" Padding="16"
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10" Padding="16"
         Background="{ThemeResource AppWindowBackgroundBrush}"
         AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
 
     <!-- 第 1 行：模式、导航与面包屑 -->
     <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="10,8">
       <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
-        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="96" MinHeight="32"
-                  VerticalAlignment="Center" SelectionChanged="OnModeChanged">
-          <ComboBoxItem Content="SFTP" />
-          <ComboBoxItem Content="FTP" />
+        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="132" MinHeight="32"
+                  VerticalAlignment="Center" SelectionChanged="OnModeChanged"
+                  AutomationProperties.Name="文件管理模式"
+                  ToolTipService.ToolTip="面板直通：直接继承面板登录权限管理面板主机文件，无需 FTP/SSH 凭据；也可切换 SFTP / FTP 直连">
+          <ComboBoxItem Content="面板直通" />
+          <ComboBoxItem Content="SFTP 直连" />
+          <ComboBoxItem Content="FTP 直连" />
         </ComboBox>
 
         <Button Grid.Column="1" Style="{StaticResource IconButton}" Click="OnUpClick"
@@ -59,8 +62,10 @@
       </Grid>
     </Border>
 
+    <InfoBar x:Name="ErrorBar" Grid.Row="1" Severity="Error" IsOpen="False" IsClosable="True" Title="文件操作失败" />
+
     <!-- 第 2 行：路径跳转、筛选与远程搜索 -->
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,200,180,Auto,Auto,Auto" ColumnSpacing="8">
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto,200,180,Auto,Auto,Auto" ColumnSpacing="8">
       <TextBox Grid.Column="0" x:Name="AddressBox" Text="{Binding AddressInput, Mode=TwoWay}"
                PlaceholderText="输入远端路径后回车跳转" KeyDown="OnAddressKeyDown" MinHeight="32" />
       <Button Grid.Column="1" Content="跳转" Click="OnGoClick" Style="{StaticResource SecondaryButton}" />
@@ -78,7 +83,7 @@
     </Grid>
 
     <!-- 第 3 行：文件操作工具条 -->
-    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="10,8">
+    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="10,8">
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
           <Button Click="OnUploadFilesClick" Style="{StaticResource PrimaryButton}">
@@ -106,7 +111,7 @@
     </Border>
 
     <!-- 文件表格卡片 -->
-    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="0">
+    <Border Grid.Row="4" Style="{StaticResource CardBorder}" Padding="0">
       <Grid RowDefinitions="Auto,*">
         <Border Grid.Row="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="12,12,0,0"
                 BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1">
@@ -164,7 +169,7 @@
     </Border>
 
     <!-- 底部状态栏 -->
-    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Padding="4,0">
+    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" Padding="4,0">
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16">
         <TextBlock Text="{Binding StatusText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
         <TextBlock Text="{Binding SearchStatusText}" FontSize="12" FontWeight="Medium"

@@ -31,6 +31,11 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _toastTimer;
     private bool _exiting;
     private bool _hidingToTray;
+    private bool _isFullScreen;
+    private bool _sidebarBeforeFullScreen = true;
+
+    public bool IsFullScreen => _isFullScreen;
+    public event Action<bool>? FullScreenChanged;
 
     public MainWindow()
     {
@@ -62,6 +67,32 @@ public sealed partial class MainWindow : Window
         InitTray();
         InitWindowState();
         InitToastTimer();
+
+        AppServices.PanelSession.TryGetBrowserCookiesAsync = async profile =>
+        {
+            var tab = FindOpenPanelTab(profile);
+            return tab != null ? await tab.ReadSessionCookiesAsync() : ("", "");
+        };
+        AppServices.PanelSession.BrowserSessionSyncAsync = async (profile, token) =>
+        {
+            var tab = FindOpenPanelTab(profile);
+            if (tab != null) await tab.ApplySessionCookieAsync(token);
+        };
+
+        WorkspaceTabView.Loaded += (_, _) => { if (_isFullScreen) SetTabStripVisibility(Visibility.Collapsed); };
+        RootGrid.KeyDown += (_, e) =>
+        {
+            if (e.Key == Windows.System.VirtualKey.F11)
+            {
+                ToggleFullScreen();
+                e.Handled = true;
+            }
+            else if (e.Key == Windows.System.VirtualKey.Escape && _isFullScreen)
+            {
+                SetFullScreen(false);
+                e.Handled = true;
+            }
+        };
 
         AppServices.Transfers.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() => UpdateTransferBadge(count));
         UpdateTransferBadge(AppServices.Transfers.Items.Count(x => x.IsActive));
@@ -462,7 +493,7 @@ public sealed partial class MainWindow : Window
         AppServices.Settings.Update(s => s.LastOpenedServerId = serverId);
     }
 
-    public async Task OpenSshAsync(string serverId)
+    public async Task OpenSshAsync(string serverId, string sessionMode = "panel")
     {
         try
         {
@@ -470,7 +501,7 @@ public sealed partial class MainWindow : Window
             if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
             var profile = AppServices.Servers.Get(serverId);
             if (profile == null) return;
-            var view = new TerminalWorkspaceView(profile);
+            var view = new TerminalWorkspaceView(profile, sessionMode);
             var item = CreateTab($"终端 · {profile.EffectiveName}", view, "CommandPrompt", "ssh:" + serverId);
             RegisterCanonical(key, item, () => { view.DisposeResources(); return Task.CompletedTask; }, serverId);
         }
@@ -482,18 +513,18 @@ public sealed partial class MainWindow : Window
         await Task.CompletedTask;
     }
 
-    public async Task OpenFileAsync(string serverId, string mode = "sftp")
+    public async Task OpenFileAsync(string serverId, string mode = "panel")
     {
         try
         {
-            mode = mode.ToLowerInvariant() == "ftp" ? "ftp" : "sftp";
+            mode = mode.ToLowerInvariant() switch { "ftp" => "ftp", "sftp" => "sftp", _ => "panel" };
             string key = "file:" + mode + ":" + serverId;
             if (FindCanonical(key) is { } existing) { WorkspaceTabView.SelectedItem = existing; return; }
             var profile = AppServices.Servers.Get(serverId);
             if (profile == null) return;
             var view = new FileManagerView(profile, mode);
-            string label = mode == "ftp" ? "FTP" : "文件";
-            var item = CreateTab($"{label} · {profile.EffectiveName}", view, "FolderOpen", key);
+            string label = mode == "ftp" ? "FTP" : mode == "sftp" ? "SFTP" : "文件";
+            var item = CreateTab($"{label} · {profile.EffectiveName}", view, "Folder", key);
             RegisterCanonical(key, item, view.DisposeResourcesAsync, serverId);
         }
         catch (Exception ex)
@@ -503,6 +534,83 @@ public sealed partial class MainWindow : Window
         }
         await Task.CompletedTask;
     }
+
+    public void ToggleFullScreen() => SetFullScreen(!_isFullScreen);
+
+    public void SetFullScreen(bool fullScreen)
+    {
+        if (_isFullScreen == fullScreen) return;
+        try
+        {
+            if (fullScreen)
+            {
+                _sidebarBeforeFullScreen = SidebarPanel.Visibility == Visibility.Visible;
+                AppTitleBar.Visibility = Visibility.Collapsed;
+                SidebarPanel.Visibility = Visibility.Collapsed;
+                SetTabStripVisibility(Visibility.Collapsed);
+                WorkspaceTabView.Margin = new Thickness(0);
+                ExtendsContentIntoTitleBar = false;
+                _appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+                ExitFullScreenButton.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ExtendsContentIntoTitleBar = true;
+                _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+                SetTitleBar(AppTitleBar);
+                AppTitleBar.Visibility = Visibility.Visible;
+                SidebarPanel.Visibility = _sidebarBeforeFullScreen ? Visibility.Visible : Visibility.Collapsed;
+                SetTabStripVisibility(Visibility.Visible);
+                WorkspaceTabView.Margin = new Thickness(8, 2, 8, 0);
+                ExitFullScreenButton.Visibility = Visibility.Collapsed;
+            }
+
+            _isFullScreen = fullScreen;
+            FullScreenTitleIcon.Glyph = fullScreen ? "\uE73F" : "\uE740";
+            foreach (var t in WorkspaceTabView.TabItems.OfType<TabViewItem>())
+                if (t.Content is PanelTabView pv) pv.RefreshFullScreenButton();
+            FullScreenChanged?.Invoke(fullScreen);
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            ShowToast("切换全屏失败：" + ex.Message, true);
+        }
+    }
+
+    private void SetTabStripVisibility(Visibility visibility)
+    {
+        var part = FindNamedDescendant(WorkspaceTabView, "TabContainerGrid");
+        if (part != null) part.Visibility = visibility;
+    }
+
+    private static FrameworkElement? FindNamedDescendant(DependencyObject root, string name)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Name == name) return fe;
+            var found = FindNamedDescendant(child, name);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private PanelTabView? FindOpenPanelTab(ServerProfile profile)
+    {
+        foreach (var item in WorkspaceTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (item.Content is not PanelTabView pv) continue;
+            if (pv.Profile.Id == profile.Id ||
+                pv.Profile.Host.Equals(profile.Host, StringComparison.OrdinalIgnoreCase))
+                return pv;
+        }
+        return null;
+    }
+
+    private void OnFullScreenTitleClick(object sender, RoutedEventArgs e) => ToggleFullScreen();
+    private void OnExitFullScreenClick(object sender, RoutedEventArgs e) => SetFullScreen(false);
 
     public void OpenTransfersTab()
     {
@@ -530,7 +638,7 @@ public sealed partial class MainWindow : Window
 
         if (!skipConfirm && AppServices.Settings.Current.ConfirmOnTerminalClose && item.Tag is string tag && tag.StartsWith("ssh:", StringComparison.Ordinal))
         {
-            var ok = await NativeDialogs.ConfirmAsync(RootGrid.XamlRoot, "关闭 SSH 终端", "该标签包含 SSH 终端会话，关闭后远程会话将断开。确定关闭？", "关闭终端", "取消");
+            var ok = await NativeDialogs.ConfirmAsync(RootGrid.XamlRoot, "关闭终端", "该标签包含终端会话，关闭后远程会话将断开。确定关闭？", "关闭终端", "取消");
             if (!ok) return;
         }
 
@@ -599,7 +707,7 @@ public sealed partial class MainWindow : Window
 
     private void OnSidebarFileButtonClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string id }) _ = OpenFileAsync(id, "sftp");
+        if (sender is FrameworkElement { Tag: string id }) _ = OpenFileAsync(id, "panel");
     }
 
     private void OnSidebarServerRightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -622,9 +730,10 @@ public sealed partial class MainWindow : Window
         }
         Add("打开面板", () => _ = OpenPanelAsync(vm.Id));
         Add("新标签再开一个面板", () => _ = OpenPanelAsync(vm.Id, forceNew: true));
-        Add("SSH 终端", () => _ = OpenSshAsync(vm.Id));
-        Add("文件管理（SFTP）", () => _ = OpenFileAsync(vm.Id, "sftp"));
-        Add("文件管理（FTP）", () => _ = OpenFileAsync(vm.Id, "ftp"));
+        Add("终端（继承面板权限）", () => _ = OpenSshAsync(vm.Id));
+        Add("文件管理（面板直通·继承权限）", () => _ = OpenFileAsync(vm.Id, "panel"));
+        Add("文件管理（SFTP 直连）", () => _ = OpenFileAsync(vm.Id, "sftp"));
+        Add("文件管理（FTP 直连）", () => _ = OpenFileAsync(vm.Id, "ftp"));
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("测试面板连接", () => _ = ViewModel.ProbeServerAsync(vm.Id));
         Add("编辑配置", () => _ = EditServerAsync(vm.Id));

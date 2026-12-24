@@ -5,22 +5,41 @@
 
   <Border CornerRadius="8" BorderBrush="{ThemeResource AppTerminalHeaderBorderBrush}" BorderThickness="1"
           Background="{ThemeResource AppTerminalBackgroundBrush}">
-    <Grid RowDefinitions="Auto,*">
+    <Grid RowDefinitions="Auto,Auto,*">
 
       <Border Grid.Row="0" Background="{ThemeResource AppTerminalHeaderBrush}"
               BorderBrush="{ThemeResource AppTerminalHeaderBorderBrush}" BorderThickness="0,0,0,1"
               CornerRadius="7,7,0,0" Padding="12,8">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Ellipse x:Name="StatusDot" Width="8" Height="8" VerticalAlignment="Center" Fill="#94a3b8" />
-          <TextBlock x:Name="PaneTitleText" Text="SSH 会话" FontSize="12" FontWeight="SemiBold"
-                     Foreground="{ThemeResource AppTerminalTitleBrush}" Margin="8,0,10,0" VerticalAlignment="Center" />
-          <TextBlock x:Name="StatusTextBlock" Text="初始化中" FontSize="11"
-                     Foreground="{ThemeResource AppTerminalSubtleBrush}" VerticalAlignment="Center"
-                     TextTrimming="CharacterEllipsis" MaxWidth="400" />
-        </StackPanel>
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse x:Name="StatusDot" Width="8" Height="8" VerticalAlignment="Center" Fill="#94a3b8" />
+            <TextBlock x:Name="PaneTitleText" Text="终端会话" FontSize="12" FontWeight="SemiBold"
+                       Foreground="{ThemeResource AppTerminalTitleBrush}" Margin="8,0,10,0" VerticalAlignment="Center" />
+            <TextBlock x:Name="StatusTextBlock" Text="初始化中" FontSize="11"
+                       Foreground="{ThemeResource AppTerminalSubtleBrush}" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" MaxWidth="520" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="8,0,0,0">
+            <Button Content="重连" Style="{StaticResource CompactButton}" MinHeight="26" Padding="10,0" FontSize="11"
+                    Click="OnPaneReconnectClick" AutomationProperties.Name="重连当前终端"
+                    ToolTipService.ToolTip="重新连接当前终端" />
+            <Button Style="{StaticResource CompactButton}" MinWidth="30" MinHeight="26" Padding="0"
+                    Click="OnPaneFullScreenClick" AutomationProperties.Name="全屏隐藏标签栏"
+                    ToolTipService.ToolTip="全屏并隐藏标签栏（F11）">
+              <FontIcon Glyph="&#xE740;" FontSize="12" />
+            </Button>
+          </StackPanel>
+        </Grid>
       </Border>
 
-      <Grid Grid.Row="1">
+      <InfoBar x:Name="ErrorInfoBar" Grid.Row="1" Severity="Error" IsOpen="False" IsClosable="True"
+               Title="终端无法调用" Margin="8,8,8,0">
+        <InfoBar.ActionButton>
+          <Button Content="重试连接" Click="OnRetryErrorClick" />
+        </InfoBar.ActionButton>
+      </InfoBar>
+
+      <Grid Grid.Row="2">
         <WebView2 x:Name="TermWebView" DefaultBackgroundColor="#0f172a" />
       </Grid>
 

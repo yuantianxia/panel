@@ -69,6 +69,7 @@ public sealed partial class HomeView : UserControl
 
     private void OnOpenPanelClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) OpenPanelRequested?.Invoke(id); }
     private void OnOpenSshClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) OpenSshRequested?.Invoke(id); }
+    private void OnOpenPanelFileClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) OpenFileRequested?.Invoke(id, "panel"); }
     private void OnOpenSftpClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) OpenFileRequested?.Invoke(id, "sftp"); }
     private void OnOpenFtpClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) OpenFileRequested?.Invoke(id, "ftp"); }
     private void OnEditClick(object sender, RoutedEventArgs e) { var id = IdOf(sender); if (id.Length > 0) EditServerRequested?.Invoke(id); }

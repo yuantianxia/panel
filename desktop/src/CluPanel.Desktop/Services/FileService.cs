@@ -672,9 +672,11 @@ public sealed class FtpFileSystem : RemoteFileSystemBase
 public static class FileSystemFactory
 {
     public static IRemoteFileSystem Create(ServerProfile profile, string mode, SshConnectionService sshService) =>
-        mode.Equals("ftp", StringComparison.OrdinalIgnoreCase)
-            ? new FtpFileSystem(profile.Clone())
-            : new SftpFileSystem(profile.Clone(), sshService);
+        mode.Equals("panel", StringComparison.OrdinalIgnoreCase)
+            ? new PanelFileSystem(profile.Clone())
+            : mode.Equals("ftp", StringComparison.OrdinalIgnoreCase)
+                ? new FtpFileSystem(profile.Clone())
+                : new SftpFileSystem(profile.Clone(), sshService);
 }
 
 internal sealed class ProgressReadStream : Stream

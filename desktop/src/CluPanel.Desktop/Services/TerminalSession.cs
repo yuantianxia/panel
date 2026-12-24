@@ -4,7 +4,21 @@ using Renci.SshNet;
 
 namespace CluPanel.Desktop.Services;
 
-public sealed class TerminalSession : IAsyncDisposable, IDisposable
+public interface ITerminalSession : IAsyncDisposable, IDisposable
+{
+    bool IsConnected { get; }
+    string StatusText { get; }
+    event Action<byte[]>? DataReceived;
+    event Action<string>? StateChanged;
+    Task StartAsync(uint cols = 80, uint rows = 24, CancellationToken ct = default);
+    Task ReconnectAsync(uint cols = 80, uint rows = 24);
+    void WriteInput(string text);
+    void WriteBytes(byte[] bytes);
+    void Resize(uint cols, uint rows);
+    void Disconnect();
+}
+
+public sealed class TerminalSession : ITerminalSession
 {
     private readonly ServerProfile _profile;
     private readonly SshConnectionService _sshService;

@@ -16,7 +16,7 @@ public sealed partial class FileManagerView : UserControl
     private bool _suppressMode;
     private bool _opened;
 
-    public FileManagerView() : this(new ServerProfile(), "sftp") { }
+    public FileManagerView() : this(new ServerProfile(), "panel") { }
 
     public FileManagerView(ServerProfile profile, string mode)
     {
@@ -30,10 +30,14 @@ public sealed partial class FileManagerView : UserControl
 
         ViewModel.ErrorOccurred += msg => DispatcherQueue.TryEnqueue(() =>
         {
+            ErrorBar.Title = ViewModel.Mode == "panel" ? "面板直通操作失败（继承面板角色权限）" : "文件操作失败";
+            ErrorBar.Message = msg;
+            ErrorBar.IsOpen = true;
             App.MainWindowRef?.ShowToast(msg, true);
         });
         ViewModel.InfoMessage += msg => DispatcherQueue.TryEnqueue(() =>
         {
+            ErrorBar.IsOpen = false;
             App.MainWindowRef?.ShowToast(msg);
         });
         ViewModel.PropertyChanged += OnVmPropertyChanged;
@@ -52,6 +56,7 @@ public sealed partial class FileManagerView : UserControl
             {
                 LoadingRing.IsActive = ViewModel.IsLoading;
                 LoadingRing.Visibility = ViewModel.IsLoading ? Visibility.Visible : Visibility.Collapsed;
+                if (ViewModel.IsLoading) ErrorBar.IsOpen = false;
             });
         if (e.PropertyName is nameof(FileManagerViewModel.IsSearchMode) or "")
             DispatcherQueue.TryEnqueue(() => ExitSearchButton.Visibility = ViewModel.IsSearchMode ? Visibility.Visible : Visibility.Collapsed);
@@ -80,7 +85,8 @@ public sealed partial class FileManagerView : UserControl
     private async void OnModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressMode || ViewModel == null) return;
-        await ViewModel.SwitchModeAsync(ModeBox.SelectedIndex == 1 ? "ftp" : "sftp");
+        string mode = ModeBox.SelectedIndex switch { 1 => "sftp", 2 => "ftp", _ => "panel" };
+        await ViewModel.SwitchModeAsync(mode);
     }
 
     private void OnUpClick(object sender, RoutedEventArgs e) => _ = ViewModel.GoUpAsync();

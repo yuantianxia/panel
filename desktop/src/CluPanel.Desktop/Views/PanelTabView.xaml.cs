@@ -17,6 +17,8 @@ public sealed partial class PanelTabView : UserControl
     private bool _disposed;
     public event Action<string>? DuplicateRequested;
 
+    public ServerProfile Profile => _profile;
+
     public PanelTabView() : this(new ServerProfile()) { }
 
     public PanelTabView(ServerProfile profile)
@@ -25,6 +27,56 @@ public sealed partial class PanelTabView : UserControl
         _profile = profile.Clone();
         PanelWebView.Loaded += async (_, _) => { if (!_initialized && !_initializing) await EnsureInitializedAsync(); };
         Unloaded += (_, _) => { /* 切换标签保留实例，不销毁 WebView2 */ };
+        Loaded += (_, _) => RefreshFullScreenButton();
+    }
+
+    public void RefreshFullScreenButton()
+    {
+        bool fs = App.MainWindowRef?.IsFullScreen == true;
+        FullScreenIcon.Glyph = fs ? "\uE73F" : "\uE740";
+        ToolTipService.SetToolTip(FullScreenButton, fs ? "退出全屏并恢复标签栏（F11 / Esc）" : "全屏并隐藏标签栏（F11，Esc 或右上角按钮退出）");
+    }
+
+    private void OnFullScreenClick(object sender, RoutedEventArgs e) => App.MainWindowRef?.ToggleFullScreen();
+
+    public async Task<(string SessionToken, string EntranceToken)> ReadSessionCookiesAsync()
+    {
+        try
+        {
+            if (!_initialized) await EnsureInitializedAsync();
+            var core = PanelWebView.CoreWebView2;
+            if (core == null) return ("", "");
+            string origin = _profile.PanelUri?.GetLeftPart(UriPartial.Authority) ?? _profile.Host;
+            var cookies = await core.CookieManager.GetCookiesAsync(origin + "/");
+            string sess = "", ent = "";
+            foreach (var c in cookies)
+            {
+                if (c.Name.Equals("wm_session", StringComparison.Ordinal)) sess = c.Value;
+                else if (c.Name.Equals("wm_entrance", StringComparison.Ordinal)) ent = c.Value;
+            }
+            return (sess, ent);
+        }
+        catch
+        {
+            return ("", "");
+        }
+    }
+
+    public async Task ApplySessionCookieAsync(string sessionToken)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(sessionToken)) return;
+            if (!_initialized) await EnsureInitializedAsync();
+            var core = PanelWebView.CoreWebView2;
+            if (core == null) return;
+            string host = _profile.PanelUri?.Host ?? new Uri(_profile.PanelUrl).Host;
+            var cm = core.CookieManager;
+            cm.AddOrUpdateCookie(cm.CreateCookie("wm_session", sessionToken, host, "/"));
+            if (!string.IsNullOrWhiteSpace(_profile.Entrance))
+                cm.AddOrUpdateCookie(cm.CreateCookie("wm_entrance", _profile.Entrance.Trim('/'), host, "/"));
+        }
+        catch (Exception ex) { App.LogError(ex); }
     }
 
     private async Task EnsureInitializedAsync()
@@ -89,6 +141,20 @@ public sealed partial class PanelTabView : UserControl
             var script = AppServices.AutoLogin.BuildInjectionScript(_profile.Host, _profile.PlainBindKey, _profile.Username, _profile.PlainPassword);
             if (!string.IsNullOrWhiteSpace(script))
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(
+                "document.addEventListener('keydown',function(e){" +
+                "if(e.key==='F11'){e.preventDefault();window.chrome.webview.postMessage('clu-toggle-fullscreen');}" +
+                "else if(e.key==='Escape'){window.chrome.webview.postMessage('clu-esc-key');}" +
+                "},true);");
+            core.WebMessageReceived += (_, args) =>
+            {
+                string msg;
+                try { msg = args.TryGetWebMessageAsString(); } catch { return; }
+                if (msg == "clu-toggle-fullscreen")
+                    DispatcherQueue.TryEnqueue(() => App.MainWindowRef?.ToggleFullScreen());
+                else if (msg == "clu-esc-key" && App.MainWindowRef?.IsFullScreen == true)
+                    DispatcherQueue.TryEnqueue(() => App.MainWindowRef?.SetFullScreen(false));
+            };
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = true;
 

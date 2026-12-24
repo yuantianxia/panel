@@ -10,6 +10,13 @@
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
 
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <ComboBox x:Name="BackendBox" SelectedIndex="0" MinWidth="176" MinHeight="30" FontSize="12"
+                    VerticalAlignment="Center" SelectionChanged="OnBackendChanged"
+                    AutomationProperties.Name="终端连接方式"
+                    ToolTipService.ToolTip="面板终端：直接继承面板登录角色权限，无需配置 SSH 密码；SSH 直连：使用本机 SSH 账号密码/密钥连接">
+            <ComboBoxItem Content="面板终端（继承权限）" />
+            <ComboBoxItem Content="SSH 直连" />
+          </ComboBox>
           <ToggleButton x:Name="SplitToggle" Checked="OnSplitChanged" Unchecked="OnSplitChanged"
                         MinHeight="30" Padding="10,0" FontSize="12" VerticalAlignment="Center"
                         ToolTipService.ToolTip="切换左右双窗格分屏">
@@ -20,7 +27,7 @@
           <Button Content="重连" Click="OnReconnectClick" Style="{StaticResource CompactButton}"
                   ToolTipService.ToolTip="重新连接当前激活窗格" />
           <Button Content="断开" Click="OnDisconnectClick" Style="{StaticResource GhostButton}"
-                  ToolTipService.ToolTip="断开当前激活窗格的 SSH 连接" />
+                  ToolTipService.ToolTip="断开当前激活窗格的终端连接" />
           <Button Content="清屏" Click="OnClearClick" Style="{StaticResource GhostButton}"
                   ToolTipService.ToolTip="清空当前终端屏幕" />
           <StackPanel Orientation="Horizontal" Spacing="2" Margin="4,0,0,0">
@@ -31,6 +38,9 @@
           </StackPanel>
           <Button Content="专注单窗格" Click="OnFocusModeClick" Style="{StaticResource GhostButton}" Margin="4,0,0,0"
                   ToolTipService.ToolTip="仅显示当前激活窗格（再次点击恢复）" />
+          <Button Content="全屏" Click="OnFullScreenClick" Style="{StaticResource GhostButton}" Margin="4,0,0,0"
+                  AutomationProperties.Name="终端工作区全屏"
+                  ToolTipService.ToolTip="全屏并隐藏标签栏（F11，Esc 退出）" />
         </StackPanel>
 
         <TextBlock Grid.Column="1" Text="Ctrl+Shift+C 复制 · Ctrl+Shift+V 粘贴" Style="{StaticResource CaptionText}"
