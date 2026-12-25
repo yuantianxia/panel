@@ -1,0 +1,9 @@
+{
+    "version":  "3.0.2",
+    "notes":  "CluPanel 桌面端 3.0.2（CNB Windows 构建，x64 自包含）",
+    "release_url":  "https://cnb.cool/hanyuxin/panel/-/releases/desktop-v3.0.2",
+    "download_url":  "https://cnb.cool/hanyuxin/panel/-/releases/download/desktop-v3.0.2/CluPanel-Desktop-Setup-3.0.2.exe",
+    "sha256":  "adb1bfb9cc62664e63e4ca673577382f4beccd0f1ffee3cbb1f9823137330c12",
+    "zip_url":  "https://cnb.cool/hanyuxin/panel/-/releases/download/desktop-v3.0.2/CluPanel.Desktop-win-x64.zip",
+    "zip_sha256":  "d03ce015bc522e0d2eadb67f7dae5e44992c3a2b371970f4f1c371bc4b331652"
+}
