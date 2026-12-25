@@ -14,6 +14,9 @@
 # - Windows.auto_tag / desktop-vX.Y.Z tag_push：
 #   自动或手动生成 desktop-vX.Y.Z 标签 → 构建 + 发布 Release + 回写更新清单。
 #   非 desktop-v* 标签（含 panel-v*）直接跳过，不抢占面板 latest 指针。
+# 无 windows 自托管节点时的 PR 处理：Windows.pull_request 单独配置为云端跳过，
+# 让状态检查通过；接入自检通过后把 desktop-pr-verify 切回 *desktop-verify-pipeline 即可真构建。
+# 自检事件 api_trigger_desktop_runner_check 在云端检查 runner 标签，命中 windows 节点才算就绪。
 
 .desktop-windows-runner: &desktop-windows-runner
   namespace: group
@@ -50,6 +53,28 @@
   cd "$CNB_BUILD_WORKSPACE"
   python3 scripts/publish-desktop-release.py "$CNB_BRANCH"
 
+.desktop-pr-skip-pipeline: &desktop-pr-skip-pipeline
+  name: desktop-verify
+  stages:
+    - name: skip-no-windows-runner
+      image: python:3.13
+      script: |
+        echo "skip: 当前组织无 windows 自托管 Runner（namespace: group, tags: [windows]），PR 门禁待节点接入后恢复 WinUI 3 真构建"
+
+.desktop-runner-check-pipeline: &desktop-runner-check-pipeline
+  name: desktop-runner-check
+  stages:
+    - name: check-windows-runner
+      image: python:3.13
+      script: |
+        set -eu
+        echo "Runner IP: ${CNB_RUNNER_IP:-}"
+        echo "Runner Version: ${CNB_RUNNER_VERSION:-}"
+        case "$CNB_RUNNER_VERSION" in
+          *windows*) echo "✓ 命中 Windows 自托管 Runner" ;;
+          *) echo "✗ 当前为云端 Linux Runner，缺少 windows 自托管节点（namespace: group, tags: [windows]）"; exit 1 ;;
+        esac
+
 .desktop-release-pipeline: &desktop-release-pipeline
   name: desktop-release
   stages:
@@ -71,7 +96,7 @@ Windows:
   push:
     desktop-verify: *desktop-verify-pipeline
   pull_request:
-    desktop-pr-verify: *desktop-verify-pipeline
+    desktop-pr-verify: *desktop-pr-skip-pipeline
   web_trigger_desktop_build: *desktop-verify-pipeline
   auto_tag:
     - name: desktop-auto-tag
@@ -87,6 +112,8 @@ Windows:
       script: echo "$NEW_TAG"
 
 $:
+  api_trigger_desktop_runner_check:
+    - <<: *desktop-runner-check-pipeline
   api_trigger_desktop_release_test:
     desktop-release-test:
       name: desktop-release-test
