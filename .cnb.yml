@@ -73,6 +73,20 @@ Windows:
   pull_request:
     desktop-pr-verify: *desktop-verify-pipeline
   web_trigger_desktop_build: *desktop-verify-pipeline
+  auto_tag:
+    - name: desktop-auto-tag
+      image: cnbcool/git-auto-tag:latest
+      settings:
+        tagFormat: 'desktop-v\${version}'
+        branch: $CNB_BRANCH
+        repoUrlHttps: $CNB_REPO_URL_HTTPS
+        releaseRules: $RELEASE_RULES
+      exports:
+        tag: NEW_TAG
+    - name: show-generated-tag
+      script: echo "$NEW_TAG"
+
+$:
   api_trigger_desktop_release_test:
     desktop-release-test:
       name: desktop-release-test
@@ -88,20 +102,6 @@ Windows:
             set -eu
             cd "$CNB_BUILD_WORKSPACE"
             python3 scripts/publish-desktop-release.py "desktop-v${DESKTOP_BUILD_VERSION:-3.0.1}"
-  auto_tag:
-    - name: desktop-auto-tag
-      image: cnbcool/git-auto-tag:latest
-      settings:
-        tagFormat: 'desktop-v\${version}'
-        branch: $CNB_BRANCH
-        repoUrlHttps: $CNB_REPO_URL_HTTPS
-        releaseRules: $RELEASE_RULES
-      exports:
-        tag: NEW_TAG
-    - name: show-generated-tag
-      script: echo "$NEW_TAG"
-
-$:
   # tag_push 支持精确名、glob 与 $ 兜底；desktop-v* 走发布，其余标签直接跳过。
   'desktop-v*':
     tag_push:
