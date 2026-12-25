@@ -1,48 +1,149 @@
-# Windows 分支 CNB 流水线（仅作用于 Windows 分支，不影响 main 的 go-gate / frontend-gate）。
-# WinUI 3 需要 Windows 宿主 + Windows SDK 10.0.26100 + .NET 8 SDK + Inno Setup 6，
-# 因此指定根组织自托管 Windows 构建节点（namespace: group，宿主机 PowerShell 直跑、免 Docker）。
-# 发版：在 Windows 分支提交上打 desktop-vX.Y.Z 标签并推送，自动测试/打包/上传 Release/回写更新清单。
+# Windows 制品流水线（仅作用于 Windows 分支，不影响 main 的面板流水线）。
+# 参考 NSCJ-PD/OciMule-python 的「构建 Windows exe → 发布 Release」模式：
+#   构建产物全部由流水线产出，不本地上传；发布脚本经 CNB API 创建/更新 Release、
+#   打包 zip 与 .sha256 校验码、清理非目标附件、校验线上附件注册结果。
+# 与 OciMule-python 的差异：本项目 WinUI 3 依赖 Windows 宿主（XAML / resources.pri /
+#   Inno Setup），不能用 Linux + wine 交叉编译，故构建阶段走根组织自托管 Windows
+#   构建节点（namespace: group, tags: [windows]，宿主机 PowerShell 直跑、免 Docker）；
+#   发布阶段沿用云端 Linux 容器（python:3.13，同参考仓库），由 CNB_TOKEN 鉴权上传。
+# 一次性接入 Windows 构建机见 desktop/README.md「一次性接入 Windows 构建机」。
+#
+# 事件与触发：
+# - Windows.push / Windows.pull_request / web_trigger_desktop_build：
+#   测试 + 构建 zip/安装包（不发布）。
+# - Windows.auto_tag / desktop-vX.Y.Z tag_push：
+#   自动或手动生成 desktop-vX.Y.Z 标签 → 构建 + 发布 Release + 回写更新清单。
+#   非 desktop-v* 标签（含 panel-v*）直接跳过，不抢占面板 latest 指针。
+# 无 windows 自托管节点时的 PR 处理：Windows.pull_request 单独配置为云端跳过，
+# 让状态检查通过；接入自检通过后把 desktop-pr-verify 切回 *desktop-verify-pipeline 即可真构建。
+# 自检事件 api_trigger_desktop_runner_check 在云端检查 runner 标签，命中 windows 节点才算就绪。
+
+.desktop-windows-runner: &desktop-windows-runner
+  namespace: group
+  tags:
+    - windows
+
+.desktop-ci-script: &desktop-ci-script |
+  $ErrorActionPreference = 'Stop'
+  if (-not $env:CNB_BUILD_WORKSPACE) { throw '缺少 CNB_BUILD_WORKSPACE' }
+  Set-Location $env:CNB_BUILD_WORKSPACE
+  $tag = $env:CNB_BRANCH
+  $version = ''
+  $installer = $false
+  if ($tag -match '^desktop-v(\d+\.\d+\.\d+)$') {
+    $version = $Matches[1]
+    $installer = $true
+  }
+  if (-not $version -and $env:CNB_EVENT -like 'api_trigger*' -and $env:DESKTOP_BUILD_VERSION -match '^\d+\.\d+\.\d+$') {
+    $version = $env:DESKTOP_BUILD_VERSION
+    $installer = $true
+  }
+  $ciArgs = @()
+  if ($installer) { $ciArgs += '-Installer' }
+  if ($version) { $ciArgs += @('-Version', $version) }
+  if ($ciArgs.Count -gt 0) {
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1 @ciArgs
+  } else {
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1
+  }
+  if ($LASTEXITCODE -ne 0) { throw "ci-desktop.ps1 失败（exit $LASTEXITCODE）" }
+
+.desktop-release-script: &desktop-release-script |
+  set -eu
+  cd "$CNB_BUILD_WORKSPACE"
+  python3 scripts/publish-desktop-release.py "$CNB_BRANCH"
+
+.desktop-pr-skip-pipeline: &desktop-pr-skip-pipeline
+  name: desktop-verify
+  stages:
+    - name: skip-no-windows-runner
+      image: python:3.13
+      script: |
+        echo "skip: 当前组织无 windows 自托管 Runner（namespace: group, tags: [windows]），PR 门禁待节点接入后恢复 WinUI 3 真构建"
+
+.desktop-runner-check-pipeline: &desktop-runner-check-pipeline
+  name: desktop-runner-check
+  stages:
+    - name: check-windows-runner
+      image: python:3.13
+      script: |
+        set -eu
+        echo "Runner IP: ${CNB_RUNNER_IP:-}"
+        echo "Runner Version: ${CNB_RUNNER_VERSION:-}"
+        case "$CNB_RUNNER_VERSION" in
+          *windows*) echo "✓ 命中 Windows 自托管 Runner" ;;
+          *) echo "✗ 当前为云端 Linux Runner，缺少 windows 自托管节点（namespace: group, tags: [windows]）"; exit 1 ;;
+        esac
+
+.desktop-release-pipeline: &desktop-release-pipeline
+  name: desktop-release
+  stages:
+    - name: build-windows-artifact
+      runner: *desktop-windows-runner
+      script: *desktop-ci-script
+    - name: publish-release
+      image: python:3.13
+      script: *desktop-release-script
+
+.desktop-verify-pipeline: &desktop-verify-pipeline
+  name: desktop-verify
+  runner: *desktop-windows-runner
+  stages:
+    - name: test-and-package
+      script: *desktop-ci-script
 
 Windows:
   push:
-    desktop-verify:
-      runner:
-        namespace: group
-        tags:
-          - windows
-      stages:
-        - name: test-and-package
-          script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location $env:CNB_BUILD_WORKSPACE
-            $dotnet = $null
-            $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
-            if ($cmd -and (& $cmd.Source --list-sdks 2>$null)) { $dotnet = $cmd.Source }
-            if (-not $dotnet) { $dotnet = Join-Path $env:USERPROFILE '.dotnet\dotnet.exe' }
-            $env:DOTNET_ROOT = Split-Path -Parent $dotnet
-            $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
-            & $dotnet test desktop/tests/CluPanel.Desktop.Tests/CluPanel.Desktop.Tests.csproj -c Release --nologo
-            if ($LASTEXITCODE -ne 0) { throw "dotnet test 失败（exit $LASTEXITCODE）" }
-            & .\scripts\build-desktop.ps1 -Zip -Installer
-            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
+    desktop-verify: *desktop-verify-pipeline
+  pull_request:
+    desktop-pr-verify: *desktop-pr-skip-pipeline
+  web_trigger_desktop_build: *desktop-verify-pipeline
+  auto_tag:
+    - name: desktop-auto-tag
+      image: cnbcool/git-auto-tag:latest
+      settings:
+        tagFormat: 'desktop-v\${version}'
+        branch: $CNB_BRANCH
+        repoUrlHttps: $CNB_REPO_URL_HTTPS
+        releaseRules: $RELEASE_RULES
+      exports:
+        tag: NEW_TAG
+    - name: show-generated-tag
+      script: echo "$NEW_TAG"
 
 $:
-  tag_push:
-    desktop-release:
-      runner:
-        namespace: group
-        tags:
-          - windows
+  api_trigger_desktop_runner_check:
+    - <<: *desktop-runner-check-pipeline
+  api_trigger_desktop_release_test:
+    desktop-release-test:
+      name: desktop-release-test
       stages:
-        - name: release-desktop
+        - name: prepare-test-artifacts
+          image: python:3.13
           script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location $env:CNB_BUILD_WORKSPACE
-            if ($env:CNB_BRANCH -notmatch '^desktop-v(\d+\.\d+\.\d+)$') {
-              Write-Host "跳过非桌面端标签：$env:CNB_BRANCH"
-              exit 0
-            }
-            $version = $Matches[1]
-            & .\scripts\build-desktop.ps1 -Zip -Installer -Version $version
-            if ($LASTEXITCODE -ne 0) { throw "build-desktop.ps1 失败（exit $LASTEXITCODE）" }
-            & .\scripts\desktop-release.ps1 -Tag $env:CNB_BRANCH
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            python3 scripts/publish-desktop-release.py --prepare-test-artifacts "${DESKTOP_BUILD_VERSION:-3.0.1}"
+        - name: publish-release-test
+          image: python:3.13
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            python3 scripts/publish-desktop-release.py "desktop-v${DESKTOP_BUILD_VERSION:-3.0.1}"
+  # tag_push 支持精确名、glob 与 $ 兜底；desktop-v* 走发布，其余标签直接跳过。
+  'desktop-v*':
+    tag_push:
+      desktop-release: *desktop-release-pipeline
+  tag_push:
+    desktop-release-skip:
+      name: desktop-release-skip
+      stages:
+        - name: skip-non-desktop-tag
+          script: |
+            echo "skip: not desktop-v* tag ($CNB_BRANCH)"
+
+
+# api_trigger_desktop_release_test 用于无 Windows Runner 时端到端验证发布段：
+# 传入 DESKTOP_BUILD_VERSION=3.0.1，在 Linux 容器构造模拟 Windows 构建产物，
+# 走与 desktop-release 完全相同的发布脚本（创建 Release、上传 zip/sha256/清单、
+# 下载校验、清理附件、回写更新清单）。
