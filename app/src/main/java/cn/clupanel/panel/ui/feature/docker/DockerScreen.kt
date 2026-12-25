@@ -18,13 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -49,10 +48,12 @@ import cn.clupanel.panel.core.mvvm.screenViewModel
 import cn.clupanel.panel.data.DockerContainer
 import cn.clupanel.panel.data.DockerImage
 import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.api.DockerComposeProject
+import cn.clupanel.panel.data.api.DockerNetworkInfo
+import cn.clupanel.panel.data.api.DockerVolumeInfo
 import cn.clupanel.panel.ui.components.ActionChip
 import cn.clupanel.panel.ui.components.BadgeTone
 import cn.clupanel.panel.ui.components.CodeBlock
-import cn.clupanel.panel.ui.components.ConfirmDialog
 import cn.clupanel.panel.ui.components.EmptyView
 import cn.clupanel.panel.ui.components.ErrorBanner
 import cn.clupanel.panel.ui.components.FormDialog
@@ -69,6 +70,8 @@ import cn.clupanel.panel.ui.theme.MonoFont
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+private val TAB_OPTIONS = listOf("容器", "编排", "网络", "存储卷", "镜像")
+
 @Composable
 fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) -> Unit) {
     val vm: DockerViewModel = screenViewModel(key = "docker-${server.host}") { DockerViewModel(server) }
@@ -80,7 +83,7 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
     PageScaffold(
         title = "Docker",
         subtitle = state.overview?.let { o ->
-            if (!o.installed) "Docker 引擎未安装" else "容器与镜像管理"
+            if (!o.installed) "Docker 引擎未安装" else if (state.isViewer) "容器与镜像管理（viewer 只读）" else "容器、Compose、网络与存储管理"
         } ?: "容器与镜像管理",
         onBack = onBack,
         vm = vm,
@@ -99,7 +102,6 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
                 .padding(horizontal = 16.dp),
         ) {
             val ov = state.overview
-            // 修复 store.md ⑨：overview 未安装且无错误时展示安装引导
             if (ov != null && !ov.installed && state.err == null) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(vertical = 24.dp),
@@ -141,7 +143,6 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
                     }
                 }
             } else {
-                // 概览统计卡
                 ov?.let { o ->
                     Spacer(Modifier.height(4.dp))
                     PanelCard(contentPadding = 14.dp) {
@@ -165,18 +166,25 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
                 }
 
                 SegmentedTabs(
-                    options = listOf("容器", "镜像"),
+                    options = TAB_OPTIONS,
                     selectedIndex = state.tab,
                     onSelect = { vm.selectTab(it) },
                 )
                 Spacer(Modifier.height(10.dp))
 
-                SearchBar(
-                    value = state.query,
-                    onValueChange = { vm.setQuery(it) },
-                    placeholder = if (state.tab == 0) "搜索容器名称 / 镜像" else "搜索镜像仓库 / 标签",
-                )
-                Spacer(Modifier.height(8.dp))
+                if (state.tab != DockerUiState.TAB_COMPOSE) {
+                    SearchBar(
+                        value = state.query,
+                        onValueChange = { vm.setQuery(it) },
+                        placeholder = when (state.tab) {
+                            DockerUiState.TAB_CONTAINERS -> "搜索容器名称 / 镜像"
+                            DockerUiState.TAB_NETWORKS -> "搜索网络名称 / 驱动"
+                            DockerUiState.TAB_VOLUMES -> "搜索存储卷名称"
+                            else -> "搜索本地镜像仓库 / 标签"
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -184,76 +192,304 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     if (!state.err.isNullOrBlank()) {
-                        item { ErrorBanner(state.err!!) }
+                        item { ErrorBanner(state.err ?: "") }
                     }
-                    if (state.tab == 0) {
-                        val q = state.query.trim().lowercase()
-                        val list = state.containers.filter { c ->
-                            q.isBlank() || c.name.lowercase().contains(q) || c.image.lowercase().contains(q)
-                        }
-                        when {
-                            state.listLoading && list.isEmpty() -> item { ListLoading("正在加载容器列表…") }
-                            list.isEmpty() -> item {
-                                EmptyView(
-                                    title = if (q.isNotBlank()) "没有匹配的容器" else "暂无容器",
-                                    subtitle = if (ov == null) "若长时间未显示请下拉刷新或检查 Docker 状态" else null,
-                                )
+
+                    when (state.tab) {
+                        DockerUiState.TAB_CONTAINERS -> {
+                            if (state.isViewer) {
+                                item { ReadOnlyHint("当前为 viewer 只读角色，启停/删除/终端等写操作已隐藏") }
                             }
-                            else -> items(list, key = { it.id.ifBlank { it.name } }) { c ->
-                                ContainerCard(
-                                    c = c,
-                                    currentAction = state.containerBusy[vm.cleanName(c.name)],
-                                    onStart = { vm.containerAct(c, "start") },
-                                    onStop = { vm.containerAct(c, "stop") },
-                                    onRestart = { vm.containerAct(c, "restart") },
-                                    onLogs = { vm.openLogs(c) },
-                                    onRemove = { deleteTarget = c },
-                                )
+                            val q = state.query.trim().lowercase()
+                            val list = state.containers.filter { c ->
+                                q.isBlank() || c.name.lowercase().contains(q) || c.image.lowercase().contains(q)
                             }
-                        }
-                    } else {
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { vm.openPull() }) {
-                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("拉取镜像", fontSize = 13.sp)
+                            when {
+                                state.listLoading && list.isEmpty() -> item { ListLoading("正在加载容器列表…") }
+                                list.isEmpty() -> item {
+                                    EmptyView(
+                                        title = if (q.isNotBlank()) "没有匹配的容器" else "暂无容器",
+                                        subtitle = if (ov == null) "若长时间未显示请下拉刷新或检查 Docker 状态" else null,
+                                    )
                                 }
-                                ActionChip(
-                                    text = if (state.pruneBusy) "清理中" else "清理悬空镜像",
-                                    onClick = { pruneConfirm = true },
-                                    danger = true,
-                                    busy = state.pruneBusy,
-                                )
+                                else -> itemsIndexed(list, key = { idx, c -> "${c.id.ifBlank { c.name }}-$idx" }) { _, c ->
+                                    val name = vm.cleanName(c.name)
+                                    ContainerCard(
+                                        c = c,
+                                        currentAction = state.containerBusy[name],
+                                        isViewer = state.isViewer,
+                                        onStart = { vm.containerAct(c, "start") },
+                                        onStop = { vm.containerAct(c, "stop") },
+                                        onRestart = { vm.containerAct(c, "restart") },
+                                        onLogs = { vm.openLogs(c) },
+                                        onDetail = { vm.openDetail(c) },
+                                        onTerminal = { onNavigate(Routes.Terminal(target = "docker:$name")) },
+                                        onRemove = { deleteTarget = c },
+                                    )
+                                }
                             }
                         }
-                        state.pruneResult?.let { out ->
+
+                        DockerUiState.TAB_COMPOSE -> {
+                            if (state.isViewer) {
+                                item {
+                                    EmptyView(
+                                        title = "查看编排需要更高权限",
+                                        subtitle = "Compose 编排文件接口仅向 operator / admin 角色开放，当前 viewer 角色不可访问。",
+                                    )
+                                }
+                            } else {
+                                item {
+                                    PanelCard(contentPadding = 14.dp) {
+                                        SectionHeader(
+                                            title = "Compose 编排项目",
+                                            subtitle = state.dockerStatus?.let { st ->
+                                                "Compose 插件：" + (if (st.compose) "已就绪" else "未检测到") +
+                                                    (if (st.version.isNotBlank()) " · ${st.version}" else "")
+                                            } ?: "聚合带 Compose 项目标签的容器",
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Button(onClick = { vm.openDeploy() }) {
+                                                Text("部署新 Compose 栈", fontSize = 13.sp)
+                                            }
+                                            ActionChip(
+                                                text = "刷新",
+                                                onClick = { vm.reloadCurrentTab() },
+                                                enabled = !state.listLoading,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = "「查看/编辑编排」与「升级更新」仅支持通过面板商店安装或本页部署的 Compose 实例。",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                val list = state.composeProjects
+                                when {
+                                    state.listLoading && list.isEmpty() -> item { ListLoading("正在分析 Compose 项目…") }
+                                    list.isEmpty() -> item {
+                                        EmptyView(
+                                            title = "暂无 Compose 项目",
+                                            subtitle = "未发现带 com.docker.compose.project 标签的容器，可点击上方按钮部署新 Compose 栈",
+                                        )
+                                    }
+                                    else -> itemsIndexed(list, key = { idx, p -> "${p.project}-$idx" }) { _, p ->
+                                        ComposeProjectCard(
+                                            p = p,
+                                            upgrading = state.upgradeBusyName == p.project,
+                                            anyUpgrading = state.upgradeBusyName != null,
+                                            onEdit = { vm.openComposeEditor(p.project) },
+                                            onUpgrade = { vm.requestUpgrade(p.project) },
+                                            onHistory = { vm.openHistory(p.project) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        DockerUiState.TAB_NETWORKS -> {
+                            if (!state.isViewer) {
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { vm.openNetworkCreate() }) {
+                                            Text("新建网络", fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            when {
+                                state.networksUnavailable -> item {
+                                    EmptyView(
+                                        title = "无法获取 Docker 网络",
+                                        subtitle = "Docker 引擎未安装或未在运行（接口返回 installed=false）",
+                                    )
+                                }
+                                else -> {
+                                    val q = state.query.trim().lowercase()
+                                    val list = state.networks.filter { n ->
+                                        q.isBlank() || n.name.lowercase().contains(q) || n.driver.lowercase().contains(q)
+                                    }
+                                    when {
+                                        state.listLoading && list.isEmpty() -> item { ListLoading("正在加载网络列表…") }
+                                        list.isEmpty() -> item {
+                                            EmptyView(title = if (q.isNotBlank()) "没有匹配的网络" else "暂无网络")
+                                        }
+                                        else -> itemsIndexed(list, key = { idx, n -> "${n.name}-$idx" }) { _, n ->
+                                            NetworkCard(
+                                                n = n,
+                                                isViewer = state.isViewer,
+                                                busy = n.name in state.networkBusy,
+                                                onMembers = { vm.openNetworkMembers(n.name) },
+                                                onDelete = { vm.requestDeleteNetwork(n) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        DockerUiState.TAB_VOLUMES -> {
+                            if (state.volumesUnavailable) {
+                                item {
+                                    EmptyView(
+                                        title = "无法获取 Docker 存储卷",
+                                        subtitle = "Docker 引擎未安装或未在运行（接口返回 installed=false）",
+                                    )
+                                }
+                            } else {
+                                val q = state.query.trim().lowercase()
+                                val list = state.volumes.filter { v ->
+                                    q.isBlank() || v.name.lowercase().contains(q) || v.driver.lowercase().contains(q)
+                                }
+                                when {
+                                    state.listLoading && list.isEmpty() -> item { ListLoading("正在加载存储卷列表…") }
+                                    list.isEmpty() -> item {
+                                        EmptyView(title = if (q.isNotBlank()) "没有匹配的存储卷" else "暂无存储卷")
+                                    }
+                                    else -> itemsIndexed(list, key = { idx, v -> "${v.name}-$idx" }) { _, v ->
+                                        VolumeCard(
+                                            v = v,
+                                            isViewer = state.isViewer,
+                                            busy = v.name in state.volumeBusy,
+                                            onDetail = { vm.openVolumeDetail(v.name) },
+                                            onDelete = { vm.requestDeleteVolume(v.name) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        DockerUiState.TAB_IMAGES -> {
+                            if (!state.isViewer) {
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { vm.openPull() }) {
+                                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("拉取镜像", fontSize = 13.sp)
+                                        }
+                                        ActionChip(
+                                            text = if (state.pruneBusy) "清理中" else "清理未使用镜像",
+                                            onClick = { pruneConfirm = true },
+                                            danger = true,
+                                            busy = state.pruneBusy,
+                                        )
+                                    }
+                                }
+                            }
+                            state.pruneResult?.let { out ->
+                                item {
+                                    PanelCard(contentPadding = 12.dp) {
+                                        SectionHeader(
+                                            title = "镜像清理结果",
+                                            trailing = {
+                                                TextButton(onClick = { vm.dismissPruneResult() }) {
+                                                    Text("收起", fontSize = 12.sp)
+                                                }
+                                            },
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        CodeBlock(text = out, maxHeight = 220.dp)
+                                    }
+                                }
+                            }
+
+                            // Docker Hub 在线搜索
                             item {
                                 PanelCard(contentPadding = 12.dp) {
-                                    SectionHeader(
-                                        title = "悬空镜像清理结果",
-                                        trailing = {
-                                            TextButton(onClick = { vm.dismissPruneResult() }) {
-                                                Text("收起", fontSize = 12.sp)
-                                            }
-                                        },
+                                    SectionHeader(title = "Docker Hub 搜索", subtitle = "在线搜索镜像仓库，一键拉取到本地")
+                                    Spacer(Modifier.height(8.dp))
+                                    LabeledField(
+                                        value = state.hubQuery,
+                                        onValueChange = { vm.setHubQuery(it) },
+                                        label = "镜像关键词",
+                                        placeholder = "例如 nginx、redis、grafana",
+                                        singleLine = true,
                                     )
                                     Spacer(Modifier.height(8.dp))
-                                    CodeBlock(text = out, maxHeight = 220.dp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        ActionChip(
+                                            text = "搜索",
+                                            onClick = { vm.searchHub() },
+                                            primary = true,
+                                            busy = state.hubSearching,
+                                            enabled = state.hubQuery.isNotBlank(),
+                                        )
+                                    }
+                                    if (!state.hubErr.isNullOrBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        ErrorBanner(state.hubErr ?: "")
+                                    }
                                 }
                             }
-                        }
-                        val q = state.query.trim().lowercase()
-                        val list = state.images.filter { i ->
-                            q.isBlank() || i.repository.lowercase().contains(q) || i.tag.lowercase().contains(q)
-                        }
-                        when {
-                            state.listLoading && list.isEmpty() -> item { ListLoading("正在加载镜像列表…") }
-                            list.isEmpty() -> item {
-                                EmptyView(title = if (q.isNotBlank()) "没有匹配的镜像" else "暂无镜像")
+                            if (state.hubSearching) {
+                                item { ListLoading("正在搜索 Docker Hub…") }
+                            } else if (state.hubSearched) {
+                                if (state.hubResults.isEmpty()) {
+                                    item { EmptyView(title = "未找到匹配镜像", modifier = Modifier) }
+                                } else {
+                                    itemsIndexed(state.hubResults, key = { idx, r -> "hub-${r.name}-$idx" }) { _, item ->
+                                        PanelCard(contentPadding = 12.dp) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(
+                                                            text = item.name,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontFamily = MonoFont,
+                                                        )
+                                                        if (item.official) StatusBadge(text = "官方", tone = BadgeTone.Success)
+                                                    }
+                                                    if (item.description.isNotBlank()) {
+                                                        Spacer(Modifier.height(4.dp))
+                                                        Text(
+                                                            text = item.description,
+                                                            fontSize = 12.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 3,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    if (item.stars.isNotBlank()) {
+                                                        Spacer(Modifier.height(4.dp))
+                                                        Text("Star ${item.stars}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                                if (!state.isViewer) {
+                                                    Spacer(Modifier.width(8.dp))
+                                                    ActionChip(
+                                                        text = "拉取",
+                                                        onClick = { vm.pullFromHub(item.name) },
+                                                        primary = true,
+                                                        busy = item.name in state.hubPulling,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            else -> items(list, key = { "${it.id}:${it.repository}:${it.tag}" }) { img ->
-                                ImageCard(img)
+
+                            item {
+                                Spacer(Modifier.height(4.dp))
+                                SectionHeader(title = "本地镜像", subtitle = "${state.images.size} 个镜像")
+                            }
+                            val q = state.query.trim().lowercase()
+                            val list = state.images.filter { i ->
+                                q.isBlank() || i.repository.lowercase().contains(q) || i.tag.lowercase().contains(q)
+                            }
+                            when {
+                                state.listLoading && list.isEmpty() -> item { ListLoading("正在加载镜像列表…") }
+                                list.isEmpty() -> item {
+                                    EmptyView(title = if (q.isNotBlank()) "没有匹配的镜像" else "暂无镜像")
+                                }
+                                else -> itemsIndexed(list, key = { idx, img -> "${img.id}:${img.repository}:${img.tag}-$idx" }) { _, img ->
+                                    ImageCard(img)
+                                }
                             }
                         }
                     }
@@ -262,40 +498,76 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
         }
     }
 
-    // 删除容器：必须先 ConfirmDialog(danger=true) 确认后再 remove force=true（修复 store.md ⑥）
-    deleteTarget?.let { c ->
-        val name = vm.cleanName(c.name)
-        ConfirmDialog(
-            title = "删除容器 $name？",
-            message = "将强制删除容器「$name」（force=true），容器内未持久化的数据将一并丢失且不可恢复。",
-            confirmText = "强制删除",
-            danger = true,
-            busy = state.containerBusy.containsKey(name),
-            onConfirm = {
-                deleteTarget = null
-                vm.containerAct(c, "remove", force = true)
-            },
-            onDismiss = { if (!state.containerBusy.containsKey(name)) deleteTarget = null },
-        )
-    }
+    // ---- 各弹窗与确认框 ----
+    DockerLogDialog(
+        state = state,
+        onClose = { vm.closeLogs() },
+        onTailChange = { vm.setLogTail(it) },
+        onReload = { vm.reloadLogs() },
+    )
+    DockerDetailDialog(
+        state = state,
+        onClose = { vm.closeDetail() },
+        onReloadStats = { vm.reloadStats() },
+        onOpenProxy = { name -> vm.openReverseProxy(name) },
+        onOpenCompose = { project ->
+            vm.closeDetail()
+            vm.openComposeEditor(project)
+        },
+    )
+    DockerReverseProxyDialog(
+        state = state,
+        onDismiss = { vm.closeReverseProxy() },
+        onDomainChange = { vm.setProxyDomain(it) },
+        onSelectPort = { vm.selectProxyPort(it) },
+        onSubmit = { vm.submitReverseProxy() },
+        onRetryPreview = { vm.retryProxyPreview() },
+        onGoSites = { onNavigate(Routes.Sites) },
+    )
+    DockerComposeEditorDialog(
+        state = state,
+        onDismiss = { vm.closeComposeEditor() },
+        onContentChange = { vm.setComposeContent(it) },
+        onSaveRequest = { vm.requestComposeSave() },
+    )
+    DockerComposeDeployDialog(
+        state = state,
+        onDismiss = { vm.closeDeploy() },
+        onNameChange = { vm.setDeployName(it) },
+        onContentChange = { vm.setDeployContent(it) },
+        onCpuChange = { vm.setDeployCpu(it) },
+        onMemChange = { vm.setDeployMem(it) },
+        onConfirm = { vm.confirmDeploy() },
+    )
+    DockerComposeUpgradeResultDialog(
+        title = state.upgradeResultTitle,
+        result = state.upgradeResult,
+        onDismiss = { vm.dismissUpgradeResult() },
+    )
+    DockerComposeHistoryDialog(
+        state = state,
+        onDismiss = { vm.closeHistory() },
+    )
+    DockerNetworkCreateDialog(
+        state = state,
+        onDismiss = { vm.closeNetworkCreate() },
+        onNameChange = { vm.setNetworkName(it) },
+        onDriverChange = { vm.setNetworkDriver(it) },
+        onConfirm = { vm.confirmCreateNetwork() },
+    )
+    DockerNetworkMembersDialog(
+        target = state.networkMembersTarget,
+        members = state.networkMembers,
+        loading = state.networkMembersLoading,
+        err = state.networkMembersErr,
+        onDismiss = { vm.closeNetworkMembers() },
+    )
+    DockerVolumeDetailDialog(
+        state = state,
+        onDismiss = { vm.closeVolumeDetail() },
+        onDelete = { name -> vm.requestDeleteVolume(name) },
+    )
 
-    // 清理悬空镜像：必须先 ConfirmDialog(danger=true) 确认（修复 store.md ⑦）
-    if (pruneConfirm) {
-        ConfirmDialog(
-            title = "清理悬空镜像？",
-            message = "将删除全部未被容器使用的悬空（dangling）镜像（prune force=1），此操作不可恢复。",
-            confirmText = "确认清理",
-            danger = true,
-            busy = state.pruneBusy,
-            onConfirm = {
-                pruneConfirm = false
-                vm.prune()
-            },
-            onDismiss = { if (!state.pruneBusy) pruneConfirm = false },
-        )
-    }
-
-    // 拉取镜像弹窗：ok=false 时 output 通过 FormDialog errorText（ErrorBanner）展示在弹窗内
     if (state.showPull) {
         FormDialog(
             title = "拉取镜像",
@@ -317,49 +589,39 @@ fun DockerScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) ->
         }
     }
 
-    // 日志弹窗：CodeBlock 自带双轴滚动/复制/超长保留末尾与截断提示（修复 store.md ⑧）
-    state.logTarget?.let { name ->
-        AlertDialog(
-            onDismissRequest = { vm.closeLogs() },
-            title = { Text("容器日志 · $name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ActionChip(
-                            text = "最近 200 行",
-                            onClick = { vm.setLogTail(200) },
-                            primary = state.logTail == 200,
-                            enabled = !state.logLoading,
-                        )
-                        ActionChip(
-                            text = "最近 500 行",
-                            onClick = { vm.setLogTail(500) },
-                            primary = state.logTail == 500,
-                            enabled = !state.logLoading,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { vm.reloadLogs() }, enabled = !state.logLoading) {
-                            Text("刷新", fontSize = 13.sp)
-                        }
-                    }
-                    if (state.logLoading) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                    if (!state.logErr.isNullOrBlank()) {
-                        ErrorBanner(state.logErr!!)
-                        TextButton(onClick = { vm.reloadLogs() }) { Text("重试") }
-                    }
-                    CodeBlock(text = state.logText, maxHeight = 360.dp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { vm.closeLogs() }) { Text("关闭") }
-            },
-        )
+    val deleteContainerName = deleteTarget?.let { vm.cleanName(it.name) }
+    DockerConfirmDialogs(
+        state = state,
+        deleteContainerName = deleteContainerName,
+        onCancelDeleteContainer = { if (deleteContainerName == null || !state.containerBusy.containsKey(deleteContainerName)) deleteTarget = null },
+        onConfirmDeleteContainer = {
+            val c = deleteTarget
+            deleteTarget = null
+            if (c != null) vm.containerAct(c, "remove", force = true)
+        },
+        pruneConfirm = pruneConfirm,
+        onCancelPrune = { if (!state.pruneBusy) pruneConfirm = false },
+        onConfirmPrune = {
+            pruneConfirm = false
+            vm.prune()
+        },
+        onCancelNetworkDelete = { vm.cancelDeleteNetwork() },
+        onConfirmNetworkDelete = { vm.confirmDeleteNetwork() },
+        onCancelVolumeDelete = { vm.cancelDeleteVolume() },
+        onConfirmVolumeDelete = { vm.confirmDeleteVolume() },
+        vmCallbacks = DockerVmConfirmCallbacks(
+            onConfirmComposeSave = { vm.confirmComposeSaveNow() },
+            onCancelComposeSave = { vm.cancelComposeSave() },
+            onConfirmUpgrade = { vm.confirmUpgrade() },
+            onCancelUpgrade = { vm.cancelUpgrade() },
+        ),
+    )
+}
+
+@Composable
+private fun ReadOnlyHint(text: String) {
+    PanelCard(contentPadding = 10.dp) {
+        Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -384,7 +646,6 @@ private fun ListLoading(text: String) {
     }
 }
 
-/** 修复 store.md ⑩：容器状态细分分色（运行绿 / 退出死亡红 / 暂停重启创建琥珀 / 其它灰）。 */
 private fun containerTone(state: String): BadgeTone = when (state.trim().lowercase()) {
     "running" -> BadgeTone.Success
     "exited", "dead" -> BadgeTone.Danger
@@ -396,10 +657,13 @@ private fun containerTone(state: String): BadgeTone = when (state.trim().lowerca
 private fun ContainerCard(
     c: DockerContainer,
     currentAction: String?,
+    isViewer: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onRestart: () -> Unit,
     onLogs: () -> Unit,
+    onDetail: () -> Unit,
+    onTerminal: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val name = c.name.removePrefix("/")
@@ -450,37 +714,199 @@ private fun ContainerCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ActionChip(
-                text = "启动",
-                onClick = onStart,
-                enabled = !running && !busy,
-                busy = currentAction == "start",
-                primary = !running,
+            if (!isViewer) {
+                ActionChip(
+                    text = "启动",
+                    onClick = onStart,
+                    enabled = !running && !busy,
+                    busy = currentAction == "start",
+                    primary = !running,
+                )
+                ActionChip(
+                    text = "停止",
+                    onClick = onStop,
+                    enabled = running && !busy,
+                    busy = currentAction == "stop",
+                )
+                ActionChip(
+                    text = "重启",
+                    onClick = onRestart,
+                    enabled = running && !busy,
+                    busy = currentAction == "restart",
+                )
+            }
+            ActionChip(text = "详情", onClick = onDetail, enabled = !busy, primary = true)
+            ActionChip(text = "日志", onClick = onLogs, enabled = !busy)
+            if (running && !isViewer) {
+                ActionChip(text = "终端", onClick = onTerminal, enabled = !busy)
+            }
+            if (!isViewer) {
+                ActionChip(
+                    text = "删除",
+                    onClick = onRemove,
+                    enabled = !busy,
+                    busy = currentAction == "remove",
+                    danger = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposeProjectCard(
+    p: DockerComposeProject,
+    upgrading: Boolean,
+    anyUpgrading: Boolean,
+    onEdit: () -> Unit,
+    onUpgrade: () -> Unit,
+    onHistory: () -> Unit,
+) {
+    PanelCard(contentPadding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = p.project,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = MonoFont,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            ActionChip(
-                text = "停止",
-                onClick = onStop,
-                enabled = running && !busy,
-                busy = currentAction == "stop",
+            StatusBadge(text = "${p.containers.size} 个容器", tone = BadgeTone.Info)
+        }
+        if (p.containers.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = p.containers.joinToString("、"),
+                fontSize = 11.sp,
+                fontFamily = MonoFont,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
-            ActionChip(
-                text = "重启",
-                onClick = onRestart,
-                enabled = running && !busy,
-                busy = currentAction == "restart",
+        }
+        if (upgrading) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(4.dp))
+            Text("正在拉取镜像并重建容器，请稍候…", fontSize = 11.sp, color = CluTheme.semantic.warning)
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ActionChip(text = "查看/编辑编排", onClick = onEdit, primary = true, enabled = !upgrading)
+            ActionChip(text = "升级更新", onClick = onUpgrade, enabled = !anyUpgrading, busy = upgrading)
+            ActionChip(text = "变更历史", onClick = onHistory, enabled = !upgrading)
+        }
+    }
+}
+
+@Composable
+private fun NetworkCard(
+    n: DockerNetworkInfo,
+    isViewer: Boolean,
+    busy: Boolean,
+    onMembers: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    PanelCard(contentPadding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = n.name.ifBlank { "<unnamed>" },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = MonoFont,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            ActionChip(
-                text = "日志",
-                onClick = onLogs,
-                enabled = !busy,
+            Spacer(Modifier.width(8.dp))
+            StatusBadge(text = n.driver.ifBlank { "bridge" }, tone = BadgeTone.Info)
+            if (n.builtin) {
+                Spacer(Modifier.width(4.dp))
+                StatusBadge(text = "内置", tone = BadgeTone.Neutral)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        val meta = buildList {
+            if (n.scope.isNotBlank()) add("范围 ${n.scope}")
+            if (n.id.isNotBlank()) add("ID ${n.id.take(12)}")
+            if (n.internal.equals("true", ignoreCase = true)) add("Internal")
+            if (n.ipv6.equals("true", ignoreCase = true)) add("IPv6")
+        }.joinToString(" · ")
+        if (meta.isNotBlank()) {
+            Text(text = meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ActionChip(text = "查看成员", onClick = onMembers)
+            if (!isViewer) {
+                ActionChip(
+                    text = if (n.builtin) "内置禁删" else "删除",
+                    onClick = onDelete,
+                    enabled = !n.builtin && !busy,
+                    busy = busy,
+                    danger = !n.builtin,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeCard(
+    v: DockerVolumeInfo,
+    isViewer: Boolean,
+    busy: Boolean,
+    onDetail: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    PanelCard(contentPadding = 14.dp, onClick = onDetail) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = v.name.ifBlank { "<unnamed>" },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = MonoFont,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            ActionChip(
-                text = "删除",
-                onClick = onRemove,
-                enabled = !busy,
-                busy = currentAction == "remove",
-                danger = true,
+            Spacer(Modifier.width(8.dp))
+            StatusBadge(text = v.driver.ifBlank { "local" }, tone = BadgeTone.Neutral)
+        }
+        if (v.mountpoint.isNotBlank() || (v.size.isNotBlank() && v.size != "-1")) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = buildString {
+                    if (v.mountpoint.isNotBlank()) append(v.mountpoint)
+                    if (v.size.isNotBlank() && v.size != "-1") {
+                        if (isNotEmpty()) append(" · ")
+                        append("大小 $v.size")
+                    }
+                },
+                fontSize = 11.sp,
+                fontFamily = MonoFont,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ActionChip(text = "详情 / 占用", onClick = onDetail, primary = true)
+            if (!isViewer) {
+                ActionChip(text = "删除", onClick = onDelete, enabled = !busy, busy = busy, danger = true)
+            }
         }
     }
 }

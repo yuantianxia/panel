@@ -57,8 +57,11 @@ import cn.clupanel.panel.core.util.isNodeOnline
 import cn.clupanel.panel.core.util.pct
 import cn.clupanel.panel.data.DashboardSummary
 import cn.clupanel.panel.data.NodeItem
+import cn.clupanel.panel.data.api.NodeMetricItem
+import cn.clupanel.panel.ui.components.TrendChart
 import cn.clupanel.panel.data.ServerInfo
 import cn.clupanel.panel.data.repo.DashboardRepo
+import cn.clupanel.panel.data.repo.AuthRepo
 import cn.clupanel.panel.data.repo.NodeRepo
 import cn.clupanel.panel.ui.components.BadgeTone
 import cn.clupanel.panel.ui.components.CodeBlock
@@ -91,12 +94,15 @@ data class NodeDetailUiState(
     val node: NodeItem? = null,
     val nodeError: String? = null,
     val summary: DashboardSummary? = null,
+    val metrics: List<NodeMetricItem> = emptyList(),
     val script: String = "",
     val busy: Boolean = false,
     val lastCommand: String? = null,
     val output: String? = null,
     val error: String? = null,
     val history: List<String> = emptyList(),
+    val role: String = "",
+    val deleting: Boolean = false,
 )
 
 class NodeDetailViewModel(
@@ -114,6 +120,25 @@ class NodeDetailViewModel(
 
     init {
         refresh(manual = false)
+        viewModelScope.launch {
+            when (val r = safeCall { AuthRepo().me(server) }) {
+                is ApiResult.Success -> _ui.update { it.copy(role = r.value.role) }
+                is ApiResult.Failure -> Unit
+            }
+        }
+    }
+
+    fun deleteNode(onDone: () -> Unit) {
+        if (_ui.value.deleting) return
+        _ui.update { it.copy(deleting = true) }
+        viewModelScope.launch {
+            when (val r = safeCall { repo.deleteNode(server, nodeId) }) {
+                is ApiResult.Success -> onDone()
+                is ApiResult.Failure -> {
+                    if (!r.isUnauthorized) _ui.update { it.copy(deleting = false, error = r.message) } else _ui.update { it.copy(deleting = false) }
+                }
+            }
+        }
     }
 
     fun nodeLabel(): String {
@@ -152,6 +177,10 @@ class NodeDetailViewModel(
                     }
                 }
                 is ApiResult.Failure -> _ui.update { it.copy(summary = null) }
+            }
+            when (val m = safeCall { repo.metrics(server, nodeId, limit = 240) }) {
+                is ApiResult.Success -> _ui.update { it.copy(metrics = m.value) }
+                is ApiResult.Failure -> Unit
             }
         }
     }
@@ -208,6 +237,7 @@ fun NodeDetailScreen(server: ServerInfo, nodeId: Long, nodeName: String, onBack:
     val vm: NodeDetailViewModel = screenViewModel("node-detail-$nodeId-" + server.host) { NodeDetailViewModel(server, nodeId, nodeName) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     var pending by remember { mutableStateOf<PendingNodeCmd?>(null) }
+    var confirmDeleteNode by remember { mutableStateOf(false) }
 
     val node = ui.node
     val label = node?.name?.ifBlank { node.hostname }?.ifBlank { null } ?: nodeName.ifBlank { "节点 $nodeId" }
@@ -235,8 +265,8 @@ fun NodeDetailScreen(server: ServerInfo, nodeId: Long, nodeName: String, onBack:
         isRefreshing = ui.refreshing,
         onRefresh = { vm.refresh() },
         actions = {
-            IconButton(onClick = { onNavigate(Routes.Terminal) }) {
-                Icon(Icons.Outlined.Terminal, contentDescription = "终端")
+            IconButton(onClick = { onNavigate(Routes.Terminal(target = "node:$nodeId")) }) {
+                Icon(Icons.Outlined.Terminal, contentDescription = "节点终端")
             }
             IconButton(onClick = { vm.refresh() }) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
@@ -289,6 +319,21 @@ fun NodeDetailScreen(server: ServerInfo, nodeId: Long, nodeName: String, onBack:
                             "Load1",
                             (cur.load1 / 4.0).coerceIn(0.0, 1.0).toFloat(),
                             String.format(Locale.US, "%.2f", cur.load1),
+                        )
+                    }
+                }
+            }
+
+            if (ui.metrics.size >= 2) {
+                item("metrics-trend") {
+                    PanelCard {
+                        SectionHeader(title = "历史指标趋势", subtitle = "最近 ${ui.metrics.size} 个采样点（CPU% / 内存%）")
+                        Spacer(Modifier.height(10.dp))
+                        val primary = MaterialTheme.colorScheme.primary
+                        TrendChart(
+                            series = listOf(ui.metrics.map { it.cpu } to primary, ui.metrics.map { it.mem_pct } to sem.warning),
+                            modifier = Modifier.fillMaxWidth().height(120.dp),
+                            maxY = 100.0,
                         )
                     }
                 }
@@ -418,6 +463,22 @@ fun NodeDetailScreen(server: ServerInfo, nodeId: Long, nodeName: String, onBack:
                 item("exec-err") { ErrorBanner(err) }
             }
 
+            if (ui.role == "admin") {
+                item("admin-remove") {
+                    PanelCard {
+                        SectionHeader(title = "节点移除", subtitle = "仅管理员可操作")
+                        Spacer(Modifier.height(8.dp))
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { confirmDeleteNode = true },
+                            enabled = !ui.deleting,
+                            modifier = Modifier.fillMaxWidth(),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, sem.danger),
+                            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = sem.danger),
+                        ) { Text(if (ui.deleting) "移除中…" else "从面板移除该节点", fontSize = 14.sp) }
+                    }
+                }
+            }
+
             if (ui.lastCommand != null || ui.output != null || ui.busy) {
                 item("output") {
                     PanelCard {
@@ -436,6 +497,18 @@ fun NodeDetailScreen(server: ServerInfo, nodeId: Long, nodeName: String, onBack:
                 }
             }
         }
+    }
+
+    if (confirmDeleteNode) {
+        ConfirmDialog(
+            title = "移除节点「$label」",
+            message = "将从面板删除该节点记录及历史指标数据，不会自动停止目标机上的 Agent 进程（如需停用请在目标机执行 systemctl stop clupanel-agent）。确认移除？",
+            confirmText = "确认移除",
+            danger = true,
+            busy = ui.deleting,
+            onConfirm = { confirmDeleteNode = false; vm.deleteNode(onDone = onBack) },
+            onDismiss = { confirmDeleteNode = false },
+        )
     }
 
     pending?.let { cmd ->

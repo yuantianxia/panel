@@ -49,6 +49,7 @@ data class TerminalUiState(
 class TerminalViewModel(
     private val server: ServerInfo,
     private val settingRepo: SettingRepo = SettingRepo(),
+    private val initialTarget: String = "local",
 ) : BaseViewModel() {
 
     private val _ui = MutableStateFlow(TerminalUiState())
@@ -76,7 +77,7 @@ class TerminalViewModel(
             }
         }
         loadHosts()
-        connect("local")
+        connect(initialTarget)
     }
 
     fun loadHosts() {
@@ -103,24 +104,47 @@ class TerminalViewModel(
         runCatching { webSocket?.close(1000, "bye") }
         webSocket = null
 
-        val isLocal = target == "local"
         val hostId = target.removePrefix("ssh:").toLongOrNull() ?: 0L
+        val containerName = if (target.startsWith("docker:")) target.removePrefix("docker:") else ""
+        val label = when {
+            target == "local" -> "本机"
+            target.startsWith("ssh:") -> "SSH"
+            target.startsWith("docker:") -> "容器:$containerName"
+            target.startsWith("node:") -> "节点#${target.removePrefix("node:")}"
+            else -> "本机"
+        }
         _ui.update {
             it.copy(
                 target = target,
                 output = "",
                 connected = false,
                 connecting = true,
-                statusText = "连接中…",
+                statusText = "正在连接$label…",
             )
         }
 
         val token = ServerStore.token(server.host)
         val httpUrl = server.host.trimEnd('/').toHttpUrl().newBuilder()
-            .encodedPath(if (isLocal) "/api/ws/terminal" else "/api/ws/ssh")
-            .addQueryParameter("cols", "110")
-            .addQueryParameter("rows", "30")
-            .apply { if (!isLocal) addQueryParameter("host_id", hostId.toString()) }
+            .encodedPath(
+                when {
+                    target == "local" -> "/api/ws/terminal"
+                    target.startsWith("ssh:") -> "/api/ws/ssh"
+                    target.startsWith("docker:") -> "/api/ws/docker-exec"
+                    target.startsWith("node:") -> "/api/ws/nodeterm/${target.removePrefix("node:").toLongOrNull() ?: 0L}"
+                    else -> "/api/ws/terminal"
+                },
+            )
+            .addQueryParameter("cols", "120")
+            .addQueryParameter("rows", "32")
+            .apply {
+                when {
+                    target.startsWith("ssh:") -> addQueryParameter("host_id", hostId.toString())
+                    target.startsWith("docker:") -> {
+                        addQueryParameter("name", containerName)
+                        addQueryParameter("sh", "bash")
+                    }
+                }
+            }
             .build()
         // 复用 Http.clientFor 确保 TOFU 自签证书信任、SSLContext 与鉴权拦截器一致；OkHttp 内部将 https 升级为 wss
         val client = Http.clientFor(server, token).newBuilder()
@@ -133,7 +157,7 @@ class TerminalViewModel(
         if (!token.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $token")
         if (server.entrance.isNotBlank()) reqBuilder.header("Cookie", "wm_entrance=${server.entrance}")
 
-        val listener = TermListener(WeakReference(this), gen, isLocal)
+        val listener = TermListener(WeakReference(this), gen, label)
         webSocket = client.newWebSocket(reqBuilder.build(), listener)
     }
 
@@ -232,7 +256,7 @@ class TerminalViewModel(
     private class TermListener(
         private val ref: WeakReference<TerminalViewModel>,
         private val gen: Long,
-        private val isLocal: Boolean,
+        private val label: String,
     ) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             val vm = ref.get()
@@ -245,10 +269,10 @@ class TerminalViewModel(
                 it.copy(
                     connected = true,
                     connecting = false,
-                    statusText = if (isLocal) "已连接（本机）" else "已连接（SSH）",
+                    statusText = "已连接（$label）",
                 )
             }
-            webSocket.send("""{"type":"resize","cols":110,"rows":30}""")
+            webSocket.send("""{"type":"resize","cols":120,"rows":32}""")
             vm.startHeartbeat(gen)
         }
 

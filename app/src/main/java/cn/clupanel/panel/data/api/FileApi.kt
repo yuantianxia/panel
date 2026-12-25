@@ -24,6 +24,91 @@ private data class DeleteFilesReq(val paths: List<String>)
 @Serializable
 private data class SaveFileReq(val path: String, val content: String)
 
+// ---- 回收站 / 压缩解压 / chmod / 复制移动 / 目录树 / 搜索 DTO（不改 Models.kt） ----
+
+@Serializable
+data class RecycleItem(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    val is_dir: Boolean = false,
+    val size: Long = 0,
+    val deleted_at: String = "",
+    val restorable: Boolean = false,
+)
+
+@Serializable
+data class RecycleListResp(val items: List<RecycleItem> = emptyList())
+
+@Serializable
+data class RestoreFailedItem(
+    val id: String = "",
+    val name: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class RestoreResp(
+    val restored: List<String> = emptyList(),
+    val failed: List<RestoreFailedItem> = emptyList(),
+)
+
+@Serializable
+data class RecycleClearResp(val removed: Int = 0)
+
+@Serializable
+data class FilePathResp(val path: String = "")
+
+@Serializable
+data class FileCopyItem(val src: String = "", val dst: String = "")
+
+@Serializable
+data class FileCopyResp(val items: List<FileCopyItem> = emptyList())
+
+@Serializable
+data class FileTreeNode(
+    val name: String = "",
+    val path: String = "",
+    val has_children: Boolean = false,
+)
+
+@Serializable
+data class FileTreeResp(
+    val path: String = "",
+    val dirs: List<FileTreeNode> = emptyList(),
+)
+
+@Serializable
+data class FileSearchResp(
+    val query: String = "",
+    val roots: List<String> = emptyList(),
+    val items: List<FileEntry> = emptyList(),
+    val truncated: Boolean = false,
+    val scanned: Long = 0,
+    val elapsed_ms: Long = 0,
+)
+
+@Serializable
+private data class RestoreReq(val ids: List<String>)
+
+@Serializable
+private data class RecycleClearReq(val all: Boolean = false, val ids: List<String> = emptyList())
+
+@Serializable
+private data class CompressReq(val paths: List<String>, val format: String)
+
+@Serializable
+private data class DecompressReq(val path: String)
+
+@Serializable
+private data class ChmodReq(val path: String, val mode: String)
+
+@Serializable
+private data class CopyReq(val paths: List<String>, val dst: String)
+
+@Serializable
+private data class MoveReq(val src: String, val dst: String)
+
 object FileApi {
     suspend fun list(c: PanelClient, path: String): FileList =
         c.request<FileList>("GET", "/api/files/list", query = listOf("path" to path)) ?: FileList(path = path)
@@ -48,6 +133,61 @@ object FileApi {
 
     suspend fun save(c: PanelClient, path: String, content: String) {
         c.request<Unit>("POST", "/api/files/save", Http.json.encodeToString(SaveFileReq(path, content)))
+    }
+
+    /** 回收站列表：id 为字符串 "<纳秒时间戳>-<原文件名>"。 */
+    suspend fun recycleList(c: PanelClient): List<RecycleItem> =
+        c.request<RecycleListResp>("GET", "/api/files/recycle")?.items.orEmpty()
+
+    /** 批量还原：可能部分成功，返回 restored 与 failed 明细。 */
+    suspend fun restore(c: PanelClient, ids: List<String>): RestoreResp =
+        c.request<RestoreResp>("POST", "/api/files/restore", Http.json.encodeToString(RestoreReq(ids)))
+            ?: RestoreResp()
+
+    /** 彻底删除回收站条目：all=true 清空全部，否则按 ids 删除。 */
+    suspend fun recycleClear(c: PanelClient, all: Boolean, ids: List<String> = emptyList()): Int =
+        c.request<RecycleClearResp>(
+            "POST",
+            "/api/files/recycle-clear",
+            Http.json.encodeToString(RecycleClearReq(all = all, ids = ids)),
+        )?.removed ?: 0
+
+    /** 压缩：format 仅支持 "zip" / "targz"，返回输出归档绝对路径。 */
+    suspend fun compress(c: PanelClient, paths: List<String>, format: String): String =
+        c.request<FilePathResp>("POST", "/api/files/compress", Http.json.encodeToString(CompressReq(paths, format)))
+            ?.path.orEmpty()
+
+    /** 解压 .zip / .tar.gz / .tgz，返回解压目标目录绝对路径。 */
+    suspend fun decompress(c: PanelClient, path: String): String =
+        c.request<FilePathResp>("POST", "/api/files/decompress", Http.json.encodeToString(DecompressReq(path)))
+            ?.path.orEmpty()
+
+    /** 修改权限，mode 为八进制字符串如 "0644"。 */
+    suspend fun chmod(c: PanelClient, path: String, mode: String) {
+        c.request<Unit>("POST", "/api/files/chmod", Http.json.encodeToString(ChmodReq(path, mode)))
+    }
+
+    /** 复制到目标目录 dst（重名后端自动加 (n) 不覆盖）。 */
+    suspend fun copy(c: PanelClient, paths: List<String>, dst: String): FileCopyResp =
+        c.request<FileCopyResp>("POST", "/api/files/copy", Http.json.encodeToString(CopyReq(paths, dst)))
+            ?: FileCopyResp()
+
+    /** 移动单个源路径 src 到目标目录 dst。 */
+    suspend fun move(c: PanelClient, src: String, dst: String) {
+        c.request<Unit>("POST", "/api/files/move", Http.json.encodeToString(MoveReq(src, dst)))
+    }
+
+    /** 目录树（仅子目录，供目录选择器懒加载）。 */
+    suspend fun tree(c: PanelClient, path: String): FileTreeResp =
+        c.request<FileTreeResp>("GET", "/api/files/tree", query = listOf("path" to path))
+            ?: FileTreeResp(path = path)
+
+    /** 文件名搜索：type 为 all / file / dir；root 为空时搜全盘/所有磁盘。 */
+    suspend fun search(c: PanelClient, q: String, limit: Int = 200, type: String = "all", root: String? = null): FileSearchResp {
+        val query = mutableListOf("q" to q, "limit" to limit.toString(), "type" to type)
+        if (!root.isNullOrBlank()) query.add("root" to root)
+        return c.request<FileSearchResp>("GET", "/api/files/search", query = query)
+            ?: FileSearchResp()
     }
 
     suspend fun upload(c: PanelClient, dir: String, file: File, filename: String = file.name, onProgress: (Long) -> Unit = {}) {

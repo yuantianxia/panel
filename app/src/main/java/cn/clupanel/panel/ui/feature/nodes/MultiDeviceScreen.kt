@@ -13,8 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
@@ -43,7 +44,12 @@ import cn.clupanel.panel.core.util.fmtTime
 import cn.clupanel.panel.core.util.isNodeOnline
 import cn.clupanel.panel.data.NodeItem
 import cn.clupanel.panel.data.ServerInfo
+import cn.clupanel.panel.data.repo.AuthRepo
 import cn.clupanel.panel.data.repo.NodeRepo
+import cn.clupanel.panel.ui.components.SegmentedTabs
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import cn.clupanel.panel.ui.components.ActionChip
 import cn.clupanel.panel.ui.components.BadgeTone
 import cn.clupanel.panel.ui.components.CodeBlock
 import cn.clupanel.panel.ui.components.ConfirmDialog
@@ -83,6 +89,12 @@ data class MultiDeviceUiState(
     val error: String? = null,
     val batchRunning: Boolean = false,
     val batchResults: List<BatchNodeResult> = emptyList(),
+    val role: String = "",
+    val addOpen: Boolean = false,
+    val addBusy: Boolean = false,
+    val addError: String? = null,
+    val tokenValue: String = "",
+    val tokenBusy: Boolean = false,
 )
 
 class MultiDeviceViewModel(
@@ -97,6 +109,75 @@ class MultiDeviceViewModel(
 
     init {
         load(manual = false)
+        viewModelScope.launch {
+            when (val r = safeCall { AuthRepo().me(server) }) {
+                is ApiResult.Success -> _ui.update { it.copy(role = r.value.role) }
+                is ApiResult.Failure -> Unit
+            }
+        }
+    }
+
+    fun openAdd() {
+        _ui.update { it.copy(addOpen = true, addError = null) }
+        loadToken()
+    }
+
+    fun closeAdd() {
+        if (_ui.value.addBusy || _ui.value.tokenBusy) return
+        _ui.update { it.copy(addOpen = false, addError = null, tokenValue = "") }
+    }
+
+    private fun loadToken() {
+        if (_ui.value.tokenBusy) return
+        _ui.update { it.copy(tokenBusy = true) }
+        viewModelScope.launch {
+            when (val r = safeCall { repo.nodeToken(server) }) {
+                is ApiResult.Success -> _ui.update { it.copy(tokenValue = r.value, tokenBusy = false) }
+                is ApiResult.Failure -> _ui.update { it.copy(tokenBusy = false, addError = if (r.isUnauthorized) null else r.message) }
+            }
+        }
+    }
+
+    fun regenerateToken() {
+        if (_ui.value.tokenBusy) return
+        _ui.update { it.copy(tokenBusy = true, addError = null) }
+        viewModelScope.launch {
+            when (val r = safeCall { repo.regenerateToken(server) }) {
+                is ApiResult.Success -> {
+                    _ui.update { it.copy(tokenValue = r.value, tokenBusy = false, addError = null) }
+                    toast("已重置节点接入 Token，请同步更新各节点 Agent 配置", NoticeKind.Success)
+                }
+                is ApiResult.Failure -> _ui.update { it.copy(tokenBusy = false, addError = if (r.isUnauthorized) null else r.message) }
+            }
+        }
+    }
+
+    fun sshInstall(host: String, port: String, user: String, authType: String, password: String, privateKey: String, passphrase: String, name: String, serverUrl: String) {
+        if (_ui.value.addBusy) return
+        val portInt = port.trim().toIntOrNull()
+        when {
+            host.isBlank() -> _ui.update { it.copy(addError = "请填写目标服务器 IP 或域名") }
+            portInt == null || portInt !in 1..65535 -> _ui.update { it.copy(addError = "端口须为 1~65535 的整数") }
+            user.isBlank() -> _ui.update { it.copy(addError = "请填写 SSH 登录用户名") }
+            authType == "password" && password.isBlank() -> _ui.update { it.copy(addError = "请填写 SSH 登录密码") }
+            authType == "key" && privateKey.isBlank() -> _ui.update { it.copy(addError = "请粘贴 SSH 私钥") }
+            serverUrl.isBlank() -> _ui.update { it.copy(addError = "请填写面板连接地址") }
+        }
+        val p = portInt
+        if (_ui.value.addError != null || p == null) return
+        _ui.update { it.copy(addBusy = true, addError = null) }
+        viewModelScope.launch {
+            when (val r = safeCall { repo.sshInstall(server, host.trim(), p, user.trim(), authType, password, privateKey, passphrase, name.trim(), serverUrl.trim()) }) {
+                is ApiResult.Success -> {
+                    _ui.update { it.copy(addBusy = false, addOpen = false, addError = null) }
+                    toast(r.value, NoticeKind.Success)
+                    load(manual = true)
+                }
+                is ApiResult.Failure -> _ui.update {
+                    it.copy(addBusy = false, addError = if (r.isUnauthorized) null else r.message + "\n提示：若安装包下载较慢导致超时，可稍后刷新列表确认节点是否已完成上线。")
+                }
+            }
+        }
     }
 
     fun refresh() = load(manual = true)
@@ -188,6 +269,11 @@ fun MultiDeviceScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Route
         isRefreshing = ui.refreshing,
         onRefresh = { vm.refresh() },
         actions = {
+            if (ui.role == "admin") {
+                IconButton(onClick = { vm.openAdd() }) {
+                    Icon(Icons.Outlined.Add, contentDescription = "添加节点")
+                }
+            }
             IconButton(onClick = { vm.refresh() }) {
                 Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
             }
@@ -246,7 +332,7 @@ fun MultiDeviceScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Route
                         subtitle = "在目标机器安装面板 Agent 接入后，即可在此集中管理",
                     )
                 }
-                else -> items(nodes, key = { it.id }) { n ->
+                else -> itemsIndexed(nodes, key = { idx, n -> "${n.id}-$idx" }) { _, n ->
                     NodeCard(
                         node = n,
                         onClick = { onNavigate(Routes.NodeDetail(n.id, n.name.ifBlank { n.hostname })) },
@@ -254,6 +340,10 @@ fun MultiDeviceScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Route
                 }
             }
         }
+    }
+
+    if (ui.addOpen && ui.role == "admin") {
+        AddNodeDialog(server = server, ui = ui, vm = vm)
     }
 
     if (batchOpen) {
@@ -413,6 +503,76 @@ private fun BatchExecDialog(
                 onRun(targets, script)
             },
             onDismiss = { confirmRun = false },
+        )
+    }
+}
+
+@Composable
+private fun AddNodeDialog(server: ServerInfo, ui: MultiDeviceUiState, vm: MultiDeviceViewModel) {
+    var tab by remember { mutableStateOf(0) }
+    var host by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("22") }
+    var user by remember { mutableStateOf("root") }
+    var authType by remember { mutableStateOf("password") }
+    var password by remember { mutableStateOf("") }
+    var privateKey by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var serverUrl by remember { mutableStateOf(server.host) }
+    var confirmRegen by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+
+    FormDialog(
+        title = "添加节点设备",
+        onDismiss = { vm.closeAdd() },
+        onConfirm = {
+            if (tab == 0) {
+                vm.sshInstall(host, port, user, authType, password, privateKey, passphrase, name, serverUrl)
+            } else {
+                vm.closeAdd()
+            }
+        },
+        confirmText = if (tab == 0) "开始安装接入" else "关闭",
+        confirmEnabled = !ui.addBusy,
+        busy = ui.addBusy,
+        errorText = ui.addError,
+    ) {
+        SegmentedTabs(options = listOf("SSH 一键安装", "接入 Token"), selectedIndex = tab, onSelect = { tab = it })
+        if (tab == 0) {
+            Text("通过 SSH 登录目标 Linux 主机自动下载、安装并启动 Agent 反连回面板（凭据不落库）。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LabeledField(value = host, onValueChange = { host = it }, label = "目标主机 IP / 域名", enabled = !ui.addBusy)
+            LabeledField(value = port, onValueChange = { port = it }, label = "SSH 端口", enabled = !ui.addBusy)
+            LabeledField(value = user, onValueChange = { user = it }, label = "SSH 用户名（建议 root）", enabled = !ui.addBusy)
+            SegmentedTabs(options = listOf("密码认证", "密钥认证"), selectedIndex = if (authType == "password") 0 else 1, onSelect = { authType = if (it == 0) "password" else "key" })
+            if (authType == "password") {
+                LabeledField(value = password, onValueChange = { password = it }, label = "SSH 密码", isPassword = true, enabled = !ui.addBusy)
+            } else {
+                LabeledField(value = privateKey, onValueChange = { privateKey = it }, label = "SSH 私钥 PEM", singleLine = false, minLines = 3, enabled = !ui.addBusy)
+                LabeledField(value = passphrase, onValueChange = { passphrase = it }, label = "私钥口令（可选）", isPassword = true, enabled = !ui.addBusy)
+            }
+            LabeledField(value = name, onValueChange = { name = it }, label = "节点显示名称（可选）", placeholder = "默认取目标 IP", supportingText = "1~64 位字母、数字、点、短横线或下划线", enabled = !ui.addBusy)
+            LabeledField(value = serverUrl, onValueChange = { serverUrl = it }, label = "面板连接地址（须目标机可达）", supportingText = "Agent 启动后通过该地址反连面板，请确保目标机网络可达", enabled = !ui.addBusy)
+        } else {
+            Text("节点接入 Token（Agent 凭此换取身份并上报指标，仅管理员可见）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ui.tokenValue.isNotBlank()) {
+                CodeBlock(text = ui.tokenValue, maxHeight = 120.dp)
+                ActionChip(text = "复制 Token", onClick = {
+                    clipboard.setText(AnnotatedString(ui.tokenValue))
+                }, primary = true)
+            } else {
+                Text("正在获取 Token…", fontSize = 12.sp)
+            }
+            ActionChip(text = "重新生成 Token（旧 Token 立即失效）", onClick = { confirmRegen = true }, danger = true, enabled = !ui.tokenBusy)
+        }
+    }
+
+    if (confirmRegen) {
+        ConfirmDialog(
+            title = "重置节点接入 Token",
+            message = "重置后所有尚未接入或需重新注册的旧 Token 会立即失效（已在线节点通常不受影响）。确认重置？",
+            danger = true,
+            onConfirm = { confirmRegen = false; vm.regenerateToken() },
+            onDismiss = { confirmRegen = false },
         )
     }
 }

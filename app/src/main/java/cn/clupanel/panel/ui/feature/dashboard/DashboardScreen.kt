@@ -179,6 +179,7 @@ class DashboardViewModel(
 
 private data class QuickEntry(val label: String, val icon: ImageVector, val route: Routes)
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(server: ServerInfo, onNavigate: (Routes) -> Unit) {
     val vm: DashboardViewModel = screenViewModel("dashboard-" + server.host) { DashboardViewModel(server) }
@@ -293,7 +294,7 @@ fun DashboardScreen(server: ServerInfo, onNavigate: (Routes) -> Unit) {
                                 QuickEntry("数据库", Icons.Outlined.Storage, Routes.Databases),
                                 QuickEntry("商店", Icons.Outlined.Extension, Routes.AppStore),
                                 QuickEntry("Docker", Icons.Outlined.Cloud, Routes.Docker),
-                                QuickEntry("终端", Icons.Outlined.Terminal, Routes.Terminal),
+                                QuickEntry("终端", Icons.Outlined.Terminal, Routes.Terminal()),
                                 QuickEntry("计划任务", Icons.Outlined.Schedule, Routes.Cron),
                                 QuickEntry("进程", Icons.Outlined.Memory, Routes.Proc),
                                 QuickEntry("防火墙", Icons.Outlined.Security, Routes.Firewall),
@@ -312,10 +313,18 @@ fun DashboardScreen(server: ServerInfo, onNavigate: (Routes) -> Unit) {
                             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             Text("更多运维", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 ActionChip("SSL证书", onClick = { onNavigate(Routes.Certs) })
+                                ActionChip("域名解析", onClick = { onNavigate(Routes.Dns) })
+                                ActionChip("SSH管理", onClick = { onNavigate(Routes.SshManage) })
+                                ActionChip("安全盘点", onClick = { onNavigate(Routes.VulnScan) })
                                 ActionChip("多机管理", onClick = { onNavigate(Routes.MultiDevice) })
-                                ActionChip("用户管理", onClick = { onNavigate(Routes.Users) })
+                                ActionChip("隧道穿透", onClick = { onNavigate(Routes.Tunnel) })
+                                ActionChip("MC开服", onClick = { onNavigate(Routes.McServer) })
                                 ActionChip("告警规则", onClick = { onNavigate(Routes.Alerts) })
                             }
                         }

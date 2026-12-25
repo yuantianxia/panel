@@ -1,14 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- APP 图标前景：简化盾牌 + 面板圆点 -->
+<!-- 品牌前景：几何圆角线条「云」字（对应 Web 端蓝底白字「云」品牌徽标），全部笔画位于 66dp 安全圆内 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#5EEAD4"
-        android:pathData="M54,26 L74,34 L74,52 C74,64 65,74 54,80 C43,74 34,64 34,52 L34,34 Z" />
+        android:pathData="M40,38 L68,38"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
     <path
-        android:fillColor="#0F172A"
-        android:pathData="M46,52 h16 v5 h-16 Z M46,62 h10 v5 h-10 Z" />
+        android:pathData="M29,48.5 L79,48.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M53.5,49.5 L42.5,70 L71.5,70"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M59,55 L65,63.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

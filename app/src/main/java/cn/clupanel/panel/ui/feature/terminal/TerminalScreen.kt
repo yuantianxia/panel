@@ -70,8 +70,8 @@ private val TERM_KEYS: List<Pair<String, String>> = listOf(
 )
 
 @Composable
-fun TerminalScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) -> Unit) {
-    val vm: TerminalViewModel = screenViewModel(key = "term-${server.host}") { TerminalViewModel(server) }
+fun TerminalScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) -> Unit, initialTarget: String = "local") {
+    val vm: TerminalViewModel = screenViewModel(key = "term-${server.host}-$initialTarget") { TerminalViewModel(server, initialTarget = initialTarget) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
@@ -127,6 +127,17 @@ fun TerminalScreen(server: ServerInfo, onBack: () -> Unit, onNavigate: (Routes) 
                         onClick = { vm.selectTarget(t) },
                         label = { Text(h.name.ifBlank { h.host }, fontSize = 12.sp) },
                     )
+                }
+                // 外部跳转进入的容器 exec / 节点终端目标（不在本机/SSH 芯片中）也显示为可辨识的选中项
+                val knownTargets = setOf("local") + ui.hosts.map { "ssh:${it.id}" }.toSet()
+                if (ui.target !in knownTargets) {
+                    val label = when {
+                        ui.target.startsWith("docker:") -> "容器: ${ui.target.removePrefix("docker:")}"
+                        ui.target.startsWith("node:") -> "节点 #${ui.target.removePrefix("node:")}"
+                        ui.target.startsWith("ssh:") -> "主机 #${ui.target.removePrefix("ssh:")}"
+                        else -> ui.target
+                    }
+                    FilterChip(selected = true, onClick = { vm.selectTarget(ui.target) }, label = { Text(label, fontSize = 12.sp) })
                 }
             }
 

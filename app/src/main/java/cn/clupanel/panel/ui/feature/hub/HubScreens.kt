@@ -20,7 +20,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.GppGood
+import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.outlined.SwapCalls
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Extension
@@ -76,43 +82,51 @@ private data class HubItem(
 
 private data class HubGroup(val title: String, val items: List<HubItem>)
 
+// 分组与 Web 端侧边栏分组保持一致（站点与服务 / 虚拟化 / 系统运维 / 面板）
 private fun serviceGroups(): List<HubGroup> = listOf(
     HubGroup(
         "站点与服务",
         listOf(
             HubItem("网站", "站点与服务", Icons.Outlined.Language, Routes.Sites, "website site wangzhan"),
+            HubItem("域名解析", "站点与服务", Icons.Outlined.Dns, Routes.Dns, "dns domain yuming jiexi"),
             HubItem("数据库", "站点与服务", Icons.Outlined.Storage, Routes.Databases, "database mysql pg shujuku"),
             HubItem("软件商店", "站点与服务", Icons.Outlined.Extension, Routes.AppStore, "app store apps store ruanjian"),
+            HubItem("MC开服", "站点与服务", Icons.Outlined.SportsEsports, Routes.McServer, "mc minecraft mcserver kaifu"),
             HubItem("Docker", "站点与服务", Icons.Outlined.Cloud, Routes.Docker, "docker container rongqi"),
-            HubItem("终端", "站点与服务", Icons.Outlined.Terminal, Routes.Terminal, "terminal shell ssh zhongduan"),
+            HubItem("终端", "站点与服务", Icons.Outlined.Terminal, Routes.Terminal(), "terminal shell ssh zhongduan"),
+        ),
+    ),
+    HubGroup(
+        "虚拟化",
+        listOf(
+            HubItem("虚拟机与容器", "虚拟化", Icons.Outlined.Computer, Routes.Virt, "virt lxc kvm incus xuni"),
         ),
     ),
 )
 
 private fun opsGroups(): List<HubGroup> = listOf(
     HubGroup(
-        "监控与任务",
+        "系统运维",
         listOf(
-            HubItem("计划任务", "监控与任务", Icons.Outlined.Schedule, Routes.Cron, "cron task jihua"),
-            HubItem("进程管理", "监控与任务", Icons.Outlined.Memory, Routes.Proc, "process service jincheng"),
-            HubItem("告警策略", "监控与任务", Icons.Outlined.Alarm, Routes.Alerts, "alert alarm gaojing"),
-            HubItem("多机管理", "监控与任务", Icons.Outlined.Devices, Routes.MultiDevice, "node device duoji"),
+            HubItem("计划任务", "系统运维", Icons.Outlined.Schedule, Routes.Cron, "cron task jihua"),
+            HubItem("告警策略", "系统运维", Icons.Outlined.Alarm, Routes.Alerts, "alert alarm gaojing"),
+            HubItem("进程管理", "系统运维", Icons.Outlined.Memory, Routes.Proc, "process service jincheng"),
+            HubItem("隧道穿透", "系统运维", Icons.Outlined.SwapCalls, Routes.Tunnel, "tunnel frp retunnel suidao"),
+            HubItem("节点管理", "系统运维", Icons.Outlined.Devices, Routes.MultiDevice, "node device duoji jiedian"),
+            HubItem("SSH 管理", "系统运维", Icons.Outlined.VpnKey, Routes.SshManage, "ssh localssh sshguanli"),
+            HubItem("防火墙", "系统运维", Icons.Outlined.Security, Routes.Firewall, "firewall fw fanghuoqiang"),
+            HubItem("云安全组", "系统运维", Icons.Outlined.GppGood, Routes.CloudSg, "cloud sg security group anquan"),
+            HubItem("SSL 证书", "系统运维", Icons.Outlined.VpnKey, Routes.Certs, "ssl cert https zhengshu"),
+            HubItem("安全盘点", "系统运维", Icons.Outlined.BugReport, Routes.VulnScan, "vuln security scan lou dong saomiao"),
         ),
     ),
     HubGroup(
-        "安全与网络",
+        "面板",
         listOf(
-            HubItem("防火墙", "安全与网络", Icons.Outlined.Security, Routes.Firewall, "firewall fw fanghuoqiang"),
-            HubItem("SSL 证书", "安全与网络", Icons.Outlined.VpnKey, Routes.Certs, "ssl cert https zhengshu"),
-        ),
-    ),
-    HubGroup(
-        "系统与权限",
-        listOf(
-            HubItem("审计日志", "系统与权限", Icons.Outlined.Description, Routes.Audit, "audit log rizhi"),
-            HubItem("通知与存储", "系统与权限", Icons.Outlined.Notifications, Routes.Notify, "notify notice storage tongzhi"),
-            HubItem("用户管理", "系统与权限", Icons.Outlined.People, Routes.Users, "user account yonghu"),
-            HubItem("系统设置", "系统与权限", Icons.Outlined.Settings, Routes.Settings, "setting system shezhi"),
+            HubItem("审计日志", "面板", Icons.Outlined.Description, Routes.Audit, "audit log rizhi"),
+            HubItem("通知与存储", "面板", Icons.Outlined.Notifications, Routes.Notify, "notify notice storage tongzhi"),
+            HubItem("用户管理", "面板", Icons.Outlined.People, Routes.Users, "user account yonghu"),
+            HubItem("系统设置", "面板", Icons.Outlined.Settings, Routes.Settings, "setting system shezhi"),
         ),
     ),
 )
@@ -146,7 +160,7 @@ private fun matches(item: HubItem, query: String): Boolean {
 @Composable
 fun ServiceHubScreen(server: ServerInfo, onNavigate: (Routes) -> Unit) {
     val groups = remember { serviceGroups() }
-    PageScaffold(title = "服务", onBack = null, subtitle = "网站、数据库与应用运行环境") { pad ->
+    PageScaffold(title = "服务", onBack = null, subtitle = "网站、域名、数据库、Docker 与虚拟化") { pad ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(pad),
             contentPadding = PaddingValues(16.dp),
@@ -167,7 +181,7 @@ fun OpsHubScreen(server: ServerInfo, onNavigate: (Routes) -> Unit) {
         groups.map { g -> g.copy(items = g.items.filter { matches(it, query) }) }.filter { it.items.isNotEmpty() }
     }
 
-    PageScaffold(title = "运维", onBack = null, subtitle = "监控任务、安全网络与系统权限") { pad ->
+    PageScaffold(title = "运维", onBack = null, subtitle = "任务告警、隧道节点、安全与面板设置") { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             SearchBar(
                 value = query,

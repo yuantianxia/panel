@@ -31,7 +31,15 @@ sealed interface Routes {
     @Serializable data object Databases : Routes
     @Serializable data object AppStore : Routes
     @Serializable data object Docker : Routes
-    @Serializable data object Terminal : Routes
+    /** target: "local" | "ssh:<hostId>" | "docker:<容器名>" | "node:<节点ID>" */
+    @Serializable data class Terminal(val target: String = "local") : Routes
+    @Serializable data object Dns : Routes
+    @Serializable data object Tunnel : Routes
+    @Serializable data object SshManage : Routes
+    @Serializable data object Virt : Routes
+    @Serializable data object McServer : Routes
+    @Serializable data object VulnScan : Routes
+    @Serializable data object CloudSg : Routes
     @Serializable data object Cron : Routes
     @Serializable data object Proc : Routes
     @Serializable data object MultiDevice : Routes

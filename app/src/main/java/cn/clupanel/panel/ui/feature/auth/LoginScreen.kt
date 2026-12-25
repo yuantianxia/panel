@@ -53,6 +53,7 @@ import cn.clupanel.panel.data.ServerInfo
 import cn.clupanel.panel.data.ServerStore
 import cn.clupanel.panel.data.repo.AuthRepo
 import cn.clupanel.panel.ui.components.BadgeTone
+import cn.clupanel.panel.ui.components.BrandLogo
 import cn.clupanel.panel.ui.components.ErrorBanner
 import cn.clupanel.panel.ui.components.LabeledField
 import cn.clupanel.panel.ui.components.PageScaffold
@@ -229,7 +230,7 @@ fun LoginScreen(host: String, qrKey: String, onBack: () -> Unit, onLoggedIn: () 
         ) {
             PanelCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    BrandLogo(size = 38.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(server.name.ifBlank { shortHost(server.host) }, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)

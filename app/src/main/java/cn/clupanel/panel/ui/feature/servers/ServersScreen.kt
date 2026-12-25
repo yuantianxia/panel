@@ -66,6 +66,7 @@ import cn.clupanel.panel.data.ServerInfo
 import cn.clupanel.panel.data.ServerStore
 import cn.clupanel.panel.data.UpdateInfo
 import cn.clupanel.panel.ui.components.BadgeTone
+import cn.clupanel.panel.ui.components.BrandLogo
 import cn.clupanel.panel.ui.components.ConfirmDialog
 import cn.clupanel.panel.ui.components.EmptyView
 import cn.clupanel.panel.ui.components.ErrorBanner
@@ -209,19 +210,7 @@ fun ServersScreen(onNavigate: (Routes) -> Unit) {
             item(key = "brand") {
                 PanelCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Outlined.Dns,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
+                        BrandLogo(size = 46.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("云枢面板", fontSize = 20.sp, fontWeight = FontWeight.Bold)

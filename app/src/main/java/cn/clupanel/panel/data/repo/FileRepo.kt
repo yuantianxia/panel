@@ -4,6 +4,11 @@ import cn.clupanel.panel.data.FileList
 import cn.clupanel.panel.data.PanelClient
 import cn.clupanel.panel.data.ServerInfo
 import cn.clupanel.panel.data.api.FileApi
+import cn.clupanel.panel.data.api.FileCopyResp
+import cn.clupanel.panel.data.api.FileSearchResp
+import cn.clupanel.panel.data.api.FileTreeResp
+import cn.clupanel.panel.data.api.RecycleItem
+import cn.clupanel.panel.data.api.RestoreResp
 import cn.clupanel.panel.data.clientFor
 import java.io.File
 import java.io.OutputStream
@@ -30,4 +35,34 @@ open class FileRepo(private val clientFactory: (ServerInfo) -> PanelClient = ::c
 
     open suspend fun download(server: ServerInfo, path: String, out: OutputStream, onProgress: (Long, Long) -> Unit = { _, _ -> }) =
         FileApi.download(clientFactory(server), path, out, onProgress)
+
+    open suspend fun recycleList(server: ServerInfo): List<RecycleItem> =
+        FileApi.recycleList(clientFactory(server))
+
+    open suspend fun restore(server: ServerInfo, ids: List<String>): RestoreResp =
+        FileApi.restore(clientFactory(server), ids)
+
+    open suspend fun recycleClear(server: ServerInfo, all: Boolean, ids: List<String> = emptyList()): Int =
+        FileApi.recycleClear(clientFactory(server), all, ids)
+
+    open suspend fun compress(server: ServerInfo, paths: List<String>, format: String): String =
+        FileApi.compress(clientFactory(server), paths, format)
+
+    open suspend fun decompress(server: ServerInfo, path: String): String =
+        FileApi.decompress(clientFactory(server), path)
+
+    open suspend fun chmod(server: ServerInfo, path: String, mode: String) =
+        FileApi.chmod(clientFactory(server), path, mode)
+
+    open suspend fun copy(server: ServerInfo, paths: List<String>, dst: String): FileCopyResp =
+        FileApi.copy(clientFactory(server), paths, dst)
+
+    open suspend fun move(server: ServerInfo, src: String, dst: String) =
+        FileApi.move(clientFactory(server), src, dst)
+
+    open suspend fun tree(server: ServerInfo, path: String): FileTreeResp =
+        FileApi.tree(clientFactory(server), path)
+
+    open suspend fun search(server: ServerInfo, q: String, limit: Int = 200, type: String = "all", root: String? = null): FileSearchResp =
+        FileApi.search(clientFactory(server), q, limit, type, root)
 }

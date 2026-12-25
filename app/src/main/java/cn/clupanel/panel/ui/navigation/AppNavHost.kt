@@ -49,6 +49,13 @@ import cn.clupanel.panel.ui.feature.security.FirewallScreen
 import cn.clupanel.panel.ui.feature.servers.AddServerScreen
 import cn.clupanel.panel.ui.feature.servers.ServersScreen
 import cn.clupanel.panel.ui.feature.settings.SettingsScreen
+import cn.clupanel.panel.ui.feature.dns.DnsScreen
+import cn.clupanel.panel.ui.feature.tunnel.TunnelScreen
+import cn.clupanel.panel.ui.feature.ssh.SshManageScreen
+import cn.clupanel.panel.ui.feature.virt.VirtScreen
+import cn.clupanel.panel.ui.feature.mc.McScreen
+import cn.clupanel.panel.ui.feature.vuln.VulnScanScreen
+import cn.clupanel.panel.ui.feature.cloudsg.CloudSgScreen
 import cn.clupanel.panel.ui.feature.sites.SitesScreen
 import cn.clupanel.panel.ui.feature.store.AppStoreScreen
 import cn.clupanel.panel.ui.feature.terminal.TerminalScreen
@@ -223,7 +230,19 @@ fun AppNavHost() {
             composable<Routes.Databases> { RequireServer(navController) { s -> DatabaseScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
             composable<Routes.AppStore> { RequireServer(navController) { s -> AppStoreScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
             composable<Routes.Docker> { RequireServer(navController) { s -> DockerScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
-            composable<Routes.Terminal> { RequireServer(navController) { s -> TerminalScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
+            composable<Routes.Terminal> { entry ->
+                val r = entry.toRoute<Routes.Terminal>()
+                RequireServer(navController) { s ->
+                    TerminalScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }, initialTarget = r.target)
+                }
+            }
+            composable<Routes.Dns> { RequireServer(navController) { s -> DnsScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
+            composable<Routes.Tunnel> { RequireServer(navController) { s -> TunnelScreen(s, onBack = { navController.popBackStack() }) } }
+            composable<Routes.SshManage> { RequireServer(navController) { s -> SshManageScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
+            composable<Routes.Virt> { RequireServer(navController) { s -> VirtScreen(s, onBack = { navController.popBackStack() }) } }
+            composable<Routes.McServer> { RequireServer(navController) { s -> McScreen(s, onBack = { navController.popBackStack() }) } }
+            composable<Routes.VulnScan> { RequireServer(navController) { s -> VulnScanScreen(s, onBack = { navController.popBackStack() }) } }
+            composable<Routes.CloudSg> { RequireServer(navController) { s -> CloudSgScreen(s, onBack = { navController.popBackStack() }) } }
             composable<Routes.Cron> { RequireServer(navController) { s -> CronScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
             composable<Routes.Proc> { RequireServer(navController) { s -> ProcScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
             composable<Routes.MultiDevice> { RequireServer(navController) { s -> MultiDeviceScreen(s, onBack = { navController.popBackStack() }, onNavigate = { navController.navigate(it) }) } }
