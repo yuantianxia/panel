@@ -46,6 +46,9 @@ public sealed class AppSettings
 
     public bool SidebarExpanded { get; set; } = true;
 
+    /// <summary>工作台展示模式：card / list</summary>
+    public string HomeViewMode { get; set; } = "card";
+
     public string LastOpenedServerId { get; set; } = "";
 
     public AppSettings Clone() => (AppSettings)MemberwiseClone();

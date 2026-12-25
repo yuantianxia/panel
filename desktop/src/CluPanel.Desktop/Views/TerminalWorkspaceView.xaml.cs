@@ -2,6 +2,8 @@ using CluPanel.Desktop.Models;
 using CluPanel.Desktop.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace CluPanel.Desktop.Views;
 
@@ -14,12 +16,18 @@ public sealed partial class TerminalWorkspaceView : UserControl
     private IReadOnlyList<QuickCommand> _quickCommands = Array.Empty<QuickCommand>();
     private bool _soloMode;
     private bool _suppressBackend;
+    private bool _splitterDragging;
+    private Brush? _splitterDefaultBrush;
+    private Windows.Foundation.Point _splitterDragOrigin;
+    private double _splitterStartLeftWidth;
+    private double _splitterStartRightWidth;
 
     public TerminalWorkspaceView() : this(new ServerProfile(), "panel") { }
 
     public TerminalWorkspaceView(ServerProfile profile, string sessionMode = "panel")
     {
         InitializeComponent();
+        _splitterDefaultBrush = PaneSplitter.Background;
         _profile = profile.Clone();
         _suppressBackend = true;
         BackendBox.SelectedIndex = sessionMode.Equals("ssh", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
@@ -91,6 +99,7 @@ public sealed partial class TerminalWorkspaceView : UserControl
     {
         _soloMode = !_soloMode;
         SplitToggle.IsEnabled = !_soloMode;
+        ToolTipService.SetToolTip(FocusModeButton, _soloMode ? "退出专注单窗格并恢复分屏" : "仅显示当前激活窗格（再次点击恢复分屏）");
         if (_soloMode)
         {
             Pane2Host.Content ??= _pane2;
@@ -109,6 +118,55 @@ public sealed partial class TerminalWorkspaceView : UserControl
     private async void OnReconnectClick(object sender, RoutedEventArgs e) => await _activePane.ReconnectAsync();
     private void OnDisconnectClick(object sender, RoutedEventArgs e) => _activePane.Disconnect();
     private void OnClearClick(object sender, RoutedEventArgs e) => _activePane.ClearScreen();
+
+    private void OnSplitterPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (SplitToggle.IsChecked == true && !_soloMode)
+            PaneSplitter.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1F, 0x6F, 0xEB));
+    }
+
+    private void OnSplitterPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_splitterDragging) return;
+        if (_splitterDefaultBrush != null) PaneSplitter.Background = _splitterDefaultBrush;
+    }
+
+    private void OnSplitterPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (SplitToggle.IsChecked != true || _soloMode) return;
+        _splitterDragging = true;
+        _splitterDragOrigin = e.GetCurrentPoint(PanesGrid).Position;
+        _splitterStartLeftWidth = Pane1Host.ActualWidth;
+        _splitterStartRightWidth = Pane2Host.ActualWidth;
+        PaneSplitter.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_splitterDragging) return;
+        double total = _splitterStartLeftWidth + _splitterStartRightWidth;
+        double minPane = Math.Min(180, total / 2);
+        double delta = e.GetCurrentPoint(PanesGrid).Position.X - _splitterDragOrigin.X;
+        double left = Math.Clamp(_splitterStartLeftWidth + delta, minPane, Math.Max(minPane, total - minPane));
+        PanesGrid.ColumnDefinitions[0].Width = new GridLength(left, GridUnitType.Pixel);
+        PanesGrid.ColumnDefinitions[2].Width = new GridLength(Math.Max(0, total - left), GridUnitType.Pixel);
+        e.Handled = true;
+    }
+
+    private void OnSplitterPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_splitterDragging) return;
+        _splitterDragging = false;
+        try { PaneSplitter.ReleasePointerCapture(e.Pointer); } catch { }
+        OnSplitterPointerExited(sender, e);
+    }
+
+    private void OnSplitterPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _splitterDragging = false;
+        OnSplitterPointerExited(sender, e);
+    }
 
     private void OnFontSmaller(object sender, RoutedEventArgs e) => AdjustFont(-1);
     private void OnFontLarger(object sender, RoutedEventArgs e) => AdjustFont(1);

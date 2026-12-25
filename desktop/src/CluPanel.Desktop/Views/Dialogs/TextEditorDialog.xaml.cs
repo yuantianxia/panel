@@ -16,6 +16,15 @@ public sealed partial class TextEditorDialog : ContentDialog
         EncodingCombo.SelectedIndex = ResolveEncodingIndex(initialEncoding);
         _saveAsync = saveAsync;
         _loading = false;
+        UpdateStats();
+    }
+
+    private void UpdateStats()
+    {
+        var text = EditorBox.Text ?? "";
+        int lines = 1;
+        foreach (char c in text) if (c == '\n') lines++;
+        StatsText.Text = $"{lines:N0} 行 · {text.Length:N0} 字符";
     }
 
     private static int ResolveEncodingIndex(string? encoding)
@@ -32,6 +41,7 @@ public sealed partial class TextEditorDialog : ContentDialog
 
     private void OnTextChanged(object sender, TextChangedEventArgs e)
     {
+        UpdateStats();
         if (_loading) return;
         IsDirty = true;
         DirtyLabel.Text = "已修改（未保存）";

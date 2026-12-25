@@ -6,14 +6,17 @@
     xmlns:models="using:CluPanel.Desktop.Models"
     xmlns:vm="using:CluPanel.Desktop.ViewModels">
 
-  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="10" Padding="16"
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto"
         Background="{ThemeResource AppWindowBackgroundBrush}"
         AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
 
-    <!-- 第 1 行：模式、导航与面包屑 -->
-    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="10,8">
-      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
-        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="132" MinHeight="32"
+    <!-- Row 0：模式与连接栏 -->
+    <Border Grid.Row="0" Background="{ThemeResource AppSurfaceBrush}"
+            BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1"
+            Padding="16,10">
+      <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+
+        <ComboBox Grid.Column="0" x:Name="ModeBox" SelectedIndex="0" MinWidth="136" MinHeight="32"
                   VerticalAlignment="Center" SelectionChanged="OnModeChanged"
                   AutomationProperties.Name="文件管理模式"
                   ToolTipService.ToolTip="面板直通：直接继承面板登录权限管理面板主机文件，无需 FTP/SSH 凭据；也可切换 SFTP / FTP 直连">
@@ -22,135 +25,238 @@
           <ComboBoxItem Content="FTP 直连" />
         </ComboBox>
 
-        <Button Grid.Column="1" Style="{StaticResource IconButton}" Click="OnUpClick"
-                ToolTipService.ToolTip="上级目录">
-          <FontIcon Glyph="&#xE70E;" FontSize="14" />
-        </Button>
-        <Button Grid.Column="2" Style="{StaticResource IconButton}" Click="OnRefreshClick"
-                ToolTipService.ToolTip="刷新目录">
-          <FontIcon Glyph="&#xE72C;" FontSize="14" />
-        </Button>
-        <Button Grid.Column="3" Style="{StaticResource IconButton}" Click="OnReconnectClick"
-                ToolTipService.ToolTip="重新连接">
-          <SymbolIcon Symbol="Sync" />
-        </Button>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+          <Button Style="{StaticResource IconButton}" Click="OnUpClick"
+                  ToolTipService.ToolTip="上级目录" AutomationProperties.Name="上级目录">
+            <SymbolIcon Symbol="Up" />
+          </Button>
+          <Button Style="{StaticResource IconButton}" Click="OnRefreshClick"
+                  ToolTipService.ToolTip="刷新目录" AutomationProperties.Name="刷新目录">
+            <FontIcon Glyph="&#xE72C;" FontSize="14" />
+          </Button>
+          <Button Style="{StaticResource IconButton}" Click="OnReconnectClick"
+                  ToolTipService.ToolTip="重新连接当前协议会话" AutomationProperties.Name="重新连接">
+            <SymbolIcon Symbol="Sync" />
+          </Button>
+        </StackPanel>
 
-        <Border Grid.Column="4" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8"
-                MinHeight="32" Padding="6,0" VerticalAlignment="Center" Margin="4,0">
-          <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
-                        VerticalAlignment="Center">
-            <ItemsControl ItemsSource="{Binding Breadcrumbs}">
-              <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                  <StackPanel Orientation="Horizontal" Spacing="2" />
-                </ItemsPanelTemplate>
-              </ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="vm:BreadcrumbItem">
-                  <Button Content="{x:Bind Label}" Tag="{x:Bind Path}" Click="OnBreadcrumbClick"
-                          Style="{StaticResource GhostButton}" MinHeight="28" Padding="8,0" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </ScrollViewer>
-        </Border>
-
-        <Button Grid.Column="5" Content="复制路径" Click="OnCopyPathClick"
-                Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
-        <Button Grid.Column="6" Content="传输队列" Click="OnOpenTransfersClick"
-                Style="{StaticResource SecondaryButton}" VerticalAlignment="Center" Margin="2,0,0,0" />
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="8,0,0,0">
+          <Button Click="OnCopyPathClick" Style="{StaticResource GhostButton}" MinHeight="32" Padding="10,0"
+                  ToolTipService.ToolTip="复制当前远端路径">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+              <TextBlock Text="复制路径" FontSize="12" />
+            </StackPanel>
+          </Button>
+          <Button Click="OnOpenTransfersClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="12,0">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE896;" FontSize="13" />
+              <TextBlock Text="打开传输队列" FontSize="12" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
       </Grid>
     </Border>
 
-    <InfoBar x:Name="ErrorBar" Grid.Row="1" Severity="Error" IsOpen="False" IsClosable="True" Title="文件操作失败" />
+    <!-- Row 1：地址栏、路径跳转、筛选与远程搜索 -->
+    <Border Grid.Row="1" Background="{ThemeResource AppSurfaceBrush}"
+            BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1"
+            Padding="16,10">
+      <StackPanel Spacing="8">
 
-    <!-- 第 2 行：路径跳转、筛选与远程搜索 -->
-    <Grid Grid.Row="2" ColumnDefinitions="*,Auto,200,180,Auto,Auto,Auto" ColumnSpacing="8">
-      <TextBox Grid.Column="0" x:Name="AddressBox" Text="{Binding AddressInput, Mode=TwoWay}"
-               PlaceholderText="输入远端路径后回车跳转" KeyDown="OnAddressKeyDown" MinHeight="32" />
-      <Button Grid.Column="1" Content="跳转" Click="OnGoClick" Style="{StaticResource SecondaryButton}" />
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+          <Border Grid.Column="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="7"
+                  MinHeight="32" Padding="4,0" VerticalAlignment="Center">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          VerticalAlignment="Center" HorizontalAlignment="Stretch">
+              <ItemsControl ItemsSource="{Binding Breadcrumbs}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="0" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:BreadcrumbItem">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <Button Content="{x:Bind Label}" Tag="{x:Bind Path}" Click="OnBreadcrumbClick"
+                              Style="{StaticResource GhostButton}" MinHeight="28" Padding="8,0" FontSize="12" />
+                      <TextBlock Text="›" Style="{StaticResource CaptionText}" FontSize="13"
+                                 VerticalAlignment="Center" Margin="1,0" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Border>
 
-      <TextBox Grid.Column="2" x:Name="FilterBox" Text="{Binding FilterText, Mode=TwoWay}"
-               PlaceholderText="筛选当前列表…" MinHeight="32" />
-      <TextBox Grid.Column="3" x:Name="SearchBox" PlaceholderText="远程搜索文件名"
-               KeyDown="OnSearchKeyDown" MinHeight="32" />
+          <TextBox Grid.Column="1" x:Name="AddressBox" Width="280" MinHeight="32" VerticalAlignment="Center"
+                   Text="{Binding AddressInput, Mode=TwoWay}"
+                   PlaceholderText="输入远端路径后回车跳转" KeyDown="OnAddressKeyDown"
+                   ToolTipService.ToolTip="输入完整路径或相对当前目录的路径，按 Enter 跳转" />
+          <Button Grid.Column="2" Content="转到" Click="OnGoClick"
+                  Style="{StaticResource SecondaryButton}" MinHeight="32" Padding="12,0" VerticalAlignment="Center" />
+        </Grid>
 
-      <ToggleButton Grid.Column="4" x:Name="RecursiveToggle" Content="递归" IsChecked="True"
-                    MinHeight="32" Padding="10,0" FontSize="12" VerticalAlignment="Center" />
-      <Button Grid.Column="5" Content="搜索" Click="OnSearchClick" Style="{StaticResource SecondaryButton}" />
-      <Button Grid.Column="6" x:Name="ExitSearchButton" Content="退出搜索" Visibility="Collapsed"
-              Click="OnExitSearchClick" Style="{StaticResource PrimaryButton}" />
-    </Grid>
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <TextBlock Text="{Binding HeaderModeText}" Style="{StaticResource SubtleText}" FontWeight="Medium" />
+            <TextBlock Text="支持拖拽本地文件或文件夹到此处直接上传" Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+          </StackPanel>
 
-    <!-- 第 3 行：文件操作工具条 -->
-    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="10,8">
-      <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-          <Button Click="OnUploadFilesClick" Style="{StaticResource PrimaryButton}">
-            <Button.Content>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBox x:Name="FilterBox" Width="160" MinHeight="32"
+                     Text="{Binding FilterText, Mode=TwoWay}"
+                     PlaceholderText="筛选当前目录…" />
+            <TextBox x:Name="SearchBox" Width="190" MinHeight="32" PlaceholderText="搜索远程文件…"
+                     KeyDown="OnSearchKeyDown" />
+            <ToggleButton x:Name="RecursiveToggle" Style="{StaticResource TogglePillButton}"
+                          Content="递归搜索" IsChecked="True" MinHeight="32" Padding="10,0"
+                          VerticalAlignment="Center"
+                          ToolTipService.ToolTip="在当前目录的子文件夹中递归查找" />
+            <Button Content="搜索" Click="OnSearchClick" Style="{StaticResource SecondaryButton}"
+                    MinHeight="32" Padding="12,0" VerticalAlignment="Center" />
+            <Button x:Name="ExitSearchButton" Content="退出搜索" Visibility="Collapsed"
+                    Click="OnExitSearchClick" Style="{StaticResource SubtleButton}"
+                    MinHeight="32" Padding="10,0" VerticalAlignment="Center" />
+          </StackPanel>
+        </Grid>
+
+        <InfoBar x:Name="ErrorBar" Severity="Error" IsOpen="False" IsClosable="True" Title="文件操作失败" />
+      </StackPanel>
+    </Border>
+
+    <!-- Row 2：文件操作工具条 -->
+    <Border Grid.Row="2" Background="{ThemeResource AppSurfaceBrush}"
+            BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1"
+            Padding="16,8">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                      HorizontalAlignment="Stretch" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+
+            <Button Click="OnUploadFilesClick" Style="{StaticResource PrimaryButton}" MinHeight="32" Padding="12,0"
+                    ToolTipService.ToolTip="选择本地文件上传到当前目录">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <FontIcon Glyph="&#xE898;" FontSize="13" />
-                <TextBlock Text="上传文件" FontSize="13" />
+                <TextBlock Text="上传文件" FontSize="12" />
               </StackPanel>
-            </Button.Content>
-          </Button>
-          <Button Content="上传文件夹" Click="OnUploadFolderClick" Style="{StaticResource SecondaryButton}" />
-          <Button Content="下载所选" Click="OnDownloadSelectedClick" Style="{StaticResource SecondaryButton}" />
+            </Button>
 
-          <Border Width="1" Margin="4,4" Background="{ThemeResource AppBorderBrush}" />
+            <Button Click="OnUploadFolderClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0"
+                    ToolTipService.ToolTip="选择本地文件夹递归上传">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE8B7;" FontSize="13" />
+                <TextBlock Text="上传文件夹" FontSize="12" />
+              </StackPanel>
+            </Button>
 
-          <Button Content="新建文件夹" Click="OnNewFolderClick" Style="{StaticResource CompactButton}" />
-          <Button Content="重命名" Click="OnRenameClick" Style="{StaticResource CompactButton}" />
-          <Button Content="权限" Click="OnChmodClick" Style="{StaticResource CompactButton}" />
-          <Button Content="在线编辑" Click="OnEditClick" Style="{StaticResource CompactButton}" />
-          <Button Content="删除" Click="OnDeleteClick" Style="{StaticResource DangerGhostButton}" Margin="4,0,0,0" />
-        </StackPanel>
-        <TextBlock Grid.Column="1" Text="双击打开 · 右键更多操作" Style="{StaticResource CaptionText}"
-                   VerticalAlignment="Center" Margin="16,0,4,0" />
+            <Button Click="OnDownloadSelectedClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0"
+                    ToolTipService.ToolTip="下载选中的文件或文件夹">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE896;" FontSize="13" />
+                <TextBlock Text="下载所选" FontSize="12" />
+              </StackPanel>
+            </Button>
+
+            <Border Width="1" Height="20" Margin="6,0" Background="{ThemeResource AppBorderBrush}" VerticalAlignment="Center" />
+
+            <Button Click="OnNewFolderClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE8AA;" FontSize="13" />
+                <TextBlock Text="新建文件夹" FontSize="12" />
+              </StackPanel>
+            </Button>
+
+            <Button Click="OnRenameClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE70F;" FontSize="13" />
+                <TextBlock Text="重命名" FontSize="12" />
+              </StackPanel>
+            </Button>
+
+            <Button Click="OnChmodClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0"
+                    ToolTipService.ToolTip="修改八进制权限（如 755、644）">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE72E;" FontSize="13" />
+                <TextBlock Text="权限" FontSize="12" />
+              </StackPanel>
+            </Button>
+
+            <Button Click="OnEditClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0"
+                    ToolTipService.ToolTip="在线编辑文本文件">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE70F;" FontSize="13" />
+                <TextBlock Text="编辑" FontSize="12" />
+              </StackPanel>
+            </Button>
+
+            <Button Click="OnDeleteClick" Style="{StaticResource DangerGhostButton}" MinHeight="32" Padding="10,0">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                <TextBlock Text="删除" FontSize="12" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </ScrollViewer>
+
+        <TextBlock Grid.Column="1" x:Name="SelectionCountText" Text="未选中项目"
+                   Style="{StaticResource SubtleText}" VerticalAlignment="Center" Margin="8,0,2,0" />
       </Grid>
     </Border>
 
-    <!-- 文件表格卡片 -->
-    <Border Grid.Row="4" Style="{StaticResource CardBorder}" Padding="0">
+    <!-- Row 3：文件列表卡片 -->
+    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="0" Margin="16,12,16,12">
       <Grid RowDefinitions="Auto,*">
-        <Border Grid.Row="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="12,12,0,0"
+
+        <Border Grid.Row="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="10,10,0,0"
                 BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1">
-          <Grid ColumnDefinitions="*,96,144,104" ColumnSpacing="12" Padding="16,0" MinHeight="36">
+          <Grid ColumnDefinitions="*,110,160,100" ColumnSpacing="12" Padding="15,0" MinHeight="36">
             <Button Grid.Column="0" Content="{Binding SortLabelName}" Tag="Name" Click="OnSortClick"
-                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32"
+                    HorizontalAlignment="Left" HorizontalContentAlignment="Left" FontSize="12" />
             <Button Grid.Column="1" Content="{Binding SortLabelSize}" Tag="Size" Click="OnSortClick"
-                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32"
+                    HorizontalAlignment="Left" HorizontalContentAlignment="Left" FontSize="12" />
             <Button Grid.Column="2" Content="{Binding SortLabelModified}" Tag="Modified" Click="OnSortClick"
-                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32" HorizontalAlignment="Left" />
-            <TextBlock Grid.Column="3" Text="权限" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+                    Style="{StaticResource GhostButton}" Padding="0" MinHeight="32"
+                    HorizontalAlignment="Left" HorizontalContentAlignment="Left" FontSize="12" />
+            <TextBlock Grid.Column="3" Text="权限" Style="{StaticResource CaptionText}" FontSize="12"
+                       VerticalAlignment="Center" />
           </Grid>
         </Border>
 
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" Background="{ThemeResource AppSurfaceBrush}">
           <ListView x:Name="FilesListView" ItemsSource="{Binding Entries}"
-                    Background="{ThemeResource AppSurfaceBrush}" Padding="0"
-                    SelectionMode="Multiple" IsDoubleTapEnabled="True" DoubleTapped="OnFilesDoubleTapped"
+                    Background="Transparent" Padding="6,4"
+                    SelectionMode="Extended" IsDoubleTapEnabled="True" DoubleTapped="OnFilesDoubleTapped"
                     RightTapped="OnListRightTapped" SelectionChanged="OnSelectionChanged">
             <ListView.ItemContainerStyle>
               <Style TargetType="ListViewItem">
-                <Setter Property="Padding" Value="16,0" />
-                <Setter Property="Margin" Value="0" />
-                <Setter Property="MinHeight" Value="36" />
-                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="Margin" Value="0,1" />
+                <Setter Property="MinHeight" Value="38" />
+                <Setter Property="CornerRadius" Value="6" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
               </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
               <DataTemplate x:DataType="models:FileEntryItem">
-                <Grid ColumnDefinitions="*,96,144,104" ColumnSpacing="12">
-                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
-                    <SymbolIcon Symbol="Folder" Foreground="#EAB308"
-                                Visibility="{x:Bind conv:UiFormat.DirVisibility(IsDirectory)}" VerticalAlignment="Center" />
-                    <SymbolIcon Symbol="Document" Foreground="{ThemeResource AppTextTertiaryBrush}"
-                                Visibility="{x:Bind conv:UiFormat.FileVisibility(IsDirectory)}" VerticalAlignment="Center" />
+                <Grid ColumnDefinitions="*,110,160,100" ColumnSpacing="12" Background="Transparent">
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xE8B7;" FontSize="16"
+                              Foreground="{ThemeResource AppAccentTextBrush}"
+                              Visibility="{x:Bind conv:UiFormat.DirVisibility(IsDirectory)}" />
+                    <FontIcon Glyph="&#xE7C3;" FontSize="15"
+                              Foreground="{ThemeResource AppTextTertiaryBrush}"
+                              Visibility="{x:Bind conv:UiFormat.FileVisibility(IsDirectory)}" />
                     <TextBlock Text="{x:Bind Name}" Style="{StaticResource BodyText}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               ToolTipService.ToolTip="{x:Bind FullPath}" />
+                    <FontIcon Glyph="&#xE71B;" FontSize="11"
+                              Foreground="{ThemeResource AppAccentTextBrush}"
+                              ToolTipService.ToolTip="符号链接"
+                              Visibility="{x:Bind conv:UiFormat.Vis(IsSymlink)}" />
                   </StackPanel>
                   <TextBlock Grid.Column="1" Text="{x:Bind SizeLabel}" Style="{StaticResource SubtleText}"
                              VerticalAlignment="Center" />
@@ -162,21 +268,26 @@
               </DataTemplate>
             </ListView.ItemTemplate>
           </ListView>
-          <ProgressRing x:Name="LoadingRing" IsActive="False" Visibility="Collapsed" Width="36" Height="36"
-                        VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="20" />
+
+          <ProgressRing x:Name="LoadingRing" IsActive="False" Visibility="Collapsed" Width="40" Height="40"
+                        VerticalAlignment="Center" HorizontalAlignment="Center" />
         </Grid>
       </Grid>
     </Border>
 
-    <!-- 底部状态栏 -->
-    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" Padding="4,0">
-      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16">
-        <TextBlock Text="{Binding StatusText}" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
-        <TextBlock Text="{Binding SearchStatusText}" FontSize="12" FontWeight="Medium"
-                   Foreground="{ThemeResource AppAccentTextBrush}" VerticalAlignment="Center" />
-      </StackPanel>
-      <TextBlock x:Name="SelectionCountText" Grid.Column="1" Text="未选中项目"
-                 Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
-    </Grid>
+    <!-- Row 4：底部状态栏 -->
+    <Border Grid.Row="4" Background="{ThemeResource AppSurfaceBrush}"
+            BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,1,0,0"
+            Padding="16,0" MinHeight="28">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+        <TextBlock Grid.Column="0" Text="{Binding StatusText}" Style="{StaticResource CaptionText}" FontSize="11"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                   ToolTipService.ToolTip="{Binding CurrentPath}" />
+        <TextBlock Grid.Column="1" Text="{Binding SearchStatusText}" FontSize="11"
+                   Foreground="{ThemeResource AppAccentTextBrush}" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" />
+      </Grid>
+    </Border>
+
   </Grid>
 </UserControl>

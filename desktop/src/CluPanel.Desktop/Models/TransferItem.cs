@@ -31,7 +31,21 @@ public sealed class TransferItem : INotifyPropertyChanged
     public TransferStatus Status
     {
         get => _status;
-        set { _status = value; Notify(); Notify(nameof(StatusLabel)); Notify(nameof(SpeedLabel)); Notify(nameof(IsActive)); Notify(nameof(Progress)); Notify(nameof(ProgressText)); Notify(nameof(HasError)); }
+        set { _status = value; Notify(); Notify(nameof(StatusLabel)); Notify(nameof(SpeedLabel)); Notify(nameof(IsActive)); Notify(nameof(Progress)); Notify(nameof(ProgressText)); Notify(nameof(HasError)); NotifyStateFlags(); }
+    }
+
+    public bool CanPause => Status == TransferStatus.Running;
+    public bool CanResume => Status == TransferStatus.Paused;
+    public bool CanCancel => IsActive;
+    public bool CanRetry => Status is TransferStatus.Failed or TransferStatus.Canceled;
+    public string DirectionGlyph => Direction == TransferDirection.Upload ? "\uE898" : "\uE896";
+
+    private void NotifyStateFlags()
+    {
+        Notify(nameof(CanPause));
+        Notify(nameof(CanResume));
+        Notify(nameof(CanCancel));
+        Notify(nameof(CanRetry));
     }
 
     private string _errorMessage = "";
@@ -91,5 +105,6 @@ public sealed class TransferItem : INotifyPropertyChanged
         Notify(nameof(ProgressText));
         Notify(nameof(StatusLabel));
         Notify(nameof(SpeedLabel));
+        NotifyStateFlags();
     }
 }

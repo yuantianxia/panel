@@ -210,6 +210,15 @@ public sealed partial class PanelTabView : UserControl
     private void OnExternalClick(object sender, RoutedEventArgs e) => Win32Interop.OpenInShell(AddressBox.Text.Trim().Length > 0 ? AddressBox.Text.Trim() : _profile.PanelUrl);
     private void OnDuplicateClick(object sender, RoutedEventArgs e) => DuplicateRequested?.Invoke(_profile.Id);
 
+    private void OnCopyAddressClick(object sender, RoutedEventArgs e)
+    {
+        var url = AddressBox.Text.Trim();
+        if (url.Length == 0) url = _profile.PanelUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        App.CopyToClipboard(url);
+        App.MainWindowRef?.ShowToast("已复制页面链接");
+    }
+
     private async void OnReinjectClick(object sender, RoutedEventArgs e)
     {
         if (PanelWebView.CoreWebView2 == null) return;

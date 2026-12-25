@@ -6,188 +6,202 @@
     xmlns:vm="using:CluPanel.Desktop.ViewModels">
 
   <Window.SystemBackdrop>
-    <MicaBackdrop Kind="BaseAlt" />
+    <MicaBackdrop Kind="Base" />
   </Window.SystemBackdrop>
 
-  <Grid x:Name="RootGrid" Background="{ThemeResource AppWindowBackgroundBrush}">
+  <Grid x:Name="RootGrid" Background="Transparent">
     <Grid ColumnDefinitions="Auto,*">
 
-      <!-- 左侧全高品牌导航栏 -->
-      <Border x:Name="SidebarPanel" Grid.Column="0" Width="272"
+      <!-- 左侧服务器导航栏（跨标题栏与标签区） -->
+      <Border x:Name="SidebarPanel" Grid.Column="0" Grid.RowSpan="2" Width="254"
               Background="{ThemeResource AppSidebarBackgroundBrush}"
               BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,1,0">
-        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+        <Grid RowDefinitions="Auto,Auto,*,Auto">
 
-          <!-- 品牌区 -->
-          <Grid Grid.Row="0" Height="68" Padding="18,0" ColumnDefinitions="Auto,*" ColumnSpacing="12">
-            <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10" Background="{ThemeResource AppAccentSoftBrush}" VerticalAlignment="Center">
-              <Image Source="Assets/icon.png" Width="26" Height="26" />
+          <!-- 品牌区（与右侧标题栏同高） -->
+          <Grid Grid.Row="0" Height="44" Padding="14,0,10,0" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+            <Border Grid.Column="0" Width="26" Height="26" CornerRadius="7" Background="{ThemeResource AppAccentBrush}" VerticalAlignment="Center">
+              <FontIcon Glyph="&#xE968;" FontSize="14" Foreground="#FFFFFF" />
             </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-              <TextBlock Text="云枢面板" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-              <TextBlock Text="CLOUD PANEL WORKSPACE" FontSize="10" FontWeight="Medium" CharacterSpacing="100" Foreground="{ThemeResource AppTextTertiaryBrush}" />
-            </StackPanel>
+            <TextBlock Grid.Column="1" Text="云枢工作台" FontSize="14" FontWeight="SemiBold"
+                       Foreground="{ThemeResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="6,0,0,0" />
+            <Button Grid.Column="2" Style="{StaticResource IconButton}" Width="30" MinWidth="30" Height="30" MinHeight="30"
+                    Click="OnImportQrSidebarClick" ToolTipService.ToolTip="导入 clupanel:// 绑定链接"
+                    AutomationProperties.Name="侧栏导入绑定">
+              <FontIcon Glyph="&#xE71B;" FontSize="14" />
+            </Button>
+            <Button Grid.Column="3" Style="{StaticResource IconButton}" Width="30" MinWidth="30" Height="30" MinHeight="30"
+                    Click="OnAddServerSidebarClick" ToolTipService.ToolTip="添加服务器"
+                    AutomationProperties.Name="侧栏添加服务器">
+              <FontIcon Glyph="&#xE710;" FontSize="14" />
+            </Button>
           </Grid>
 
-          <!-- 搜索 -->
-          <Grid Grid.Row="1" Margin="14,2,14,10">
+          <!-- 搜索框 -->
+          <Grid Grid.Row="1" Margin="12,8,12,6">
             <TextBox x:Name="SidebarSearchBox" Text="{Binding SearchText, Mode=TwoWay}"
-                     PlaceholderText="搜索名称 / 地址 / 分组…" MinHeight="34" Padding="32,0,10,0" />
-            <FontIcon Glyph="&#xE721;" FontSize="13" Foreground="{ThemeResource AppTextTertiaryBrush}"
-                      HorizontalAlignment="Left" VerticalAlignment="Center" Margin="11,0,0,0" IsHitTestVisible="False" />
+                     PlaceholderText="搜索名称 / 地址 / 分组 / 标签" MinHeight="32" FontSize="12"
+                     Padding="30,0,10,0" CornerRadius="6" />
+            <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}"
+                      HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0" IsHitTestVisible="False" />
           </Grid>
-
-          <!-- 操作按钮 + 列表小标题 -->
-          <StackPanel Grid.Row="2" Padding="14,0,14,6" Spacing="10">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <Button Grid.Column="0" Style="{StaticResource PrimaryButton}" Click="OnAddServerSidebarClick" HorizontalAlignment="Stretch" AutomationProperties.Name="添加服务器">
-                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                  <FontIcon Glyph="&#xE710;" FontSize="13" />
-                  <TextBlock Text="添加服务器" FontSize="13" />
-                </StackPanel>
-              </Button>
-              <Button Grid.Column="1" Content="导入绑定" Style="{StaticResource SecondaryButton}" Padding="10,0" FontSize="12"
-                      Click="OnImportQrSidebarClick" ToolTipService.ToolTip="粘贴 clupanel://winbind 绑定链接或二维码文本导入" />
-            </Grid>
-            <Grid Margin="4,6,2,0" ColumnDefinitions="*,Auto">
-              <TextBlock Grid.Column="0" Text="服务器列表" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Style="{StaticResource GhostButton}" MinHeight="24" Padding="6,0" Click="OnProbeAllSidebarClick" AutomationProperties.Name="侧栏批量测速" ToolTipService.ToolTip="批量检测所有服务器连通性">
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                  <FontIcon Glyph="&#xE72C;" FontSize="11" />
-                  <TextBlock Text="测速" FontSize="11" />
-                </StackPanel>
-              </Button>
-            </Grid>
-          </StackPanel>
 
           <!-- 服务器列表 -->
-          <ListView x:Name="SidebarServerList" Grid.Row="3" ItemsSource="{Binding VisibleServers}"
-                    Padding="10,2,10,8" SelectionMode="None" ItemClick="OnSidebarServerClick" RightTapped="OnSidebarServerRightTapped">
-            <ListView.ItemContainerStyle>
-              <Style TargetType="ListViewItem">
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="Margin" Value="0,0,0,6" />
-                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="CornerRadius" Value="10" />
-              </Style>
-            </ListView.ItemContainerStyle>
-            <ListView.ItemTemplate>
-              <DataTemplate x:DataType="vm:ServerItemViewModel">
-                <Border Background="{ThemeResource AppSurfaceAltBrush}" BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,9">
-                  <StackPanel Spacing="7">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7">
-                      <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center"
-                               Fill="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
-                      <TextBlock Grid.Column="1" Text="{x:Bind Name}" FontWeight="SemiBold" FontSize="13"
-                                 Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Text="{x:Bind conv:UiFormat.ProbeStatusLabel(ProbeState)}" FontSize="11"
-                                 Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                      <TextBlock Grid.Column="0" Text="{x:Bind HostDisplay}" FontFamily="{StaticResource MonoFont}" FontSize="11"
-                                 Foreground="{ThemeResource AppTextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2">
-                        <Button Style="{StaticResource GhostButton}" Width="26" MinWidth="26" Height="24" MinHeight="24" Padding="0"
-                                AutomationProperties.Name="侧栏SSH"
-                                Tag="{x:Bind Id}" Click="OnSidebarSshButtonClick" ToolTipService.ToolTip="打开 SSH 终端">
-                          <FontIcon Glyph="&#xE756;" FontSize="12" />
-                        </Button>
-                        <Button Style="{StaticResource GhostButton}" Width="26" MinWidth="26" Height="24" MinHeight="24" Padding="0"
-                                AutomationProperties.Name="侧栏文件"
-                                Tag="{x:Bind Id}" Click="OnSidebarFileButtonClick" ToolTipService.ToolTip="文件管理（面板直通，继承面板权限）">
-                          <FontIcon Glyph="&#xE8B7;" FontSize="12" />
-                        </Button>
-                      </StackPanel>
-                    </Grid>
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ListView.ItemTemplate>
-          </ListView>
+          <Grid Grid.Row="2" RowDefinitions="Auto,*">
+            <Grid Grid.Row="0" Padding="16,6,10,6" ColumnDefinitions="*,Auto">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <TextBlock Text="服务器" FontSize="11" FontWeight="SemiBold" CharacterSpacing="40"
+                           Foreground="{ThemeResource AppTextTertiaryBrush}" />
+                <TextBlock Text="{Binding AllServersCount, Mode=OneWay}" FontSize="11"
+                           Foreground="{ThemeResource AppTextTertiaryBrush}" />
+              </StackPanel>
+              <Button Grid.Column="1" Style="{StaticResource GhostButton}" MinHeight="24" Padding="6,0"
+                      Click="OnProbeAllSidebarClick" AutomationProperties.Name="侧栏批量测速"
+                      ToolTipService.ToolTip="检测全部服务器连通性">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                  <FontIcon Glyph="&#xE72C;" FontSize="11" />
+                  <TextBlock Text="批量测速" FontSize="11" />
+                </StackPanel>
+              </Button>
+            </Grid>
 
-          <!-- 底部功能导航与状态 -->
-          <Border Grid.Row="4" BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,1,0,0" Padding="10,10,10,12">
-            <StackPanel Spacing="3">
-              <Button Style="{StaticResource SidebarActionButton}" Click="OnOpenHomeSidebarClick" AutomationProperties.Name="工作台首页">
-                <StackPanel Orientation="Horizontal" Spacing="11">
-                  <FontIcon Glyph="&#xE80F;" FontSize="14" VerticalAlignment="Center" />
-                  <TextBlock Text="工作台首页" VerticalAlignment="Center" />
-                </StackPanel>
-              </Button>
-              <Button Style="{StaticResource SidebarActionButton}" Click="OnOpenTransfersSidebarClick" AutomationProperties.Name="传输队列">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="11">
-                  <FontIcon Grid.Column="0" Glyph="&#xE898;" FontSize="14" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="传输队列" VerticalAlignment="Center" />
-                  <Border x:Name="SidebarTransferBadge" Grid.Column="2" Background="{ThemeResource AppAccentBrush}" CornerRadius="10" Padding="7,1" Visibility="Collapsed">
-                    <TextBlock x:Name="SidebarTransferCountText" Text="" Foreground="White" FontSize="11" FontWeight="Medium" />
-                  </Border>
-                </Grid>
-              </Button>
-              <Button Style="{StaticResource SidebarActionButton}" Click="OnOpenSettingsSidebarClick" AutomationProperties.Name="设置与备份">
-                <StackPanel Orientation="Horizontal" Spacing="11">
-                  <FontIcon Glyph="&#xE713;" FontSize="14" VerticalAlignment="Center" />
-                  <TextBlock Text="设置与备份" VerticalAlignment="Center" />
-                </StackPanel>
-              </Button>
-              <Border Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8" Padding="10,7" Margin="2,8,2,0">
-                <TextBlock Text="{Binding SummaryText}" Style="{StaticResource SubtleText}" FontSize="11" TextWrapping="Wrap" />
-              </Border>
-            </StackPanel>
+            <ListView x:Name="SidebarServerList" Grid.Row="1" ItemsSource="{Binding VisibleServers, Mode=OneWay}"
+                      SelectionMode="Single" IsItemClickEnabled="True" ItemClick="OnSidebarServerClick" RightTapped="OnSidebarServerRightTapped"
+                      Padding="0" Background="Transparent">
+              <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                  <Setter Property="Padding" Value="0" />
+                  <Setter Property="Margin" Value="8,1" />
+                  <Setter Property="MinHeight" Value="56" />
+                  <Setter Property="CornerRadius" Value="7" />
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                  <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                </Style>
+              </ListView.ItemContainerStyle>
+              <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:ServerItemViewModel">
+                  <Grid Padding="10,8" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
+                    <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Top" Margin="0,6,0,0"
+                             Fill="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}"
+                             ToolTipService.ToolTip="{x:Bind ProbeText}" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                      <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" FontSize="13"
+                                 Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{x:Bind HostDisplay}" FontFamily="{StaticResource MonoFont}" FontSize="11"
+                                 Foreground="{ThemeResource AppTextTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0" VerticalAlignment="Center" Margin="2,0,-4,0">
+                      <Button Style="{StaticResource IconButton}" Width="26" MinWidth="26" Height="26" MinHeight="26"
+                              AutomationProperties.Name="侧栏SSH" Tag="{x:Bind Id}" Click="OnSidebarSshButtonClick"
+                              ToolTipService.ToolTip="打开终端">
+                        <FontIcon Glyph="&#xE756;" FontSize="12" />
+                      </Button>
+                      <Button Style="{StaticResource IconButton}" Width="26" MinWidth="26" Height="26" MinHeight="26"
+                              AutomationProperties.Name="侧栏文件" Tag="{x:Bind Id}" Click="OnSidebarFileButtonClick"
+                              ToolTipService.ToolTip="文件管理（面板直通）">
+                        <FontIcon Glyph="&#xE8B7;" FontSize="12" />
+                      </Button>
+                    </StackPanel>
+                  </Grid>
+                </DataTemplate>
+              </ListView.ItemTemplate>
+            </ListView>
+          </Grid>
+
+          <!-- 底部连接概览 -->
+          <Border Grid.Row="3" BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,1,0,0" Padding="14,11">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <Ellipse Grid.Column="0" Width="6" Height="6" Fill="{ThemeResource AppSuccessBrush}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="{Binding SidebarSummaryText, Mode=OneWay}" FontSize="11"
+                         Foreground="{ThemeResource AppTextSecondaryBrush}" VerticalAlignment="Center" />
+              <FontIcon Grid.Column="2" Glyph="&#xE72E;" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}"
+                        VerticalAlignment="Center" ToolTipService.ToolTip="所有凭据均使用 Windows DPAPI 在本机加密存储" />
+            </Grid>
           </Border>
         </Grid>
       </Border>
 
-      <!-- 右侧标题栏 + 多标签工作区 -->
-      <Grid Grid.Column="1" RowDefinitions="Auto,*">
+      <!-- 右侧：标题工具栏 + 标签工作区 -->
+      <Grid Grid.Column="1" RowDefinitions="44,*" Background="{ThemeResource AppWindowBackgroundBrush}">
+
         <Border x:Name="AppTitleBar" Grid.Row="0" Height="44"
-                Background="{ThemeResource AppTitleBarBackgroundBrush}"
+                Background="{ThemeResource AppWindowBackgroundBrush}"
                 BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="10,0,0,0">
-          <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto">
-            <Button Grid.Column="0" x:Name="SidebarToggleButton" Style="{StaticResource IconButton}" Margin="0,0,4,0"
-                    Click="OnToggleSidebarClick" ToolTipService.ToolTip="展开 / 收起服务器侧栏">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="4">
+            <Button Grid.Column="0" x:Name="SidebarToggleButton" Style="{StaticResource IconButton}"
+                    Click="OnToggleSidebarClick" ToolTipService.ToolTip="展开 / 收起服务器侧栏（Ctrl+B）"
+                    AutomationProperties.Name="切换侧栏">
               <FontIcon Glyph="&#xE700;" FontSize="14" />
             </Button>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBlock Text="多标签工作台" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="6,0,0,0">
+              <TextBlock Text="多标签工作区" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource AppTextTertiaryBrush}" />
             </StackPanel>
-            <Grid Grid.Column="2" />
-            <Button Grid.Column="3" x:Name="TitleTransferButton" Style="{StaticResource GhostButton}" Margin="0,0,6,0" Padding="10,0" AutomationProperties.Name="顶栏传输队列"
-                    Click="OnTitleTransfersClick" ToolTipService.ToolTip="打开传输队列">
+
+            <Border Grid.Column="2" BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="0,0,0,0" IsHitTestVisible="False" />
+
+            <Button Grid.Column="3" x:Name="TitleTransferButton" Style="{StaticResource GhostButton}" Margin="0,0,2,0" Padding="9,0"
+                    AutomationProperties.Name="顶栏传输队列" Click="OnTitleTransfersClick" ToolTipService.ToolTip="打开传输队列">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <FontIcon Glyph="&#xE898;" FontSize="13" />
                 <TextBlock Text="传输" FontSize="12" />
-                <TextBlock x:Name="TitleTransferCountText" Text="" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
+                <Border x:Name="TitleTransferBadgeBorder" Background="{ThemeResource AppAccentSoftBrush}" CornerRadius="8"
+                        Padding="5,0" Visibility="Collapsed">
+                  <TextBlock x:Name="TitleTransferCountText" Text="" FontSize="11" FontWeight="SemiBold"
+                             Foreground="{ThemeResource AppAccentTextBrush}" />
+                </Border>
               </StackPanel>
             </Button>
-            <Button Grid.Column="4" x:Name="FullScreenTitleButton" Style="{StaticResource IconButton}" Margin="0,0,4,0"
-                    Click="OnFullScreenTitleClick" AutomationProperties.Name="全屏并隐藏标签栏" ToolTipService.ToolTip="全屏并隐藏标签栏（F11）">
+            <Button Grid.Column="4" x:Name="FullScreenTitleButton" Style="{StaticResource IconButton}"
+                    Click="OnFullScreenTitleClick" AutomationProperties.Name="全屏并隐藏标签栏"
+                    ToolTipService.ToolTip="全屏并隐藏标签栏（F11）">
               <FontIcon x:Name="FullScreenTitleIcon" Glyph="&#xE740;" FontSize="14" />
             </Button>
-            <Button Grid.Column="5" Style="{StaticResource IconButton}" Margin="0,0,10,0"
-                    Click="OnCycleThemeClick" AutomationProperties.Name="切换主题" ToolTipService.ToolTip="切换浅色 / 深色主题">
-              <FontIcon Glyph="&#xE706;" FontSize="14" />
+            <Button Grid.Column="5" Style="{StaticResource IconButton}" Click="OnCycleThemeClick"
+                    AutomationProperties.Name="切换主题" ToolTipService.ToolTip="切换浅色 / 深色主题">
+              <FontIcon x:Name="ThemeTitleIcon" Glyph="&#xE706;" FontSize="14" />
+            </Button>
+            <Button Grid.Column="6" Style="{StaticResource IconButton}" Click="OnOpenSettingsSidebarClick"
+                    AutomationProperties.Name="打开设置" ToolTipService.ToolTip="设置与备份">
+              <FontIcon Glyph="&#xE713;" FontSize="14" />
             </Button>
           </Grid>
         </Border>
 
         <TabView x:Name="WorkspaceTabView" Grid.Row="1" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
-                 Background="Transparent" TabWidthMode="SizeToContent" Margin="8,2,8,0"
+                 Background="{ThemeResource AppSurfaceAltBrush}" TabWidthMode="SizeToContent" Margin="0"
                  IsAddTabButtonVisible="True" AddTabButtonClick="OnTabViewAddTabClick"
                  TabCloseRequested="OnTabViewCloseRequested"
+                 SelectionChanged="OnWorkspaceSelectionChanged"
                  CloseButtonOverlayMode="OnPointerOver">
           <TabView.Resources>
-            <Style TargetType="TabViewItem">
-              <Setter Property="MinHeight" Value="36" />
-              <Setter Property="MaxWidth" Value="240" />
-              <Setter Property="Padding" Value="10,0" />
-              <Setter Property="Margin" Value="2,4,0,2" />
-              <Setter Property="CornerRadius" Value="8" />
-              <Setter Property="FontSize" Value="12" />
-            </Style>
+            <ResourceDictionary>
+              <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#0F000000" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#18000000" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#F4F6FA" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#14FFFFFF" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#1FFFFFFF" />
+                  <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#0E121A" />
+                </ResourceDictionary>
+              </ResourceDictionary.ThemeDictionaries>
+              <Style TargetType="TabViewItem">
+                <Setter Property="MinHeight" Value="35" />
+                <Setter Property="MaxWidth" Value="224" />
+                <Setter Property="Padding" Value="11,0" />
+                <Setter Property="Margin" Value="2,4,0,2" />
+                <Setter Property="CornerRadius" Value="7,7,0,0" />
+                <Setter Property="FontSize" Value="12" />
+              </Style>
+            </ResourceDictionary>
           </TabView.Resources>
           <TabViewItem x:Name="HomeTabItem" Header="工作台" IsClosable="False">
             <TabViewItem.IconSource>
-              <SymbolIconSource Symbol="Home" />
+              <FontIconSource Glyph="&#xE80F;" FontSize="13" />
             </TabViewItem.IconSource>
           </TabViewItem>
         </TabView>
@@ -195,12 +209,12 @@
     </Grid>
 
     <InfoBar x:Name="ToastBar"
-             HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,54,0,0"
+             HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,52,0,0"
              MaxWidth="680" IsOpen="False" IsClosable="True" Canvas.ZIndex="999" />
 
     <Button x:Name="ExitFullScreenButton" Visibility="Collapsed" Content="退出全屏（Esc / F11）"
             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,16,0"
-            Style="{StaticResource CompactButton}" Click="OnExitFullScreenClick"
+            Style="{StaticResource SecondaryButton}" Click="OnExitFullScreenClick"
             Canvas.ZIndex="998" AutomationProperties.Name="退出全屏"
             ToolTipService.ToolTip="恢复标签栏与标题栏（Esc 或 F11）" />
   </Grid>

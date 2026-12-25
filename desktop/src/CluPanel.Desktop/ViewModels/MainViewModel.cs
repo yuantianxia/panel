@@ -7,30 +7,80 @@ namespace CluPanel.Desktop.ViewModels;
 
 public sealed class MainViewModel : ObservableObject
 {
+    public const string AllGroupsLabel = "全部分组";
+
     private readonly List<ServerItemViewModel> _allServers = new();
     private readonly Dictionary<string, ProbeResult> _probeCache = new(StringComparer.Ordinal);
     private string _searchText = "";
+    private string _groupFilter = AllGroupsLabel;
+    private string _statusFilter = "All";
     private string _summaryText = "共 0 台服务器";
     private int _activeTransferCount;
+    private string _homeViewMode = "card";
 
     public MainViewModel()
     {
+        var savedMode = AppServices.Settings.Current.HomeViewMode;
+        _homeViewMode = savedMode == "list" ? "list" : "card";
         AppServices.Servers.ServersChanged += () => AppServices.InvokeOnUi(RefreshServers);
         AppServices.Transfers.ActiveCountChanged += count =>
         {
             ActiveTransferCount = count;
-            OnPropertyChanged(nameof(ActiveTransferText));
-            OnPropertyChanged(nameof(ActiveTransferBadgeText));
         };
         ActiveTransferCount = AppServices.Transfers.Items.Count(x => x.IsActive);
+        RebuildGroups();
+        ApplyFilter();
     }
 
     public ObservableCollection<ServerItemViewModel> VisibleServers { get; } = new();
+    public ObservableCollection<string> GroupFilterOptions { get; } = new();
 
     public string SearchText
     {
         get => _searchText;
         set { if (SetProperty(ref _searchText, value)) ApplyFilter(); }
+    }
+
+    public string GroupFilter
+    {
+        get => _groupFilter;
+        set { if (SetProperty(ref _groupFilter, value)) ApplyFilter(); }
+    }
+
+    public string StatusFilter
+    {
+        get => _statusFilter;
+        set { if (SetProperty(ref _statusFilter, value)) ApplyFilter(); }
+    }
+
+    public bool IsAllStatusFilter => StatusFilter == "All";
+    public bool IsOnlineStatusFilter => StatusFilter == "Online";
+    public bool IsOfflineStatusFilter => StatusFilter == "Offline";
+
+    public string HomeViewMode
+    {
+        get => _homeViewMode;
+        set
+        {
+            if (SetProperty(ref _homeViewMode, value))
+            {
+                OnPropertyChanged(nameof(IsCardView));
+                OnPropertyChanged(nameof(IsListView));
+                AppServices.Settings.Update(s => s.HomeViewMode = value);
+            }
+        }
+    }
+
+    public bool IsCardView => HomeViewMode != "list";
+    public bool IsListView => HomeViewMode == "list";
+
+    public void SetStatusFilter(string filter)
+    {
+        if (filter is not ("All" or "Online" or "Offline")) filter = "All";
+        StatusFilter = filter;
+        OnPropertyChanged(nameof(IsAllStatusFilter));
+        OnPropertyChanged(nameof(IsOnlineStatusFilter));
+        OnPropertyChanged(nameof(IsOfflineStatusFilter));
     }
 
     public string SummaryText
@@ -42,56 +92,106 @@ public sealed class MainViewModel : ObservableObject
     public int ActiveTransferCount
     {
         get => _activeTransferCount;
-        set => SetProperty(ref _activeTransferCount, value);
+        set
+        {
+            if (SetProperty(ref _activeTransferCount, value))
+            {
+                OnPropertyChanged(nameof(ActiveTransferText));
+                OnPropertyChanged(nameof(ActiveTransferBadgeText));
+            }
+        }
     }
 
     public string ActiveTransferText => ActiveTransferCount > 0 ? ActiveTransferCount.ToString() : "";
     public string ActiveTransferBadgeText => ActiveTransferCount > 0 ? $"传输中 {ActiveTransferCount}" : "传输队列";
-
-    public string SidebarWidthLabel => AppServices.Settings.Current.SidebarExpanded ? "Collapse" : "Expand";
 
     public event Action<string>? ServerDeleted;
 
     public void RefreshServers()
     {
         var list = AppServices.Servers.List();
-        var selectedIds = _allServers.ToDictionary(s => s.Id, s => s.ProbeText);
         _allServers.Clear();
         foreach (var p in list)
         {
             var vm = new ServerItemViewModel(p);
             if (_probeCache.TryGetValue(p.Id, out var cached)) vm.ApplyProbe(cached);
-            else if (selectedIds.ContainsKey(p.Id)) vm.ProbeText = selectedIds[p.Id];
             _allServers.Add(vm);
         }
+        RebuildGroups();
         ApplyFilter();
     }
+
+    private void RebuildGroups()
+    {
+        var groups = _allServers.Select(s => s.Group?.Trim() ?? "").Where(g => g.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(g => g, StringComparer.CurrentCultureIgnoreCase).ToList();
+        GroupFilterOptions.Clear();
+        GroupFilterOptions.Add(AllGroupsLabel);
+        foreach (var g in groups) GroupFilterOptions.Add(g);
+        if (!GroupFilterOptions.Contains(GroupFilter))
+            _groupFilter = AllGroupsLabel;
+        OnPropertyChanged(nameof(GroupFilter));
+        OnPropertyChanged(nameof(HasGroups));
+    }
+
+    public bool HasGroups => GroupFilterOptions.Count > 1;
 
     private void ApplyFilter()
     {
         var keyword = SearchText.Trim();
-        var filtered = string.IsNullOrEmpty(keyword)
-            ? _allServers
-            : _allServers.Where(s =>
-                s.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                s.HostDisplay.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                s.Entrance.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                (s.Group?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                s.TagsText.Contains(keyword, StringComparison.OrdinalIgnoreCase)).ToList();
+        bool hasKeyword = !string.IsNullOrEmpty(keyword);
+        bool hasGroup = GroupFilter != AllGroupsLabel;
+        bool hasStatus = StatusFilter != "All";
+
+        var filtered = _allServers.Where(s =>
+        {
+            if (hasKeyword &&
+                !s.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) &&
+                !s.HostDisplay.Contains(keyword, StringComparison.OrdinalIgnoreCase) &&
+                !s.Entrance.Contains(keyword, StringComparison.OrdinalIgnoreCase) &&
+                !(s.Group?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false) &&
+                !s.TagsText.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (hasGroup && !string.Equals(s.Group, GroupFilter, StringComparison.OrdinalIgnoreCase)) return false;
+            if (StatusFilter == "Online" && !s.IsOnline) return false;
+            if (StatusFilter == "Offline" && s.IsOnline) return false;
+            return true;
+        }).ToList();
 
         VisibleServers.Clear();
         foreach (var item in filtered) VisibleServers.Add(item);
-        SummaryText = string.IsNullOrEmpty(keyword)
+        bool anyFilter = hasKeyword || hasGroup || hasStatus;
+        SummaryText = !anyFilter
             ? $"共 {_allServers.Count} 台服务器 · 在线 {OnlineCount()}"
             : $"匹配 {filtered.Count} / {_allServers.Count} 台服务器";
+        RaiseSummaryProperties();
+    }
+
+    private void RaiseSummaryProperties()
+    {
         OnPropertyChanged(nameof(AllServersCount));
         OnPropertyChanged(nameof(OnlineServersCount));
+        OnPropertyChanged(nameof(NotOnlineServersCount));
         OnPropertyChanged(nameof(VisibleServersCount));
+        OnPropertyChanged(nameof(OnlineRateText));
+        OnPropertyChanged(nameof(SidebarSummaryText));
+        OnPropertyChanged(nameof(HasFilterActive));
     }
 
     public int AllServersCount => _allServers.Count;
     public int OnlineServersCount => OnlineCount();
+    public int NotOnlineServersCount => _allServers.Count - OnlineCount();
     public int VisibleServersCount => VisibleServers.Count;
+    public string OnlineRateText => _allServers.Count == 0 ? "—" : $"{Math.Round((double)OnlineCount() * 100 / _allServers.Count)}%";
+    public string SidebarSummaryText => $"在线 {OnlineCount()} / {_allServers.Count} 台主机";
+    public bool HasFilterActive => SearchText.Trim().Length > 0 || GroupFilter != AllGroupsLabel || StatusFilter != "All";
+
+    public void ClearFilters()
+    {
+        SearchText = "";
+        GroupFilter = AllGroupsLabel;
+        SetStatusFilter("All");
+    }
 
     private int OnlineCount() => _allServers.Count(s => s.IsOnline);
 
@@ -108,7 +208,11 @@ public sealed class MainViewModel : ObservableObject
         _probeCache[id] = result;
         AppServices.InvokeOnUi(() =>
         {
-            if (Find(id) == vm) { vm.ApplyProbe(result); ApplyFilter(); }
+            if (Find(id) == vm)
+            {
+                vm.ApplyProbe(result);
+                ApplyFilter();
+            }
         });
     }
 

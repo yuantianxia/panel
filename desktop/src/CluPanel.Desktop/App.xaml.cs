@@ -8,7 +8,7 @@ namespace CluPanel.Desktop;
 public partial class App : Application
 {
     public static MainWindow? MainWindowRef { get; private set; }
-    public static string AccentColorHex => "#2563eb";
+    public static string AccentColorHex => "#3563EB";
 
     public App()
     {

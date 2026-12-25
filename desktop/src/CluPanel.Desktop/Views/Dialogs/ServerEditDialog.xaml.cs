@@ -20,12 +20,27 @@ public sealed partial class ServerEditDialog : ContentDialog
         InitializeComponent();
         _existing = existing;
         if (existing != null) ViewModel.LoadFrom(existing);
-        PrimaryButtonText = existing == null ? "保存服务器" : "保存修改";
+        Title = existing == null ? "添加服务器" : "编辑服务器";
+        PrimaryButtonText = existing == null ? "添加" : "保存";
         if (!string.IsNullOrWhiteSpace(initialPasteText))
         {
             PasteBox.Text = initialPasteText.Trim();
             ApplyPaste(initialPasteText);
         }
+    }
+
+    private void OnCategoryClick(object sender, RoutedEventArgs e)
+    {
+        int index = sender is FrameworkElement { Tag: string tag } && int.TryParse(tag, out int i) ? i : 0;
+        PageBasic.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PageSsh.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PageFtp.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        PageMisc.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+
+        CatBasic.IsChecked = index == 0;
+        CatSsh.IsChecked = index == 1;
+        CatFtp.IsChecked = index == 2;
+        CatMisc.IsChecked = index == 3;
     }
 
     private void OnParseClick(object sender, RoutedEventArgs e) => ApplyPaste(PasteBox.Text);

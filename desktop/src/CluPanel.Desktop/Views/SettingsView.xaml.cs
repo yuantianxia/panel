@@ -12,10 +12,14 @@ public sealed partial class SettingsView : UserControl
 {
     private bool _loading = true;
     private UpdateCheckResult? _lastUpdate;
+    private ScrollViewer[]? _categoryPanels;
 
     public SettingsView()
     {
         InitializeComponent();
+        _categoryPanels = new[] { AppearancePanel, TerminalPanel, QuickCommandsPanel, DataPanel, AboutPanel };
+        NavVersionText.Text = "版本 " + UpdateService.CurrentVersionText;
+        VersionText.Text = "v" + UpdateService.CurrentVersionText;
         LoadSettings();
         Loaded += (_, _) => { LoadQuickCommands(); RefreshProtocolState(); };
     }
@@ -25,18 +29,19 @@ public sealed partial class SettingsView : UserControl
         var s = AppServices.Settings.Current;
         _loading = true;
         ThemeBox.SelectedIndex = s.Theme switch { "Light" => 1, "Dark" => 2, _ => 0 };
-        MinimizeToTrayBox.IsChecked = s.MinimizeToTray;
-        CloseToTrayBox.IsChecked = s.CloseToTray;
-        LaunchAtStartupBox.IsChecked = s.LaunchAtStartup || StartupRegistration.IsEnabled();
-        StartMinimizedBox.IsChecked = s.StartMinimized;
+        MinimizeToTrayBox.IsOn = s.MinimizeToTray;
+        CloseToTrayBox.IsOn = s.CloseToTray;
+        LaunchAtStartupBox.IsOn = s.LaunchAtStartup || StartupRegistration.IsEnabled();
+        StartMinimizedBox.IsOn = s.StartMinimized;
         ParallelNumber.Value = s.ParallelTransfers;
-        PreserveTimeBox.IsChecked = s.PreserveFileTimestamps;
+        PreserveTimeBox.IsOn = s.PreserveFileTimestamps;
         TermFontBox.Text = s.TerminalFontFamily;
         TermFontSizeNumber.Value = s.TerminalFontSize;
         TermScrollbackNumber.Value = s.TerminalScrollback;
-        ConfirmTermCloseBox.IsChecked = s.ConfirmOnTerminalClose;
+        ConfirmTermCloseBox.IsOn = s.ConfirmOnTerminalClose;
+        AutoCheckUpdateBox.IsOn = s.AutoCheckUpdate;
         UpdateFeedBox.Text = s.UpdateFeedUrl;
-        ProtocolBox.IsChecked = ProtocolRegistration.IsRegistered();
+        ProtocolBox.IsOn = ProtocolRegistration.IsRegistered();
         _loading = false;
         SettingsPathHint.Text = AppServices.Settings.DataDir;
         RefreshProtocolState();
@@ -48,16 +53,17 @@ public sealed partial class SettingsView : UserControl
     private void ApplyOptions()
     {
         if (_loading) return;
-        var launch = LaunchAtStartupBox.IsChecked == true;
-        var startMin = StartMinimizedBox.IsChecked == true;
+        var launch = LaunchAtStartupBox.IsOn == true;
+        var startMin = StartMinimizedBox.IsOn == true;
         AppServices.Settings.Update(s =>
         {
-            s.MinimizeToTray = MinimizeToTrayBox.IsChecked == true;
-            s.CloseToTray = CloseToTrayBox.IsChecked == true;
+            s.MinimizeToTray = MinimizeToTrayBox.IsOn == true;
+            s.CloseToTray = CloseToTrayBox.IsOn == true;
             s.LaunchAtStartup = launch;
             s.StartMinimized = startMin;
-            s.PreserveFileTimestamps = PreserveTimeBox.IsChecked == true;
-            s.ConfirmOnTerminalClose = ConfirmTermCloseBox.IsChecked == true;
+            s.PreserveFileTimestamps = PreserveTimeBox.IsOn == true;
+            s.ConfirmOnTerminalClose = ConfirmTermCloseBox.IsOn == true;
+            s.AutoCheckUpdate = AutoCheckUpdateBox.IsOn == true;
             if (!double.IsNaN(ParallelNumber.Value) && ParallelNumber.Value >= 1)
                 s.ParallelTransfers = (int)ParallelNumber.Value;
             if (!double.IsNaN(TermFontSizeNumber.Value) && TermFontSizeNumber.Value >= 9)
@@ -72,6 +78,16 @@ public sealed partial class SettingsView : UserControl
             else StartupRegistration.Disable();
         }
         catch (Exception ex) { App.MainWindowRef?.ShowToast("自启动设置失败：" + ex.Message, true); }
+    }
+
+    private void OnSettingsNavSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_categoryPanels == null) return;
+        int index = SettingsNavList.SelectedIndex;
+        for (int i = 0; i < _categoryPanels.Length; i++)
+        {
+            _categoryPanels[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void OnOptionToggled(object sender, RoutedEventArgs e) => ApplyOptions();
@@ -90,11 +106,11 @@ public sealed partial class SettingsView : UserControl
         if (_loading) return;
         try
         {
-            if (ProtocolBox.IsChecked == true) ProtocolRegistration.Register();
+            if (ProtocolBox.IsOn == true) ProtocolRegistration.Register();
             else ProtocolRegistration.Unregister();
         }
         catch (Exception ex) { App.MainWindowRef?.ShowToast("协议注册失败：" + ex.Message, true); }
-        ProtocolBox.IsChecked = ProtocolRegistration.IsRegistered();
+        ProtocolBox.IsOn = ProtocolRegistration.IsRegistered();
         RefreshProtocolState();
     }
 

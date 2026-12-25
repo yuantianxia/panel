@@ -14,6 +14,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
+using Windows.UI;
 using WinRT.Interop;
 
 namespace CluPanel.Desktop;
@@ -33,6 +34,7 @@ public sealed partial class MainWindow : Window
     private bool _hidingToTray;
     private bool _isFullScreen;
     private bool _sidebarBeforeFullScreen = true;
+    private bool _syncingSidebarSelection;
 
     public bool IsFullScreen => _isFullScreen;
     public event Action<bool>? FullScreenChanged;
@@ -48,7 +50,6 @@ public sealed partial class MainWindow : Window
         FilePickerService.OwnerHwnd = _hwnd;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        RootGrid.Loaded += (_, _) => UpdateTitleBarInset();
 
         try
         {
@@ -68,6 +69,10 @@ public sealed partial class MainWindow : Window
         InitWindowState();
         InitToastTimer();
 
+        RootGrid.Loaded += (_, _) => { UpdateTitleBarInset(); ApplyCaptionButtonColors(); };
+        RootGrid.ActualThemeChanged += (_, _) => ApplyCaptionButtonColors();
+        RootGrid.SizeChanged += (_, _) => UpdateTitleBarInset();
+
         AppServices.PanelSession.TryGetBrowserCookiesAsync = async profile =>
         {
             var tab = FindOpenPanelTab(profile);
@@ -80,19 +85,7 @@ public sealed partial class MainWindow : Window
         };
 
         WorkspaceTabView.Loaded += (_, _) => { if (_isFullScreen) SetTabStripVisibility(Visibility.Collapsed); };
-        RootGrid.KeyDown += (_, e) =>
-        {
-            if (e.Key == Windows.System.VirtualKey.F11)
-            {
-                ToggleFullScreen();
-                e.Handled = true;
-            }
-            else if (e.Key == Windows.System.VirtualKey.Escape && _isFullScreen)
-            {
-                SetFullScreen(false);
-                e.Handled = true;
-            }
-        };
+        RootGrid.KeyDown += OnRootKeyDown;
 
         AppServices.Transfers.ActiveCountChanged += count => DispatcherQueue.TryEnqueue(() => UpdateTransferBadge(count));
         UpdateTransferBadge(AppServices.Transfers.Items.Count(x => x.IsActive));
@@ -120,15 +113,55 @@ public sealed partial class MainWindow : Window
 
     private bool _startupProbed;
 
+    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (e.Key == Windows.System.VirtualKey.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+        }
+        else if (e.Key == Windows.System.VirtualKey.Escape && _isFullScreen)
+        {
+            SetFullScreen(false);
+            e.Handled = true;
+        }
+        else if (ctrl && e.Key == Windows.System.VirtualKey.B)
+        {
+            ToggleSidebar();
+            e.Handled = true;
+        }
+    }
+
     private void UpdateTitleBarInset()
     {
         var scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        AppTitleBar.Padding = new Thickness(12, 0, Math.Max(0, _appWindow.TitleBar.RightInset / scale), 0);
+        AppTitleBar.Padding = new Thickness(8, 0, Math.Max(0, _appWindow.TitleBar.RightInset / scale), 0);
+    }
+
+    private void ApplyCaptionButtonColors()
+    {
+        try
+        {
+            bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
+            var tb = _appWindow.TitleBar;
+            tb.BackgroundColor = Colors.Transparent;
+            tb.InactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonBackgroundColor = Colors.Transparent;
+            tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonForegroundColor = dark ? Color.FromArgb(255, 214, 222, 235) : Color.FromArgb(255, 71, 85, 105);
+            tb.ButtonHoverForegroundColor = dark ? Color.FromArgb(255, 241, 245, 249) : Color.FromArgb(255, 15, 23, 42);
+            tb.ButtonHoverBackgroundColor = dark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(16, 15, 23, 42);
+            tb.ButtonPressedForegroundColor = tb.ButtonHoverForegroundColor;
+            tb.ButtonPressedBackgroundColor = dark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(28, 15, 23, 42);
+        }
+        catch { }
     }
 
     private void InitToastTimer()
     {
-        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
         _toastTimer.Tick += (_, _) => { ToastBar.IsOpen = false; _toastTimer.Stop(); };
     }
 
@@ -161,6 +194,8 @@ public sealed partial class MainWindow : Window
         var s = AppServices.Settings.Current;
         if (s.WindowWidth >= 900 && s.WindowHeight >= 600)
             _appWindow.Resize(new SizeInt32(s.WindowWidth, s.WindowHeight));
+        else
+            _appWindow.Resize(new SizeInt32(1440, 900));
         if (s.WindowX is int x && s.WindowY is int y && x > -10000 && x < 20000 && y > -10000 && y < 20000)
             _appWindow.Move(new PointInt32(x, y));
         if (s.WindowMaximized && _appWindow.Presenter is OverlappedPresenter op)
@@ -294,10 +329,13 @@ public sealed partial class MainWindow : Window
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+        bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
+        ThemeTitleIcon.Glyph = isDark ? "\uE706" : "\uE708";
         foreach (var item in WorkspaceTabView.TabItems.OfType<TabViewItem>())
         {
             if (item.Content is TerminalWorkspaceView tw) tw.ApplyTheme();
         }
+        ApplyCaptionButtonColors();
     }
 
     private void OnCycleThemeClick(object sender, RoutedEventArgs e)
@@ -310,11 +348,13 @@ public sealed partial class MainWindow : Window
 
     private void UpdateTransferBadge(int count)
     {
-        TitleTransferCountText.Text = count > 0 ? count.ToString() : "";
-        SidebarTransferBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        SidebarTransferCountText.Text = count.ToString();
+        TitleTransferCountText.Text = count.ToString();
+        TitleTransferBadgeBorder.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SidebarTransferBadgeUpdate(count);
         try { _tray?.SetTooltip(count > 0 ? $"云枢面板（{count} 项传输中）" : "云枢面板"); } catch { }
     }
+
+    private void SidebarTransferBadgeUpdate(int count) { }
 
     private void ApplySidebarState()
     {
@@ -322,11 +362,13 @@ public sealed partial class MainWindow : Window
         SidebarPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    private void ToggleSidebar()
     {
         AppServices.Settings.Update(s => s.SidebarExpanded = !s.SidebarExpanded);
         ApplySidebarState();
     }
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) => ToggleSidebar();
 
     private void WireHomeEvents()
     {
@@ -352,8 +394,15 @@ public sealed partial class MainWindow : Window
         };
         if (iconSymbol != null)
         {
-            if (Enum.TryParse<Symbol>(iconSymbol, out var sym))
+            if (iconSymbol.StartsWith("&#x", StringComparison.OrdinalIgnoreCase) ||
+                (iconSymbol.Length > 0 && iconSymbol.All(c => char.IsDigit(c) || (c is >= 'a' and <= 'f') || (c is >= 'A' and <= 'F'))))
+            {
+                item.IconSource = new FontIconSource { Glyph = iconSymbol };
+            }
+            else if (Enum.TryParse<Symbol>(iconSymbol, out var sym))
+            {
                 item.IconSource = new SymbolIconSource { Symbol = sym };
+            }
         }
         WorkspaceTabView.TabItems.Add(item);
         WorkspaceTabView.SelectedItem = item;
@@ -472,7 +521,7 @@ public sealed partial class MainWindow : Window
             var view = new PanelTabView(profile);
             view.DuplicateRequested += id => _ = OpenPanelAsync(id, forceNew: true);
             var header = profile.EffectiveName;
-            var item = CreateTab(header, view, "Globe");
+            var item = CreateTab(header, view, "Globe", "panel:" + serverId);
             if (!forceNew) RegisterCanonical(key, item, () => { view.DisposeResources(); return Task.CompletedTask; }, serverId);
             else
             {
@@ -524,7 +573,7 @@ public sealed partial class MainWindow : Window
             if (profile == null) return;
             var view = new FileManagerView(profile, mode);
             string label = mode == "ftp" ? "FTP" : mode == "sftp" ? "SFTP" : "文件";
-            var item = CreateTab($"{label} · {profile.EffectiveName}", view, "Folder", key);
+            var item = CreateTab($"{label} · {profile.EffectiveName}", view, "Folder", "file:" + mode + ":" + serverId);
             RegisterCanonical(key, item, view.DisposeResourcesAsync, serverId);
         }
         catch (Exception ex)
@@ -548,7 +597,6 @@ public sealed partial class MainWindow : Window
                 AppTitleBar.Visibility = Visibility.Collapsed;
                 SidebarPanel.Visibility = Visibility.Collapsed;
                 SetTabStripVisibility(Visibility.Collapsed);
-                WorkspaceTabView.Margin = new Thickness(0);
                 ExtendsContentIntoTitleBar = false;
                 _appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
                 ExitFullScreenButton.Visibility = Visibility.Visible;
@@ -561,8 +609,8 @@ public sealed partial class MainWindow : Window
                 AppTitleBar.Visibility = Visibility.Visible;
                 SidebarPanel.Visibility = _sidebarBeforeFullScreen ? Visibility.Visible : Visibility.Collapsed;
                 SetTabStripVisibility(Visibility.Visible);
-                WorkspaceTabView.Margin = new Thickness(8, 2, 8, 0);
                 ExitFullScreenButton.Visibility = Visibility.Collapsed;
+                UpdateTitleBarInset();
             }
 
             _isFullScreen = fullScreen;
@@ -607,6 +655,30 @@ public sealed partial class MainWindow : Window
                 return pv;
         }
         return null;
+    }
+
+    private void OnWorkspaceSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingSidebarSelection) return;
+        string? serverId = null;
+        if (WorkspaceTabView.SelectedItem is TabViewItem tvi)
+        {
+            if (tvi.Content is PanelTabView pv) serverId = pv.Profile.Id;
+            else if (tvi.Tag is string tag && tag.StartsWith("ssh:", StringComparison.Ordinal)) serverId = tag[4..];
+            else if (tvi.Tag is string ftag && ftag.StartsWith("file:", StringComparison.Ordinal))
+            {
+                var idx = ftag.LastIndexOf(':');
+                if (idx >= 0 && idx + 1 < ftag.Length) serverId = ftag[(idx + 1)..];
+            }
+        }
+        try
+        {
+            _syncingSidebarSelection = true;
+            SidebarServerList.SelectedItem = serverId == null
+                ? null
+                : ViewModel.VisibleServers.FirstOrDefault(s => s.Id == serverId);
+        }
+        finally { _syncingSidebarSelection = false; }
     }
 
     private void OnFullScreenTitleClick(object sender, RoutedEventArgs e) => ToggleFullScreen();
@@ -665,7 +737,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             ToastBar.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
-            ToastBar.Title = isError ? "提示" : "";
+            ToastBar.Title = isError ? "操作提示" : "已完成";
             ToastBar.Message = message.Length > 260 ? message[..260] + "…" : message;
             ToastBar.IsOpen = true;
             _toastTimer?.Stop();
@@ -679,19 +751,14 @@ public sealed partial class MainWindow : Window
         {
             if (!AppServices.Settings.Current.AutoCheckUpdate) return;
             var r = await AppServices.Update.CheckAsync(AppServices.Settings.Current.UpdateFeedUrl, UpdateService.CurrentVersionText);
-            if (r.HasUpdate) ShowToast($"发现桌面端新版本 {_lastVersionText(r)}，可在「设置」中下载更新");
+            if (r.HasUpdate) ShowToast($"发现桌面端新版本 {r.LatestVersion}，可在「设置」中下载更新");
         }
         catch { }
     }
 
-    private static string _lastVersionText(UpdateCheckResult r) => r.LatestVersion;
-
     private void OnTitleTransfersClick(object sender, RoutedEventArgs e) => OpenTransfersTab();
-    private void OnNewServerTitleClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
     private void OnAddServerSidebarClick(object sender, RoutedEventArgs e) => _ = ShowAddServerDialogAsync();
     private void OnImportQrSidebarClick(object sender, RoutedEventArgs e) => _ = ImportQrInteractiveAsync();
-    private void OnOpenHomeSidebarClick(object sender, RoutedEventArgs e) => WorkspaceTabView.SelectedItem = HomeTabItem;
-    private void OnOpenTransfersSidebarClick(object sender, RoutedEventArgs e) => OpenTransfersTab();
     private void OnOpenSettingsSidebarClick(object sender, RoutedEventArgs e) => OpenSettingsTab();
     private async void OnProbeAllSidebarClick(object sender, RoutedEventArgs e) => await ViewModel.ProbeAllAsync();
 
@@ -722,25 +789,26 @@ public sealed partial class MainWindow : Window
         if (container?.DataContext is not ServerItemViewModel vm) return;
 
         var menu = new MenuFlyout();
-        void Add(string label, Action action)
+        void Add(string label, Action action, string? glyph = null)
         {
             var mi = new MenuFlyoutItem { Text = label };
+            if (glyph != null) mi.Icon = new FontIcon { Glyph = glyph, FontSize = 13 };
             mi.Click += (_, _) => action();
             menu.Items.Add(mi);
         }
-        Add("打开面板", () => _ = OpenPanelAsync(vm.Id));
+        Add("打开面板", () => _ = OpenPanelAsync(vm.Id), "\uE80F");
         Add("新标签再开一个面板", () => _ = OpenPanelAsync(vm.Id, forceNew: true));
-        Add("终端（继承面板权限）", () => _ = OpenSshAsync(vm.Id));
-        Add("文件管理（面板直通·继承权限）", () => _ = OpenFileAsync(vm.Id, "panel"));
+        Add("终端（继承面板权限）", () => _ = OpenSshAsync(vm.Id), "\uE756");
+        Add("文件管理（面板直通·继承权限）", () => _ = OpenFileAsync(vm.Id, "panel"), "\uE8B7");
         Add("文件管理（SFTP 直连）", () => _ = OpenFileAsync(vm.Id, "sftp"));
         Add("文件管理（FTP 直连）", () => _ = OpenFileAsync(vm.Id, "ftp"));
         menu.Items.Add(new MenuFlyoutSeparator());
-        Add("测试面板连接", () => _ = ViewModel.ProbeServerAsync(vm.Id));
-        Add("编辑配置", () => _ = EditServerAsync(vm.Id));
-        Add("复制面板地址", () => { App.CopyToClipboard(vm.Model.PanelUrl); ShowToast("已复制面板入口地址"); });
-        Add("在系统浏览器打开", () => Win32Interop.OpenInShell(vm.Model.PanelUrl));
+        Add("测试面板连接", () => _ = ViewModel.ProbeServerAsync(vm.Id), "\uE72C");
+        Add("编辑配置", () => _ = EditServerAsync(vm.Id), "\uE70F");
+        Add("复制面板地址", () => { App.CopyToClipboard(vm.Model.PanelUrl); ShowToast("已复制面板入口地址"); }, "\uE8C8");
+        Add("在系统浏览器打开", () => Win32Interop.OpenInShell(vm.Model.PanelUrl), "\uE8A7");
         menu.Items.Add(new MenuFlyoutSeparator());
-        Add("删除服务器", () => RequestDeleteServerAsync(vm.Id));
+        Add("删除服务器", () => RequestDeleteServerAsync(vm.Id), "\uE74D");
         menu.ShowAt(container, e.GetPosition(container));
     }
 }

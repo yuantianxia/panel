@@ -12,12 +12,13 @@ public static class UiFormat
     private static readonly SolidColorBrush RedBrush = new(ColorHelper.FromArgb(255, 220, 38, 38));
     private static readonly SolidColorBrush AmberBrush = new(ColorHelper.FromArgb(255, 217, 119, 6));
     private static readonly SolidColorBrush GrayBrush = new(ColorHelper.FromArgb(255, 148, 163, 184));
-    private static readonly SolidColorBrush BlueBrush = new(ColorHelper.FromArgb(255, 37, 99, 235));
+    private static readonly SolidColorBrush BlueBrush = new(ColorHelper.FromArgb(255, 53, 99, 235));
 
     public static Visibility Vis(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
     public static Visibility VisPositive(int value) => value > 0 ? Visibility.Visible : Visibility.Collapsed;
     public static Visibility VisZero(int value) => value == 0 ? Visibility.Visible : Visibility.Collapsed;
     public static Visibility VisNot(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+    public static Visibility TextVis(string? value) => string.IsNullOrWhiteSpace(value) ? Visibility.Collapsed : Visibility.Visible;
     public static bool Not(bool value) => !value;
     public static bool BoolTrue() => true;
 
@@ -30,6 +31,22 @@ public static class UiFormat
         _ => GrayBrush
     };
 
+    public static Brush ProbeSoftBrush(string state) => state switch
+    {
+        "Online" => new SolidColorBrush(ColorHelper.FromArgb(30, 22, 163, 74)),
+        "Offline" => new SolidColorBrush(ColorHelper.FromArgb(28, 220, 38, 38)),
+        "Checking" => new SolidColorBrush(ColorHelper.FromArgb(30, 217, 119, 6)),
+        _ => new SolidColorBrush(ColorHelper.FromArgb(22, 100, 116, 139))
+    };
+
+    public static string ProbeStatusLabel(string state) => state switch
+    {
+        "Online" => "在线",
+        "Offline" => "离线",
+        "Checking" => "检测中",
+        _ => "未检测"
+    };
+
     public static Brush TransferBrush(TransferStatus status) => status switch
     {
         TransferStatus.Running => BlueBrush,
@@ -39,13 +56,22 @@ public static class UiFormat
         _ => AmberBrush
     };
 
+    public static Brush TransferSoftBrush(TransferStatus status) => status switch
+    {
+        TransferStatus.Running => new SolidColorBrush(ColorHelper.FromArgb(28, 53, 99, 235)),
+        TransferStatus.Completed => new SolidColorBrush(ColorHelper.FromArgb(30, 22, 163, 74)),
+        TransferStatus.Failed => new SolidColorBrush(ColorHelper.FromArgb(28, 220, 38, 38)),
+        TransferStatus.Canceled => new SolidColorBrush(ColorHelper.FromArgb(22, 100, 116, 139)),
+        _ => new SolidColorBrush(ColorHelper.FromArgb(30, 217, 119, 6))
+    };
+
     public static Visibility DirVisibility(bool isDir) => isDir ? Visibility.Visible : Visibility.Collapsed;
     public static Visibility FileVisibility(bool isDir) => isDir ? Visibility.Collapsed : Visibility.Visible;
 
     public static string AccentHexColor() => App.AccentColorHex;
 
     public static Brush FolderOrFileIconBg(bool isDir) =>
-        new SolidColorBrush(isDir ? ColorHelper.FromArgb(30, 37, 99, 235) : ColorHelper.FromArgb(24, 100, 116, 139));
+        new SolidColorBrush(isDir ? ColorHelper.FromArgb(30, 53, 99, 235) : ColorHelper.FromArgb(24, 100, 116, 139));
 
     public static string FormatTime(DateTimeOffset time) =>
         time == default ? "从未打开" : time.LocalDateTime.ToString("MM-dd HH:mm");
@@ -70,23 +96,18 @@ public static class UiFormat
     public static string InitialOf(string? name)
     {
         var trimmed = (name ?? "").Trim();
+        foreach (var prefix in new[] { "https://", "http://" })
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[prefix.Length..].TrimStart('s', 'S');
+                break;
+            }
+        }
         if (trimmed.Length == 0) return "S";
         return char.IsLetter(trimmed[0]) ? trimmed[0].ToString().ToUpperInvariant() : trimmed[..1];
     }
 
-    public static string ProbeStatusLabel(string state) => state switch
-    {
-        "Online" => "在线",
-        "Offline" => "离线",
-        "Checking" => "检测中",
-        _ => "未检测"
-    };
-
-    public static Brush ProbeSoftBrush(string state) => state switch
-    {
-        "Online" => new SolidColorBrush(ColorHelper.FromArgb(32, 22, 163, 74)),
-        "Offline" => new SolidColorBrush(ColorHelper.FromArgb(36, 220, 38, 38)),
-        "Checking" => new SolidColorBrush(ColorHelper.FromArgb(36, 217, 119, 6)),
-        _ => new SolidColorBrush(ColorHelper.FromArgb(28, 100, 116, 139))
-    };
+    public static string SortIndicator(string label, string activeCol, string currentCol, bool ascending) =>
+        currentCol == activeCol ? label + (ascending ? " ↑" : " ↓") : label;
 }

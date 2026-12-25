@@ -13,11 +13,19 @@ public static class NativeDialogs
         {
             XamlRoot = root,
             Title = title,
-            Content = new TextBlock { Text = content, TextWrapping = TextWrapping.Wrap },
+            Content = new TextBlock
+            {
+                Text = content,
+                TextWrapping = TextWrapping.Wrap,
+                Style = (Style)Application.Current.Resources["BodyText"],
+                LineHeight = 21
+            },
             PrimaryButtonText = primaryText,
             CloseButtonText = closeText,
             DefaultButton = danger ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
+        if (danger)
+            dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["DangerButton"];
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
@@ -28,7 +36,13 @@ public static class NativeDialogs
         {
             XamlRoot = root,
             Title = title,
-            Content = new TextBlock { Text = content, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            Content = new TextBlock
+            {
+                Text = content,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Style = (Style)Application.Current.Resources["BodyText"]
+            },
             CloseButtonText = closeText,
             DefaultButton = ContentDialogButton.Close
         };
@@ -47,10 +61,15 @@ public static class NativeDialogs
             TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
             FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas")
         };
-        if (multiline) tb.Height = 160;
-        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        if (multiline) tb.Height = 150;
+        var panel = new StackPanel { Spacing = 10, MinWidth = 440 };
         if (!string.IsNullOrWhiteSpace(label))
-            panel.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock
+            {
+                Text = label,
+                TextWrapping = TextWrapping.Wrap,
+                Style = (Style)Application.Current.Resources["SubtleText"]
+            });
         panel.Children.Add(tb);
 
         var dialog = new ContentDialog
@@ -78,7 +97,7 @@ public static class NativeDialogs
     {
         if (root == null) return false;
         bool changed = reason == "changed";
-        var panel = new StackPanel { Spacing = 12, MinWidth = 460 };
+        var panel = new StackPanel { Spacing = 12, MinWidth = 480 };
         panel.Children.Add(new InfoBar
         {
             IsOpen = true,
@@ -89,19 +108,28 @@ public static class NativeDialogs
                 ? "服务器返回的主机指纹与之前记录的不一致，可能是中间人攻击。请先通过服务器控制台等独立可信渠道核实后再决定是否信任。"
                 : "请通过服务器控制台等独立可信渠道核对下面的 SHA256 指纹。确认前不会发送任何账号或密码凭据。"
         });
-        panel.Children.Add(new TextBlock { Text = $"SSH 主机：{host}:{port}" });
-        panel.Children.Add(new TextBlock { Text = "SHA256 指纹：" });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"SSH 主机：{host}:{port}",
+            Style = (Style)Application.Current.Resources["BodyText"]
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "SHA256 指纹",
+            Style = (Style)Application.Current.Resources["SubtleText"]
+        });
         panel.Children.Add(new Border
         {
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppSurfaceAltBrush"],
+            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["AppBorderBrush"],
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(12),
             Child = new TextBlock
             {
                 Text = fingerprint,
-                FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+                FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 12,
                 IsTextSelectionEnabled = true,
                 TextWrapping = TextWrapping.Wrap
             }

@@ -5,89 +5,179 @@
     xmlns:conv="using:CluPanel.Desktop.Converters"
     xmlns:models="using:CluPanel.Desktop.Models">
 
-  <Grid RowDefinitions="Auto,*" RowSpacing="12" Padding="20" Background="{ThemeResource AppWindowBackgroundBrush}">
+  <Grid RowDefinitions="Auto,Auto,*" Background="{ThemeResource AppWindowBackgroundBrush}">
 
-    <!-- 顶部概览卡片 -->
-    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="16,14">
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
-        <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
-          <TextBlock Text="传输队列" Style="{StaticResource SectionTitleText}" FontSize="18" />
-          <TextBlock x:Name="SummaryText" Text="暂无传输任务" Style="{StaticResource SubtleText}" TextTrimming="CharacterEllipsis" />
-        </StackPanel>
+    <!-- 顶部标题与全局操作栏 -->
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="16" Margin="24,20,24,0">
+      <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+        <TextBlock Text="传输队列" Style="{StaticResource PageTitleText}" FontSize="22" />
+        <TextBlock x:Name="SummaryText" Text="暂无传输任务" Style="{StaticResource SubtleText}" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
 
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,6,0">
-            <TextBlock Text="并发数" VerticalAlignment="Center" Style="{StaticResource SubtleText}" />
-            <ComboBox x:Name="ParallelBox" SelectedIndex="2" MinWidth="72" MinHeight="30" VerticalAlignment="Center"
-                      SelectionChanged="OnParallelChanged" ToolTipService.ToolTip="同时进行的传输任务数量">
-              <ComboBoxItem Content="1" />
-              <ComboBoxItem Content="2" />
-              <ComboBoxItem Content="3" />
-              <ComboBoxItem Content="4" />
-              <ComboBoxItem Content="5" />
-              <ComboBoxItem Content="6" />
-            </ComboBox>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <TextBlock Text="并发数" Style="{StaticResource SubtleText}" VerticalAlignment="Center" Margin="0,0,2,0" />
+        <ComboBox x:Name="ParallelBox" SelectedIndex="2" MinWidth="72" MinHeight="32" VerticalAlignment="Center"
+                  SelectionChanged="OnParallelChanged"
+                  AutomationProperties.Name="并发传输数"
+                  ToolTipService.ToolTip="同时进行的传输任务数量（1–6）">
+          <ComboBoxItem Content="1" />
+          <ComboBoxItem Content="2" />
+          <ComboBoxItem Content="3" />
+          <ComboBoxItem Content="4" />
+          <ComboBoxItem Content="5" />
+          <ComboBoxItem Content="6" />
+        </ComboBox>
+
+        <Border Width="1" Height="20" Margin="4,0" Background="{ThemeResource AppBorderBrush}" VerticalAlignment="Center" />
+
+        <Button Click="OnCancelAllClick" Style="{StaticResource DangerGhostButton}" MinHeight="32" Padding="10,0"
+                ToolTipService.ToolTip="取消所有排队中或正在传输的任务">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <FontIcon Glyph="&#xE711;" FontSize="12" />
+            <TextBlock Text="取消全部" FontSize="12" />
           </StackPanel>
-          <Button Content="取消全部" Click="OnCancelAllClick" Style="{StaticResource DangerGhostButton}" VerticalAlignment="Center" />
-          <Button Content="清空已完成" Click="OnClearFinishedClick" Style="{StaticResource CompactButton}" VerticalAlignment="Center" />
-          <Button Content="刷新" Click="OnRefreshClick" Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
-          <Button Content="关闭标签" Click="OnCloseTabClick" Style="{StaticResource GhostButton}" VerticalAlignment="Center" />
+        </Button>
+        <Button Click="OnClearFinishedClick" Style="{StaticResource SubtleButton}" MinHeight="32" Padding="10,0"
+                ToolTipService.ToolTip="清除已完成、失败与已取消的记录">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <FontIcon Glyph="&#xE74D;" FontSize="12" />
+            <TextBlock Text="清除已完成" FontSize="12" />
+          </StackPanel>
+        </Button>
+        <Button Click="OnCloseTabClick" Style="{StaticResource GhostButton}" MinHeight="32" Padding="10,0"
+                ToolTipService.ToolTip="关闭传输队列标签页">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <FontIcon Glyph="&#xE711;" FontSize="12" />
+            <TextBlock Text="关闭标签" FontSize="12" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- 过滤胶囊行 -->
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,*" Margin="24,16,24,8">
+      <Border Grid.Column="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8" Padding="4"
+              HorizontalAlignment="Left" VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <ToggleButton x:Name="FilterAllToggle" Content="全部" Tag="all" IsChecked="True"
+                        Style="{StaticResource TogglePillButton}" MinHeight="30" Click="OnFilterToggleClick" />
+          <ToggleButton x:Name="FilterActiveToggle" Content="进行中" Tag="active" IsChecked="False"
+                        Style="{StaticResource TogglePillButton}" MinHeight="30" Click="OnFilterToggleClick" />
+          <ToggleButton x:Name="FilterDoneToggle" Content="已完成/结束" Tag="done" IsChecked="False"
+                        Style="{StaticResource TogglePillButton}" MinHeight="30" Click="OnFilterToggleClick" />
         </StackPanel>
-      </Grid>
-    </Border>
+      </Border>
+    </Grid>
 
     <!-- 传输列表与空态 -->
-    <Grid Grid.Row="1">
-      <ListView x:Name="TransfersList" SelectionMode="None">
+    <Grid Grid.Row="2" Margin="24,4,24,0">
+      <ListView x:Name="TransfersList" SelectionMode="None" Background="Transparent" Padding="0"
+                ScrollViewer.VerticalScrollBarVisibility="Auto">
         <ListView.ItemContainerStyle>
           <Style TargetType="ListViewItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Margin" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
           </Style>
         </ListView.ItemContainerStyle>
         <ListView.ItemTemplate>
           <DataTemplate x:DataType="models:TransferItem">
-            <Border Style="{StaticResource CardBorder}" Padding="16" Margin="0,0,0,10">
-              <Grid ColumnDefinitions="Auto,*,220,96,Auto" ColumnSpacing="12">
+            <Border Style="{StaticResource CardBorder}" Padding="16,14" Margin="0,0,0,10">
+              <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="16">
 
-                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                  <Border Style="{StaticResource AccentChipBorder}" Padding="10,4">
-                    <TextBlock Style="{StaticResource AccentChipText}" Text="{x:Bind DirectionLabel}" />
-                  </Border>
-                </StackPanel>
+                <!-- 方向图标方块 -->
+                <Border Grid.Column="0" Width="40" Height="40" CornerRadius="10" VerticalAlignment="Center"
+                        Background="{x:Bind conv:UiFormat.TransferSoftBrush(Status), Mode=OneWay}">
+                  <FontIcon Glyph="{x:Bind DirectionGlyph, Mode=OneWay}" FontSize="18"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Foreground="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}" />
+                </Border>
 
-                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Bind FileName}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
-                             TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind FileName}" />
-                  <TextBlock Text="{x:Bind ServerName}" Style="{StaticResource SubtleText}" FontSize="11"
-                             TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{x:Bind ErrorMessage}" FontSize="11" Foreground="{ThemeResource AppDangerTextBrush}"
-                             TextWrapping="Wrap" Visibility="{x:Bind conv:UiFormat.Vis(HasError), Mode=OneWay}" />
-                </StackPanel>
-
-                <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
-                  <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Minimum="0" Maximum="100" Height="6"
-                               Foreground="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}" />
-                  <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{x:Bind SizeLabel}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" Text="{x:Bind SpeedLabel}" Style="{StaticResource CaptionText}" Margin="8,0,0,0"
-                               Foreground="{ThemeResource AppAccentTextBrush}" />
+                <!-- 文件、路径与进度 -->
+                <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="{x:Bind FileName, Mode=OneWay}"
+                               Style="{StaticResource BodyStrongText}" FontSize="14"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               ToolTipService.ToolTip="{x:Bind FileName, Mode=OneWay}" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <TextBlock Text="{x:Bind DirectionLabel, Mode=OneWay}" Style="{StaticResource CaptionText}" />
+                      <TextBlock Text="·" Style="{StaticResource CaptionText}" />
+                      <TextBlock Text="{x:Bind ServerName, Mode=OneWay}" Style="{StaticResource CaptionText}" />
+                    </StackPanel>
                   </Grid>
+
+                  <TextBlock Text="{x:Bind RemotePath, Mode=OneWay}" Style="{StaticResource MonoText}" FontSize="11"
+                             Foreground="{ThemeResource AppTextTertiaryBrush}" TextTrimming="CharacterEllipsis">
+                    <ToolTipService.ToolTip>
+                      <ToolTip>
+                        <StackPanel Spacing="4">
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="本地：" Style="{StaticResource CaptionText}" />
+                            <TextBlock Text="{x:Bind LocalPath, Mode=OneWay}" Style="{StaticResource MonoText}" FontSize="11" />
+                          </StackPanel>
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="远端：" Style="{StaticResource CaptionText}" />
+                            <TextBlock Text="{x:Bind RemotePath, Mode=OneWay}" Style="{StaticResource MonoText}" FontSize="11" />
+                          </StackPanel>
+                        </StackPanel>
+                      </ToolTip>
+                    </ToolTipService.ToolTip>
+                  </TextBlock>
+
+                  <ProgressBar Value="{x:Bind Progress, Mode=OneWay}" Minimum="0" Maximum="100" Height="5" MinHeight="4"
+                               Foreground="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}"
+                               Background="{ThemeResource AppSurfaceAltBrush}" />
+
+                  <StackPanel Orientation="Horizontal" Spacing="14">
+                    <TextBlock Text="{x:Bind SizeLabel, Mode=OneWay}" Style="{StaticResource CaptionText}" />
+                    <TextBlock Text="{x:Bind SpeedLabel, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                               Foreground="{ThemeResource AppAccentTextBrush}" FontWeight="Medium"
+                               Visibility="{x:Bind conv:UiFormat.TextVis(SpeedLabel), Mode=OneWay}" />
+                    <TextBlock Text="{x:Bind ProgressText, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                               FontFamily="{StaticResource MonoFont}" />
+                  </StackPanel>
+
+                  <TextBlock Text="{x:Bind ErrorMessage, Mode=OneWay}" FontSize="11"
+                             Foreground="{ThemeResource AppDangerTextBrush}" TextWrapping="Wrap"
+                             Visibility="{x:Bind conv:UiFormat.Vis(HasError), Mode=OneWay}" />
                 </StackPanel>
 
-                <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
-                  <TextBlock Text="{x:Bind StatusLabel}" FontSize="12" FontWeight="Medium"
-                             Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Text="{x:Bind ProgressText}" Style="{StaticResource CaptionText}" FontFamily="{StaticResource MonoFont}" />
-                </StackPanel>
+                <!-- 状态胶囊 -->
+                <Border Grid.Column="2" VerticalAlignment="Center" Padding="10,4" CornerRadius="12"
+                        Background="{x:Bind conv:UiFormat.TransferSoftBrush(Status), Mode=OneWay}">
+                  <TextBlock Text="{x:Bind StatusLabel, Mode=OneWay}" FontSize="12" FontWeight="Medium"
+                             Foreground="{x:Bind conv:UiFormat.TransferBrush(Status), Mode=OneWay}" />
+                </Border>
 
-                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                  <Button Content="暂停" Tag="{x:Bind Id}" Click="OnPauseClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
-                  <Button Content="继续" Tag="{x:Bind Id}" Click="OnResumeClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
-                  <Button Content="取消" Tag="{x:Bind Id}" Click="OnCancelClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
-                  <Button Content="重试" Tag="{x:Bind Id}" Click="OnRetryClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
-                  <Button Content="移除" Tag="{x:Bind Id}" Click="OnRemoveClick" Style="{StaticResource CompactButton}" Padding="8,0" MinWidth="0" />
+                <!-- 按状态显示的操作按钮 -->
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" MinWidth="68">
+                  <Button Style="{StaticResource IconButton}" Tag="{x:Bind Id}" Click="OnPauseClick"
+                          ToolTipService.ToolTip="暂停传输" AutomationProperties.Name="暂停传输"
+                          Visibility="{x:Bind conv:UiFormat.Vis(CanPause), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE769;" FontSize="14" />
+                  </Button>
+                  <Button Style="{StaticResource IconButton}" Tag="{x:Bind Id}" Click="OnResumeClick"
+                          ToolTipService.ToolTip="继续传输" AutomationProperties.Name="继续传输"
+                          Visibility="{x:Bind conv:UiFormat.Vis(CanResume), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE768;" FontSize="14" />
+                  </Button>
+                  <Button Style="{StaticResource IconButton}" Tag="{x:Bind Id}" Click="OnCancelClick"
+                          ToolTipService.ToolTip="取消传输" AutomationProperties.Name="取消传输"
+                          Visibility="{x:Bind conv:UiFormat.Vis(CanCancel), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE711;" FontSize="14" />
+                  </Button>
+                  <Button Style="{StaticResource IconButton}" Tag="{x:Bind Id}" Click="OnRetryClick"
+                          ToolTipService.ToolTip="重试" AutomationProperties.Name="重试"
+                          Visibility="{x:Bind conv:UiFormat.Vis(CanRetry), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                  </Button>
+                  <Button Style="{StaticResource IconButton}" Tag="{x:Bind Id}" Click="OnRemoveClick"
+                          ToolTipService.ToolTip="从列表移除记录" AutomationProperties.Name="从列表移除"
+                          Visibility="{x:Bind conv:UiFormat.VisNot(IsActive), Mode=OneWay}">
+                    <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                  </Button>
                 </StackPanel>
 
               </Grid>
@@ -96,9 +186,24 @@
         </ListView.ItemTemplate>
       </ListView>
 
-      <TextBlock x:Name="EmptyHint" Text="暂无传输任务。在「文件」标签页上传或下载文件时会自动加入队列。"
-                 Style="{StaticResource SubtleText}" FontSize="13" TextAlignment="Center" TextWrapping="Wrap"
-                 MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+      <!-- 空状态 -->
+      <Border x:Name="EmptyHint" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{ThemeResource AppSurfaceBrush}" BorderBrush="{ThemeResource AppBorderBrush}"
+              BorderThickness="1" CornerRadius="12" Padding="48,36" Margin="0,0,0,40">
+        <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="420">
+          <Border Width="64" Height="64" CornerRadius="32" Background="{ThemeResource AppAccentSoftBrush}"
+                  HorizontalAlignment="Center" Margin="0,0,0,6">
+            <FontIcon Glyph="&#xE898;" FontSize="28" Foreground="{ThemeResource AppAccentTextBrush}"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <TextBlock x:Name="EmptyHintTitle" Text="暂无传输任务" Style="{StaticResource CardTitleText}" FontSize="15"
+                     HorizontalAlignment="Center" />
+          <TextBlock x:Name="EmptyHintSubText" Text="在文件管理中上传或下载文件后会出现在这里"
+                     Style="{StaticResource SubtleText}" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button Content="关闭标签" Click="OnCloseTabClick" Style="{StaticResource SubtleButton}"
+                  HorizontalAlignment="Center" Margin="0,6,0,0" MinHeight="32" Padding="16,0" />
+        </StackPanel>
+      </Border>
     </Grid>
 
   </Grid>

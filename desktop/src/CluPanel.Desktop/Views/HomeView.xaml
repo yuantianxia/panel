@@ -5,346 +5,524 @@
     xmlns:conv="using:CluPanel.Desktop.Converters"
     xmlns:vm="using:CluPanel.Desktop.ViewModels">
 
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                Background="{ThemeResource AppWindowBackgroundBrush}">
-    <StackPanel MaxWidth="1440" Padding="28,22,28,28" Spacing="18" HorizontalAlignment="Center">
+  <Grid Background="{ThemeResource AppWindowBackgroundBrush}"
+        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+        RowDefinitions="Auto,*">
 
-      <!-- 1. 顶部欢迎与概览横幅 -->
-      <Border Style="{StaticResource CardBorder}" Padding="24">
-        <StackPanel Spacing="18">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
-            <StackPanel Grid.Column="0" Spacing="6" VerticalAlignment="Center">
-              <TextBlock Text="CLUPANEL DESKTOP · 运维工作台" Style="{StaticResource EyebrowText}" />
-              <TextBlock Text="云枢工作台" Style="{StaticResource PageTitleText}" FontSize="26" TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="{Binding SummaryText, Mode=OneWay}" Style="{StaticResource SubtleText}" FontSize="13"
-                         TextWrapping="Wrap" MaxWidth="720" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-              <Button Style="{StaticResource SecondaryButton}" Click="OnImportQrClick" Padding="14,0" MinHeight="36">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <FontIcon Glyph="&#xE8C8;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                  <TextBlock Text="导入绑定" FontSize="13" />
-                </StackPanel>
-              </Button>
-              <Button Style="{StaticResource PrimaryButton}" Click="OnAddServerClick" Padding="18,0" MinHeight="36" AutomationProperties.Name="添加服务器">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <FontIcon Glyph="&#xE710;" FontSize="13" Foreground="White" />
-                  <TextBlock Text="添加服务器" FontSize="13" FontWeight="Medium" Foreground="White" />
-                </StackPanel>
-              </Button>
-            </StackPanel>
-          </Grid>
+    <!-- 顶部固定区域：标题 / KPI / 筛选工具栏 -->
+    <StackPanel Grid.Row="0" Margin="28,24,28,0" Spacing="16" HorizontalAlignment="Stretch">
 
-          <Grid ColumnDefinitions="*,*,*" ColumnSpacing="14">
-            <Border Grid.Column="0" Style="{StaticResource SunkenBorder}" Padding="16,14">
-              <StackPanel Spacing="6">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <FontIcon Glyph="&#xE8B7;" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}" />
-                  <TextBlock Text="纳管服务器总数" Style="{StaticResource SubtleText}" />
-                </StackPanel>
-                <TextBlock LineHeight="36">
-                  <Run Text="{Binding AllServersCount, Mode=OneWay}" FontSize="28" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimaryBrush}" />
-                  <Run Text="  台主机" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}" />
-                </TextBlock>
-              </StackPanel>
-            </Border>
-
-            <Border Grid.Column="1" Style="{StaticResource SunkenBorder}" Padding="16,14">
-              <StackPanel Spacing="6">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                  <Ellipse Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource AppSuccessBrush}" />
-                  <TextBlock Text="当前在线节点" Style="{StaticResource SubtleText}" />
-                </StackPanel>
-                <TextBlock LineHeight="36">
-                  <Run Text="{Binding OnlineServersCount, Mode=OneWay}" FontSize="28" FontWeight="SemiBold" Foreground="{ThemeResource AppSuccessTextBrush}" />
-                  <Run Text="  连接正常" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}" />
-                </TextBlock>
-              </StackPanel>
-            </Border>
-
-            <Border Grid.Column="2" Style="{StaticResource SunkenBorder}" Padding="16,14">
-              <StackPanel Spacing="6">
-                <Grid ColumnDefinitions="*,Auto">
-                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
-                    <FontIcon Glyph="&#xE898;" FontSize="12" Foreground="{ThemeResource AppAccentTextBrush}" VerticalAlignment="Center" />
-                    <TextBlock Text="传输中任务" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
-                  </StackPanel>
-                  <Button Grid.Column="1" Content="查看队列" Style="{StaticResource GhostButton}" MinHeight="24"
-                          VerticalAlignment="Center" Click="OnTransfersClick" Padding="6,0" Margin="-6,-4,-6,0" FontSize="11" />
-                </Grid>
-                <TextBlock LineHeight="36">
-                  <Run Text="{Binding ActiveTransferCount, Mode=OneWay}" FontSize="28" FontWeight="SemiBold" Foreground="{ThemeResource AppAccentTextBrush}" />
-                  <Run Text="  个任务进行中" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}" />
-                </TextBlock>
-              </StackPanel>
-            </Border>
-          </Grid>
+      <!-- 标题与主操作 -->
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="20">
+        <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="工作台" Style="{StaticResource PageTitleText}" />
+          <TextBlock TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Style="{StaticResource SubtleText}">
+            <Run Text="免密直通 · 终端文件管理   ·   " />
+            <Run Text="{Binding SummaryText, Mode=OneWay}" />
+          </TextBlock>
         </StackPanel>
-      </Border>
 
-      <!-- 2. 工具栏行 -->
-      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" Margin="0,2,0,0">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <TextBlock Text="我的服务器" Style="{StaticResource SectionTitleText}" />
-          <Border Style="{StaticResource AccentChipBorder}" VerticalAlignment="Center">
-            <TextBlock Text="{Binding AllServersCount, Mode=OneWay}" Style="{StaticResource AccentChipText}" />
-          </Border>
-        </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Style="{StaticResource CompactButton}" Click="OnProbeAllClick" AutomationProperties.Name="批量测速">
-            <StackPanel Orientation="Horizontal" Spacing="5">
-              <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+          <Button Style="{StaticResource SecondaryButton}" Click="OnImportQrClick" MinHeight="36">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE8C8;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+              <TextBlock Text="导入绑定" />
+            </StackPanel>
+          </Button>
+          <Button Content="导入配置" Style="{StaticResource SecondaryButton}" Click="OnImportConfigClick" MinHeight="36" />
+          <Button Style="{StaticResource SecondaryButton}" MinHeight="36" Width="36" Padding="0" Click="OnRefreshServersClick" AutomationProperties.Name="刷新列表"
+                  ToolTipService.ToolTip="重新读取本机服务器列表">
+            <FontIcon Glyph="&#xE72C;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+          </Button>
+          <Button Style="{StaticResource SecondaryButton}" MinHeight="36">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE74E;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+              <TextBlock Text="导出" />
+              <FontIcon Glyph="&#xE70D;" FontSize="10" Foreground="{ThemeResource AppTextTertiaryBrush}" />
+            </StackPanel>
+            <Button.Flyout>
+              <MenuFlyout Placement="Bottom">
+                <MenuFlyoutItem Text="导出配置（不含凭据）" Click="OnExportPublicClick">
+                  <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE898;" FontSize="14" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+                <MenuFlyoutItem Text="导出完整备份（含凭据）" Click="OnExportSecretsClick">
+                  <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" FontSize="14" /></MenuFlyoutItem.Icon>
+                </MenuFlyoutItem>
+              </MenuFlyout>
+            </Button.Flyout>
+          </Button>
+          <Button Style="{StaticResource SecondaryButton}" Click="OnProbeAllClick" MinHeight="36" AutomationProperties.Name="批量测速">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE72C;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
               <TextBlock Text="批量测速" />
             </StackPanel>
           </Button>
-          <Button Content="导入配置" Style="{StaticResource CompactButton}" Click="OnImportConfigClick" />
-          <Button Content="导出配置" Style="{StaticResource CompactButton}" Click="OnExportPublicClick" />
-          <Button Content="完整备份" Style="{StaticResource CompactButton}" Click="OnExportSecretsClick" />
+          <Button Style="{StaticResource PrimaryButton}" Click="OnAddServerClick" MinHeight="36" Padding="16,0"
+                  AutomationProperties.Name="添加服务器">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <FontIcon Glyph="&#xE710;" FontSize="14" Foreground="White" />
+              <TextBlock Text="添加服务器" Foreground="White" FontWeight="SemiBold" />
+            </StackPanel>
+          </Button>
         </StackPanel>
       </Grid>
 
-      <!-- 3. 空状态引导卡片 -->
-      <Border x:Name="EmptyStateCard" Style="{StaticResource CardBorder}" Padding="28,24"
-              Visibility="Visible">
-        <StackPanel Spacing="20">
-          <StackPanel HorizontalAlignment="Center" Spacing="10" MaxWidth="660">
-            <Border Width="60" Height="60" CornerRadius="16" HorizontalAlignment="Center"
-                    Background="{ThemeResource AppAccentSoftBrush}"
-                    BorderBrush="{ThemeResource AppAccentSoftBorderBrush}" BorderThickness="1">
-              <FontIcon Glyph="&#xE8B7;" FontSize="28" Foreground="{ThemeResource AppAccentTextBrush}" />
+      <!-- KPI 概览卡片 -->
+      <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="16" HorizontalAlignment="Stretch">
+
+        <Border Grid.Column="0" Style="{StaticResource CardBorder}" Padding="16" Tapped="OnTotalKpiTapped">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+            <Border Grid.Column="0" Width="44" Height="44" CornerRadius="10" VerticalAlignment="Center"
+                    Background="{ThemeResource AppAccentSoftBrush}">
+              <FontIcon Glyph="&#xE968;" FontSize="20" Foreground="{ThemeResource AppAccentTextBrush}" />
             </Border>
-            <TextBlock Text="开始连接你的第一台服务器" FontSize="20" FontWeight="SemiBold"
-                       Foreground="{ThemeResource AppTextPrimaryBrush}" HorizontalAlignment="Center"
-                       TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="支持绑定密钥免密登录，SSH 终端与 SFTP 文件管理开箱即用；也可以一键扫码、粘贴链接或迁移旧版配置，几秒钟完成接入。"
-                       Style="{StaticResource SubtleText}" FontSize="13" TextAlignment="Center"
-                       TextWrapping="Wrap" HorizontalAlignment="Center" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="总服务器" Style="{StaticResource SubtleText}" />
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
+                <TextBlock Text="{Binding AllServersCount, Mode=OneWay}" Style="{StaticResource KpiValueText}"
+                           FontSize="24" FontWeight="Bold" />
+                <TextBlock Text="台" Style="{StaticResource CaptionText}" Margin="0,0,0,4" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Grid.Column="1" Style="{StaticResource CardBorder}" Padding="16" Tapped="OnOnlineKpiTapped">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+            <Border Grid.Column="0" Width="44" Height="44" CornerRadius="10" VerticalAlignment="Center"
+                    Background="{ThemeResource AppSuccessSoftBrush}">
+              <FontIcon Glyph="&#xE73E;" FontSize="20" Foreground="{ThemeResource AppSuccessTextBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="在线服务器" Style="{StaticResource SubtleText}" />
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBlock Text="{Binding OnlineServersCount, Mode=OneWay}" Style="{StaticResource KpiValueText}"
+                           FontSize="24" FontWeight="Bold" Foreground="{ThemeResource AppSuccessTextBrush}" />
+                <TextBlock Text="{Binding OnlineRateText, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                           VerticalAlignment="Bottom" Margin="0,0,0,4" ToolTipService.ToolTip="在线率" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Grid.Column="2" Style="{StaticResource CardBorder}" Padding="16" Tapped="OnOfflineKpiTapped">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14">
+            <Border Grid.Column="0" Width="44" Height="44" CornerRadius="10" VerticalAlignment="Center"
+                    Background="{ThemeResource AppWarningSoftBrush}">
+              <FontIcon Glyph="&#xE7BA;" FontSize="20" Foreground="{ThemeResource AppWarningTextBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="离线 / 未在线" Style="{StaticResource SubtleText}" />
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
+                <TextBlock Text="{Binding NotOnlineServersCount, Mode=OneWay}" Style="{StaticResource KpiValueText}"
+                           FontSize="24" FontWeight="Bold" />
+                <TextBlock Text="台" Style="{StaticResource CaptionText}" Margin="0,0,0,4" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <Border Grid.Column="3" Style="{StaticResource CardBorder}" Padding="16">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+            <Border Grid.Column="0" Width="44" Height="44" CornerRadius="10" VerticalAlignment="Center"
+                    Background="{ThemeResource AppAccentSoftBrush}">
+              <FontIcon Glyph="&#xE896;" FontSize="20" Foreground="{ThemeResource AppAccentTextBrush}" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="活跃传输" Style="{StaticResource SubtleText}" />
+              <TextBlock Text="{Binding ActiveTransferCount, Mode=OneWay}" Style="{StaticResource KpiValueText}"
+                         FontSize="24" FontWeight="Bold" />
+            </StackPanel>
+            <Button Grid.Column="2" Content="队列 →" Style="{StaticResource GhostButton}" MinHeight="28"
+                    FontSize="11" Padding="6,0" VerticalAlignment="Center" Click="OnTransfersClick"
+                    AutomationProperties.Name="查看传输队列" />
+          </Grid>
+        </Border>
+      </Grid>
+
+      <!-- 筛选与视图工具栏 -->
+      <Border Style="{StaticResource CardBorder}" Padding="10,8" HorizontalAlignment="Stretch">
+        <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="12" VerticalAlignment="Center">
+
+          <!-- 状态筛选胶囊 -->
+          <Border Grid.Column="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <ToggleButton Style="{StaticResource TogglePillButton}" Content="全部" MinHeight="28" Padding="12,0"
+                            IsChecked="{Binding IsAllStatusFilter, Mode=OneWay}" Click="OnStatusAllClick" />
+              <ToggleButton Style="{StaticResource TogglePillButton}" Content="在线" MinHeight="28" Padding="12,0"
+                            IsChecked="{Binding IsOnlineStatusFilter, Mode=OneWay}" Click="OnStatusOnlineClick" />
+              <ToggleButton Style="{StaticResource TogglePillButton}" Content="离线" MinHeight="28" Padding="12,0"
+                            IsChecked="{Binding IsOfflineStatusFilter, Mode=OneWay}" Click="OnStatusOfflineClick" />
+            </StackPanel>
+          </Border>
+
+          <!-- 分组筛选 -->
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <TextBlock Text="分组" Style="{StaticResource SubtleText}" VerticalAlignment="Center" />
+            <ComboBox ItemsSource="{Binding GroupFilterOptions}" SelectedItem="{Binding GroupFilter, Mode=TwoWay}"
+                      MinWidth="136" MinHeight="32" FontSize="12" AutomationProperties.Name="分组筛选" />
           </StackPanel>
 
-          <Grid ColumnDefinitions="*,*,*" ColumnSpacing="16">
-            <!-- 引导卡片 1 -->
-            <Border Grid.Column="0" Style="{StaticResource SunkenBorder}" Padding="20">
-              <StackPanel Spacing="10">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                  <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10"
-                          Background="{ThemeResource AppAccentSoftBrush}" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE710;" FontSize="16" Foreground="{ThemeResource AppAccentTextBrush}" />
-                  </Border>
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                    <TextBlock Text="手动添加服务器" FontSize="15" FontWeight="SemiBold"
-                               Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="推荐 · 约 30 秒完成" Style="{StaticResource CaptionText}" />
-                  </StackPanel>
-                </Grid>
-                <TextBlock Text="填写面板地址、安全入口与 SSH 登录信息，支持绑定密钥实现免密打开面板。"
-                           Style="{StaticResource SubtleText}" TextWrapping="Wrap" MinHeight="54" />
-                <Button Content="立即添加" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
-                        MinWidth="104" Click="OnAddServerClick" />
-              </StackPanel>
-            </Border>
-
-            <!-- 引导卡片 2 -->
-            <Border Grid.Column="1" Style="{StaticResource SunkenBorder}" Padding="20">
-              <StackPanel Spacing="10">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                  <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10"
-                          Background="{ThemeResource AppAccentSoftBrush}" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE8C8;" FontSize="16" Foreground="{ThemeResource AppAccentTextBrush}" />
-                  </Border>
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                    <TextBlock Text="绑定链接快速导入" FontSize="15" FontWeight="SemiBold"
-                               Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="免手输 · 自动解析" Style="{StaticResource CaptionText}" />
-                  </StackPanel>
-                </Grid>
-                <TextBlock Text="直接粘贴 clupanel://winbind 绑定链接或二维码文本，自动识别入口与专属绑定密钥。"
-                           Style="{StaticResource SubtleText}" TextWrapping="Wrap" MinHeight="54" />
-                <Button Content="粘贴导入" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
-                        MinWidth="104" Click="OnImportQrClick" />
-              </StackPanel>
-            </Border>
-
-            <!-- 引导卡片 3 -->
-            <Border Grid.Column="2" Style="{StaticResource SunkenBorder}" Padding="20">
-              <StackPanel Spacing="10">
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-                  <Border Grid.Column="0" Width="36" Height="36" CornerRadius="10"
-                          Background="{ThemeResource AppAccentSoftBrush}" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE896;" FontSize="16" Foreground="{ThemeResource AppAccentTextBrush}" />
-                  </Border>
-                  <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                    <TextBlock Text="迁移旧版配置" FontSize="15" FontWeight="SemiBold"
-                               Foreground="{ThemeResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="批量迁移 · 无缝衔接" Style="{StaticResource CaptionText}" />
-                  </StackPanel>
-                </Grid>
-                <TextBlock Text="选择旧版 servers.json 配置文件批量导入服务器清单，保留原有分组与连接设置。"
-                           Style="{StaticResource SubtleText}" TextWrapping="Wrap" MinHeight="54" />
-                <Button Content="导入 JSON" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left"
-                        MinWidth="104" Click="OnImportConfigClick" />
-              </StackPanel>
-            </Border>
+          <!-- 页面内搜索 -->
+          <Grid Grid.Column="2" Width="196" VerticalAlignment="Center">
+            <TextBox Text="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                     PlaceholderText="搜索名称 / 地址 / 标签" MinHeight="32" FontSize="12"
+                     Padding="28,0,8,0" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="搜索服务器" />
+            <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="{ThemeResource AppTextTertiaryBrush}"
+                      HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0"
+                      IsHitTestVisible="False" />
           </Grid>
 
-          <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-            <FontIcon Glyph="&#xE72E;" FontSize="11" Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
-            <TextBlock Text="所有账号密码与私钥凭据均使用 Windows DPAPI 在本机加密存储，不会明文落盘。"
-                       Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+          <!-- 结果计数 -->
+          <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4"
+                      HorizontalAlignment="Right" VerticalAlignment="Center">
+            <TextBlock Text="显示" Style="{StaticResource SubtleText}" />
+            <TextBlock Text="{Binding VisibleServersCount, Mode=OneWay}" FontSize="12" FontWeight="SemiBold"
+                       Foreground="{ThemeResource AppTextPrimaryBrush}" />
+            <TextBlock Text="台" Style="{StaticResource SubtleText}" />
           </StackPanel>
+
+          <!-- 视图切换 -->
+          <Border Grid.Column="4" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8" Padding="3">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+              <ToggleButton Style="{StaticResource TogglePillButton}" MinHeight="28" Padding="10,0"
+                            IsChecked="{Binding IsCardView, Mode=OneWay}" Click="OnCardViewModeClick"
+                            AutomationProperties.Name="卡片视图">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <FontIcon Glyph="&#xE80F;" FontSize="12" />
+                  <TextBlock Text="卡片" FontSize="12" />
+                </StackPanel>
+              </ToggleButton>
+              <ToggleButton Style="{StaticResource TogglePillButton}" MinHeight="28" Padding="10,0"
+                            IsChecked="{Binding IsListView, Mode=OneWay}" Click="OnListViewModeClick"
+                            AutomationProperties.Name="列表视图">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                  <FontIcon Glyph="&#xE8FD;" FontSize="12" />
+                  <TextBlock Text="列表" FontSize="12" />
+                </StackPanel>
+              </ToggleButton>
+            </StackPanel>
+          </Border>
+
+        </Grid>
+      </Border>
+    </StackPanel>
+
+    <!-- 内容区：卡片视图 / 列表视图 / 两种空状态叠放 -->
+    <Grid Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="28,12,28,20">
+
+      <!-- 卡片视图 -->
+      <Grid x:Name="CardViewPanel" SizeChanged="OnCardHostSizeChanged"
+            HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Visibility="Collapsed">
+        <GridView x:Name="ServerGrid" Background="Transparent" Padding="0"
+                  Margin="0,0,-16,0"
+                  ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                  ItemsSource="{Binding VisibleServers, Mode=OneWay}"
+                  SelectionMode="None" IsItemClickEnabled="False"
+                  HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                  HorizontalContentAlignment="Stretch">
+          <GridView.ItemsPanel>
+            <ItemsPanelTemplate>
+              <ItemsWrapGrid Orientation="Horizontal" />
+            </ItemsPanelTemplate>
+          </GridView.ItemsPanel>
+          <GridView.ItemContainerStyle>
+            <Style TargetType="GridViewItem">
+              <Setter Property="Padding" Value="0" />
+              <Setter Property="Margin" Value="0,0,16,16" />
+              <Setter Property="Background" Value="Transparent" />
+              <Setter Property="BorderThickness" Value="0" />
+              <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+              <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            </Style>
+          </GridView.ItemContainerStyle>
+          <GridView.ItemTemplate>
+            <DataTemplate x:DataType="vm:ServerItemViewModel">
+              <Border Style="{StaticResource CardBorder}" Padding="0"
+                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                      Background="{ThemeResource AppSurfaceBrush}"
+                      BorderBrush="{ThemeResource AppBorderBrush}" BorderThickness="1"
+                      CornerRadius="10"
+                      DoubleTapped="OnCardDoubleTapped"
+                      RightTapped="OnCardRightTapped">
+
+                <Grid RowDefinitions="*,Auto">
+
+                  <!-- 卡片主体 -->
+                  <StackPanel Grid.Row="0" Padding="16,16,16,12" Spacing="12">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                      <Border Grid.Column="0" Width="42" Height="42" CornerRadius="10" VerticalAlignment="Center"
+                              Background="{ThemeResource AppAccentSoftBrush}"
+                              BorderBrush="{ThemeResource AppAccentSoftBorderBrush}" BorderThickness="1">
+                        <FontIcon Glyph="&#xE968;" FontSize="19" Foreground="{ThemeResource AppAccentTextBrush}" />
+                      </Border>
+
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource CardTitleText}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{x:Bind HostDisplay, Mode=OneWay}" Style="{StaticResource MonoText}"
+                                   FontSize="11" Foreground="{ThemeResource AppTextTertiaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                        <Border CornerRadius="10" Padding="8,4" VerticalAlignment="Center" Margin="0,3,0,0"
+                                Background="{x:Bind conv:UiFormat.ProbeSoftBrush(ProbeState), Mode=OneWay}">
+                          <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                     Fill="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind conv:UiFormat.ProbeStatusLabel(ProbeState), Mode=OneWay}"
+                                       FontSize="11" FontWeight="Medium"
+                                       Foreground="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
+                          </StackPanel>
+                        </Border>
+                        <Button Style="{StaticResource IconButton}" Width="28" Height="28" MinWidth="28" MinHeight="28"
+                                VerticalAlignment="Top" Margin="0,-2,-4,0"
+                                Click="OnMenuButtonClick" AutomationProperties.Name="更多操作"
+                                ToolTipService.ToolTip="更多操作">
+                          <FontIcon Glyph="&#xE712;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                        </Button>
+                      </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource FlatSunkenBorder}" Padding="10,9">
+                      <StackPanel Spacing="6">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                          <FontIcon Grid.Column="0" Glyph="&#xE756;" FontSize="11"
+                                    Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="{x:Bind SshTarget, Mode=OneWay}"
+                                     Style="{StaticResource MonoText}" FontSize="11"
+                                     Foreground="{ThemeResource AppTextSecondaryBrush}"
+                                     TextTrimming="CharacterEllipsis"
+                                     ToolTipService.ToolTip="{x:Bind SshTarget, Mode=OneWay}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                          <FontIcon Grid.Column="0" Glyph="&#xE81C;" FontSize="11"
+                                    Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                            <TextBlock Text="最近打开" Style="{StaticResource CaptionText}" />
+                            <TextBlock Text="{x:Bind LastOpenText, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="160" />
+                          </StackPanel>
+                        </Grid>
+                      </StackPanel>
+                    </Border>
+
+                    <!-- 分组 / 免密 / 标签 -->
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <Border Style="{StaticResource ChipBorder}" VerticalAlignment="Center"
+                              Visibility="{x:Bind conv:UiFormat.Vis(HasGroup), Mode=OneWay}">
+                        <TextBlock Text="{x:Bind Group, Mode=OneWay}" Style="{StaticResource ChipText}"
+                                   TextTrimming="CharacterEllipsis" MaxWidth="96" />
+                      </Border>
+                      <Border Style="{StaticResource AccentChipBorder}" VerticalAlignment="Center"
+                              Visibility="{x:Bind conv:UiFormat.Vis(HasBindKey), Mode=OneWay}">
+                        <TextBlock Text="免密" Style="{StaticResource AccentChipText}" />
+                      </Border>
+                      <Border Style="{StaticResource ChipBorder}" VerticalAlignment="Center"
+                              Visibility="{x:Bind conv:UiFormat.Vis(HasPassword), Mode=OneWay}">
+                        <TextBlock Text="账密" Style="{StaticResource ChipText}" />
+                      </Border>
+                      <TextBlock Text="{x:Bind TagsText, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                                 VerticalAlignment="Center" MaxWidth="110" TextTrimming="CharacterEllipsis"
+                                 Visibility="{x:Bind conv:UiFormat.Vis(HasTags), Mode=OneWay}"
+                                 ToolTipService.ToolTip="{x:Bind TagsText, Mode=OneWay}" />
+                    </StackPanel>
+                  </StackPanel>
+
+                  <!-- 底部操作栏 -->
+                  <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource AppBorderBrush}"
+                          Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="0,0,9,9" Padding="12,9">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2">
+                        <Button Style="{StaticResource IconButton}" Width="30" Height="30" MinWidth="30" MinHeight="30"
+                                Tag="{x:Bind Id, Mode=OneWay}" Click="OnProbeOneClick"
+                                ToolTipService.ToolTip="测试连接" AutomationProperties.Name="测试连接">
+                          <FontIcon Glyph="&#xE72C;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                        </Button>
+                        <Button Style="{StaticResource IconButton}" Width="30" Height="30" MinWidth="30" MinHeight="30"
+                                Tag="{x:Bind Id, Mode=OneWay}" Click="OnEditClick"
+                                ToolTipService.ToolTip="编辑配置" AutomationProperties.Name="编辑服务器">
+                          <FontIcon Glyph="&#xE70F;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                        </Button>
+                      </StackPanel>
+
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                        <Button Style="{StaticResource SecondaryButton}" Content="终端" MinHeight="30" Padding="10,0" FontSize="12"
+                                Tag="{x:Bind Id, Mode=OneWay}" Click="OnOpenSshClick" AutomationProperties.Name="打开SSH终端" />
+                        <Button Style="{StaticResource SecondaryButton}" Content="文件" MinHeight="30" Padding="10,0" FontSize="12"
+                                Click="OnFileMenuButtonClick" AutomationProperties.Name="打开文件管理"
+                                ToolTipService.ToolTip="选择文件打开方式（面板直通 / SFTP / FTP）" />
+                        <Button Style="{StaticResource PrimaryButton}" Content="打开面板" MinHeight="30" Padding="13,0" FontSize="12"
+                                Tag="{x:Bind Id, Mode=OneWay}" Click="OnOpenPanelClick" AutomationProperties.Name="打开面板" />
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </GridView.ItemTemplate>
+        </GridView>
+      </Grid>
+
+      <!-- 列表视图 -->
+      <Grid x:Name="ListViewPanel" RowDefinitions="Auto,*" Visibility="Collapsed"
+            HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+
+        <Border Grid.Row="0" Background="{ThemeResource AppSurfaceAltBrush}" CornerRadius="8"
+                Padding="16,9" Margin="0,0,14,8">
+          <Grid ColumnDefinitions="116,2*,110,1.4*,92,246" ColumnSpacing="12">
+            <TextBlock Grid.Column="0" Text="状态" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+            <TextBlock Grid.Column="1" Text="名称 / 面板地址" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+            <TextBlock Grid.Column="2" Text="分组" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+            <TextBlock Grid.Column="3" Text="SSH 目标" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+            <TextBlock Grid.Column="4" Text="最近打开" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+            <TextBlock Grid.Column="5" Text="操作" Style="{StaticResource CaptionText}" FontWeight="Medium" />
+          </Grid>
+        </Border>
+
+        <ListView x:Name="ServerList" Grid.Row="1" Background="Transparent" Padding="0"
+                  ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                  ItemsSource="{Binding VisibleServers, Mode=OneWay}"
+                  SelectionMode="None" IsItemClickEnabled="False"
+                  HorizontalContentAlignment="Stretch">
+          <ListView.ItemContainerStyle>
+            <Style TargetType="ListViewItem">
+              <Setter Property="Padding" Value="0" />
+              <Setter Property="Margin" Value="0,0,0,8" />
+              <Setter Property="Background" Value="Transparent" />
+              <Setter Property="BorderThickness" Value="0" />
+              <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+              <Setter Property="VerticalContentAlignment" Value="Center" />
+            </Style>
+          </ListView.ItemContainerStyle>
+          <ListView.ItemTemplate>
+            <DataTemplate x:DataType="vm:ServerItemViewModel">
+              <Border Style="{StaticResource CardBorder}" Padding="16,12"
+                      Background="{ThemeResource AppSurfaceBrush}"
+                      HorizontalAlignment="Stretch"
+                      DoubleTapped="OnCardDoubleTapped"
+                      RightTapped="OnCardRightTapped">
+                <Grid ColumnDefinitions="116,2*,110,1.4*,92,246" ColumnSpacing="12" VerticalAlignment="Center">
+
+                  <Border Grid.Column="0" CornerRadius="10" Padding="8,4" HorizontalAlignment="Left"
+                          Background="{x:Bind conv:UiFormat.ProbeSoftBrush(ProbeState), Mode=OneWay}">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                      <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                               Fill="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
+                      <TextBlock Text="{x:Bind conv:UiFormat.ProbeStatusLabel(ProbeState), Mode=OneWay}"
+                                 FontSize="11" FontWeight="Medium"
+                                 Foreground="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
+                    </StackPanel>
+                  </Border>
+
+                  <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource BodyStrongText}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{x:Bind HostDisplay, Mode=OneWay}" Style="{StaticResource MonoText}" FontSize="11"
+                               Foreground="{ThemeResource AppTextTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                  </StackPanel>
+
+                  <TextBlock Grid.Column="2" Text="{x:Bind Group, Mode=OneWay}" Style="{StaticResource SubtleText}"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+                  <TextBlock Grid.Column="3" Text="{x:Bind SshTarget, Mode=OneWay}" Style="{StaticResource MonoText}" FontSize="11"
+                             VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                             ToolTipService.ToolTip="{x:Bind SshTarget, Mode=OneWay}" />
+
+                  <TextBlock Grid.Column="4" Text="{x:Bind LastOpenText, Mode=OneWay}" Style="{StaticResource CaptionText}"
+                             VerticalAlignment="Center" />
+
+                  <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button Style="{StaticResource PrimaryButton}" Content="打开面板" MinHeight="30" Padding="11,0" FontSize="12"
+                            Tag="{x:Bind Id, Mode=OneWay}" Click="OnOpenPanelClick" />
+                    <Button Style="{StaticResource SubtleButton}" MinHeight="30" Width="32" Padding="0"
+                            Tag="{x:Bind Id, Mode=OneWay}" Click="OnOpenSshClick"
+                            ToolTipService.ToolTip="终端" AutomationProperties.Name="终端">
+                      <FontIcon Glyph="&#xE756;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource SubtleButton}" MinHeight="30" Width="32" Padding="0"
+                            Click="OnFileMenuButtonClick"
+                            ToolTipService.ToolTip="文件管理（面板 / SFTP / FTP）" AutomationProperties.Name="文件">
+                      <FontIcon Glyph="&#xE8B7;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource SubtleButton}" MinHeight="30" Width="32" Padding="0"
+                            Tag="{x:Bind Id, Mode=OneWay}" Click="OnEditClick"
+                            ToolTipService.ToolTip="编辑" AutomationProperties.Name="编辑">
+                      <FontIcon Glyph="&#xE70F;" FontSize="13" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                    </Button>
+                    <Button Style="{StaticResource IconButton}" Width="30" Height="30" MinWidth="30" MinHeight="30"
+                            Click="OnMenuButtonClick" ToolTipService.ToolTip="更多" AutomationProperties.Name="更多操作">
+                      <FontIcon Glyph="&#xE712;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+                    </Button>
+                  </StackPanel>
+
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListView.ItemTemplate>
+        </ListView>
+      </Grid>
+
+      <!-- 空状态 A：一台服务器都没有 -->
+      <ScrollViewer x:Name="EmptyStateCard" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+        <Border Style="{StaticResource CardBorder}" Padding="40,36" MaxWidth="860"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,24">
+          <StackPanel Spacing="24" MaxWidth="680" HorizontalAlignment="Center">
+            <StackPanel Spacing="12" HorizontalAlignment="Center">
+              <Border Width="68" Height="68" CornerRadius="34" HorizontalAlignment="Center"
+                      Background="{ThemeResource AppAccentSoftBrush}"
+                      BorderBrush="{ThemeResource AppAccentSoftBorderBrush}" BorderThickness="1">
+                <FontIcon Glyph="&#xE968;" FontSize="30" Foreground="{ThemeResource AppAccentTextBrush}" />
+              </Border>
+              <TextBlock Text="添加你的第一台服务器" FontSize="22" FontWeight="SemiBold"
+                         Foreground="{ThemeResource AppTextPrimaryBrush}" HorizontalAlignment="Center" />
+              <TextBlock Text="支持绑定密钥免密登录面板，SSH 终端与 SFTP / FTP 文件管理开箱即用。手动填写或一键导入绑定链接，几秒钟即可接入。"
+                         Style="{StaticResource SubtleText}" FontSize="13" TextAlignment="Center"
+                         TextWrapping="Wrap" MaxWidth="540" HorizontalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+              <Button Style="{StaticResource PrimaryButton}" Click="OnAddServerClick" MinHeight="36" Padding="18,0">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <FontIcon Glyph="&#xE710;" FontSize="14" Foreground="White" />
+                  <TextBlock Text="添加服务器" Foreground="White" FontWeight="Medium" />
+                </StackPanel>
+              </Button>
+              <Button Content="导入绑定链接" Style="{StaticResource SecondaryButton}" Click="OnImportQrClick" MinHeight="36" Padding="16,0" />
+              <Button Content="导入 JSON 配置" Style="{StaticResource SubtleButton}" Click="OnImportConfigClick" MinHeight="36" Padding="16,0" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+              <FontIcon Glyph="&#xE72E;" FontSize="11" Foreground="{ThemeResource AppTextTertiaryBrush}" VerticalAlignment="Center" />
+              <TextBlock Text="所有账号密码与私钥凭据均使用 Windows DPAPI 在本机加密存储，不会明文落盘。"
+                         Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </ScrollViewer>
+
+      <!-- 空状态 B：有服务器但筛选无结果 -->
+      <Border x:Name="NoResultsCard" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+              Style="{StaticResource CardBorder}" Padding="36,32" MaxWidth="480">
+        <StackPanel Spacing="14" HorizontalAlignment="Center" MaxWidth="400">
+          <Border Width="56" Height="56" CornerRadius="28" HorizontalAlignment="Center"
+                  Background="{ThemeResource AppSurfaceAltBrush}">
+            <FontIcon Glyph="&#xE721;" FontSize="24" Foreground="{ThemeResource AppTextSecondaryBrush}" />
+          </Border>
+          <TextBlock Text="没有匹配的服务器" Style="{StaticResource SectionTitleText}"
+                     HorizontalAlignment="Center" TextAlignment="Center" />
+          <TextBlock Text="当前搜索关键词或分组、状态筛选条件下没有找到服务器，试试调整筛选条件。"
+                     Style="{StaticResource SubtleText}" TextWrapping="Wrap"
+                     TextAlignment="Center" HorizontalAlignment="Center" />
+          <Button Content="清除筛选条件" Style="{StaticResource SecondaryButton}" MinHeight="34"
+                  HorizontalAlignment="Center" Click="OnClearFiltersClick" Margin="0,4,0,0" />
         </StackPanel>
       </Border>
 
-      <!-- 4. 服务器卡片网格 -->
-      <GridView x:Name="ServerGrid" Background="Transparent" ItemsSource="{Binding VisibleServers, Mode=OneWay}"
-                Visibility="Collapsed"
-                SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnCardItemClick"
-                HorizontalAlignment="Left" HorizontalContentAlignment="Left">
-        <GridView.ItemsPanel>
-          <ItemsPanelTemplate>
-            <ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="4" />
-          </ItemsPanelTemplate>
-        </GridView.ItemsPanel>
-        <GridView.ItemContainerStyle>
-          <Style TargetType="GridViewItem">
-            <Setter Property="Width" Value="342" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0,0,12,12" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
-            <Setter Property="VerticalContentAlignment" Value="Top" />
-          </Style>
-        </GridView.ItemContainerStyle>
-        <GridView.ItemTemplate>
-          <DataTemplate x:DataType="vm:ServerItemViewModel">
-            <Border Width="330" Style="{StaticResource CardBorder}" Padding="18" HorizontalAlignment="Left">
-              <Border.ContextFlyout>
-                <MenuFlyout>
-                  <MenuFlyoutItem Text="打开面板（多标签常驻）" Tag="{x:Bind Id}" Click="OnOpenPanelClick">
-                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Home" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="终端（继承面板权限）" Tag="{x:Bind Id}" Click="OnOpenSshClick" AutomationProperties.Name="终端">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE756;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="文件管理（面板直通）" Tag="{x:Bind Id}" Click="OnOpenPanelFileClick" AutomationProperties.Name="文件">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="文件管理（SFTP 直连）" Tag="{x:Bind Id}" Click="OnOpenSftpClick">
-                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Folder" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="文件管理（FTP 直连）" Tag="{x:Bind Id}" Click="OnOpenFtpClick">
-                    <MenuFlyoutItem.Icon><SymbolIcon Symbol="Folder" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutSeparator />
-                  <MenuFlyoutItem Text="编辑配置" Tag="{x:Bind Id}" Click="OnEditClick">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="测试面板连接" Tag="{x:Bind Id}" Click="OnProbeOneClick">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="复制面板入口地址" Tag="{x:Bind Model.PanelUrl}" Click="OnCopyUrlClick">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutItem Text="在系统浏览器中打开" Tag="{x:Bind Model.PanelUrl}" Click="OnExternalOpenClick">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A7;" FontSize="14" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                  <MenuFlyoutSeparator />
-                  <MenuFlyoutItem Text="删除服务器" Tag="{x:Bind Id}" Click="OnDeleteClick">
-                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource AppDangerTextBrush}" /></MenuFlyoutItem.Icon>
-                  </MenuFlyoutItem>
-                </MenuFlyout>
-              </Border.ContextFlyout>
-
-              <StackPanel Spacing="12">
-                <!-- 顶行：头像 + 名称 + More -->
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                  <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                    <Border Grid.Column="0" Width="40" Height="40" CornerRadius="10" VerticalAlignment="Center"
-                            Background="{x:Bind conv:UiFormat.AvatarBrush(Name), Mode=OneWay}">
-                      <TextBlock Text="{x:Bind conv:UiFormat.InitialOf(Name), Mode=OneWay}" Foreground="White"
-                                 FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
-                      <TextBlock Text="{x:Bind Name}" FontSize="15" FontWeight="SemiBold"
-                                 Foreground="{ThemeResource AppTextPrimaryBrush}"
-                                 TextTrimming="CharacterEllipsis" MaxWidth="220" />
-                      <TextBlock Text="{x:Bind HostDisplay}" Style="{StaticResource MonoText}" FontSize="12"
-                                 TextTrimming="CharacterEllipsis" MaxWidth="220" />
-                    </StackPanel>
-                  </Grid>
-                  <Button Grid.Column="1" Style="{StaticResource IconButton}" Width="28" MinWidth="28" Height="28" MinHeight="28"
-                          VerticalAlignment="Center" Tag="{x:Bind Id}" Click="OnMenuButtonClick" AutomationProperties.Name="更多操作">
-                    <FontIcon Glyph="&#xE712;" FontSize="14" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                  </Button>
-                </Grid>
-
-                <!-- 状态行：状态胶囊 + 分组/免密 chips -->
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Border CornerRadius="6" Padding="8,3" VerticalAlignment="Center"
-                          Background="{x:Bind conv:UiFormat.ProbeSoftBrush(ProbeState), Mode=OneWay}">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                      <Ellipse Width="6" Height="6" VerticalAlignment="Center"
-                               Fill="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}" />
-                      <TextBlock Text="{x:Bind ProbeText}" FontSize="11" FontWeight="Medium"
-                                 Foreground="{x:Bind conv:UiFormat.ProbeBrush(ProbeState), Mode=OneWay}"
-                                 TextTrimming="CharacterEllipsis" MaxWidth="110" />
-                    </StackPanel>
-                  </Border>
-                  <Border Style="{StaticResource ChipBorder}" VerticalAlignment="Center"
-                          Visibility="{x:Bind conv:UiFormat.Vis(HasGroup), Mode=OneWay}">
-                    <TextBlock Text="{x:Bind Group}" Style="{StaticResource ChipText}"
-                               TextTrimming="CharacterEllipsis" MaxWidth="88" />
-                  </Border>
-                  <Border Style="{StaticResource AccentChipBorder}" VerticalAlignment="Center"
-                          Visibility="{x:Bind conv:UiFormat.Vis(HasBindKey), Mode=OneWay}">
-                    <TextBlock Text="免密" Style="{StaticResource AccentChipText}" />
-                  </Border>
-                </StackPanel>
-
-                <!-- 连接信息块 -->
-                <Border Style="{StaticResource SunkenBorder}" Padding="10,8">
-                  <StackPanel Spacing="4">
-                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                      <TextBlock Grid.Column="0" Text="SSH" Style="{StaticResource CaptionText}"
-                                 FontFamily="{StaticResource MonoFont}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Text="{x:Bind SshTarget}" Style="{StaticResource MonoText}" FontSize="11"
-                                 TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind SshTarget}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                      <TextBlock Grid.Column="0" Text="最近" Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Text="{x:Bind LastOpenText}" Style="{StaticResource CaptionText}"
-                                 TextTrimming="CharacterEllipsis" MaxWidth="270" />
-                    </Grid>
-                  </StackPanel>
-                </Border>
-
-                <!-- 底部操作行 -->
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2,0,0">
-                  <Button Grid.Column="0" Content="打开面板" Style="{StaticResource PrimaryButton}"
-                          HorizontalAlignment="Stretch" MinHeight="32" Padding="12,0" FontSize="12"
-                          Tag="{x:Bind Id}" Click="OnOpenPanelClick" />
-                  <Button Grid.Column="1" Style="{StaticResource CompactButton}" MinHeight="32" AutomationProperties.Name="打开SSH终端"
-                          Tag="{x:Bind Id}" Click="OnOpenSshClick">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                      <FontIcon Glyph="&#xE756;" FontSize="11" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                      <TextBlock Text="终端" FontSize="12" />
-                    </StackPanel>
-                  </Button>
-                  <Button Grid.Column="2" Style="{StaticResource CompactButton}" MinHeight="32" AutomationProperties.Name="打开文件管理"
-                          Tag="{x:Bind Id}" Click="OnOpenPanelFileClick"
-                          ToolTipService.ToolTip="文件管理（面板直通，继承面板权限；可切换 SFTP/FTP 直连）">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                      <FontIcon Glyph="&#xE8B7;" FontSize="11" Foreground="{ThemeResource AppTextSecondaryBrush}" />
-                      <TextBlock Text="文件" FontSize="12" />
-                    </StackPanel>
-                  </Button>
-                </Grid>
-              </StackPanel>
-            </Border>
-          </DataTemplate>
-        </GridView.ItemTemplate>
-      </GridView>
-
-    </StackPanel>
-  </ScrollViewer>
+    </Grid>
+  </Grid>
 </UserControl>
