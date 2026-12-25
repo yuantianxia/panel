@@ -92,6 +92,7 @@ $:
       name: desktop-release-test
       stages:
         - name: prepare-test-artifacts
+          image: python:3.13
           script: |
             set -eu
             cd "$CNB_BUILD_WORKSPACE"
