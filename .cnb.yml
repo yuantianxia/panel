@@ -1,54 +1,121 @@
-# Windows 分支 CNB 流水线（Windows 分支独立配置，main 面板流水线不受影响）。
-# WinUI 3 / Windows SDK 10.0.26100 / Inno Setup 依赖 Windows 宿主，
-# 因此使用根组织自托管 Windows 构建节点（namespace: group，宿主机 PowerShell 直跑，免 Docker）。
-# 一次接入步骤见 desktop/README.md「一次性接入 Windows 构建机」：
-# 需预先安装 Git for Windows / .NET 8 SDK / Windows SDK 10.0.26100 / Inno Setup 6，
-# 并在组织构建节点中以标签 windows 接入上线。
+# Windows 制品流水线（仅作用于 Windows 分支，不影响 main 的面板流水线）。
+# 参考 NSCJ-PD/OciMule-python 的「构建 Windows exe → 发布 Release」模式：
+#   构建产物全部由流水线产出，不本地上传；发布脚本经 CNB API 创建/更新 Release、
+#   打包 zip 与 .sha256 校验码、清理非目标附件、校验线上附件注册结果。
+# 与 OciMule-python 的差异：本项目 WinUI 3 依赖 Windows 宿主（XAML / resources.pri /
+#   Inno Setup），不能用 Linux + wine 交叉编译，故构建阶段走根组织自托管 Windows
+#   构建节点（namespace: group, tags: [windows]，宿主机 PowerShell 直跑、免 Docker）；
+#   发布阶段沿用云端 Linux 容器（python:3.13，同参考仓库），由 CNB_TOKEN 鉴权上传。
+# 一次性接入 Windows 构建机见 desktop/README.md「一次性接入 Windows 构建机」。
 #
 # 事件与触发：
-# - Windows.push（含 Windows 分支 PR）/ Windows.pull_request：单元/逻辑测试 + dotnet publish + zip 构建验证（不发布）。
-# - desktop-vX.Y.Z 标签（tag_push）：构建验证 + 上传 CNB Release + 回写 Windows 分支更新清单；
-#   非 desktop-v* 标签直接跳过，不抢占面板 latest 指针。
-# - 手动触发（web_trigger_desktop_build）：在 Windows 分支手动执行构建验证。
+# - Windows.push / Windows.pull_request / web_trigger_desktop_build：
+#   测试 + 构建 zip/安装包（不发布）。
+# - Windows.auto_tag / desktop-vX.Y.Z tag_push：
+#   自动或手动生成 desktop-vX.Y.Z 标签 → 构建 + 发布 Release + 回写更新清单。
+#   非 desktop-v* 标签（含 panel-v*）直接跳过，不抢占面板 latest 指针。
+
+.desktop-windows-runner: &desktop-windows-runner
+  namespace: group
+  tags:
+    - windows
+
+.desktop-ci-script: &desktop-ci-script |
+  $ErrorActionPreference = 'Stop'
+  if (-not $env:CNB_BUILD_WORKSPACE) { throw '缺少 CNB_BUILD_WORKSPACE' }
+  Set-Location $env:CNB_BUILD_WORKSPACE
+  $tag = $env:CNB_BRANCH
+  $version = ''
+  $installer = $false
+  if ($tag -match '^desktop-v(\d+\.\d+\.\d+)$') {
+    $version = $Matches[1]
+    $installer = $true
+  }
+  if (-not $version -and $env:CNB_EVENT -like 'api_trigger*' -and $env:DESKTOP_BUILD_VERSION -match '^\d+\.\d+\.\d+$') {
+    $version = $env:DESKTOP_BUILD_VERSION
+    $installer = $true
+  }
+  $ciArgs = @()
+  if ($installer) { $ciArgs += '-Installer' }
+  if ($version) { $ciArgs += @('-Version', $version) }
+  if ($ciArgs.Count -gt 0) {
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1 @ciArgs
+  } else {
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1
+  }
+  if ($LASTEXITCODE -ne 0) { throw "ci-desktop.ps1 失败（exit $LASTEXITCODE）" }
+
+.desktop-release-script: &desktop-release-script |
+  set -eu
+  cd "$CNB_BUILD_WORKSPACE"
+  python3 scripts/publish-desktop-release.py "$CNB_BRANCH"
+
+.desktop-release-pipeline: &desktop-release-pipeline
+  name: desktop-release
+  stages:
+    - name: build-windows-artifact
+      runner: *desktop-windows-runner
+      script: *desktop-ci-script
+    - name: publish-release
+      image: python:3.13
+      script: *desktop-release-script
+
+.desktop-verify-pipeline: &desktop-verify-pipeline
+  name: desktop-verify
+  runner: *desktop-windows-runner
+  stages:
+    - name: test-and-package
+      script: *desktop-ci-script
 
 Windows:
   push:
-    desktop-verify: &desktop-verify
-      name: desktop-verify
-      runner:
-        namespace: group
-        tags:
-          - windows
-      stages:
-        - name: test-and-package
-          script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location $env:CNB_BUILD_WORKSPACE
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1
+    desktop-verify: *desktop-verify-pipeline
   pull_request:
-    desktop-pr-verify: *desktop-verify
-  web_trigger_desktop_build: *desktop-verify
+    desktop-pr-verify: *desktop-verify-pipeline
+  web_trigger_desktop_build: *desktop-verify-pipeline
+  api_trigger_desktop_release_test:
+    desktop-release-test:
+      name: desktop-release-test
+      stages:
+        - name: prepare-test-artifacts
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            python3 scripts/publish-desktop-release.py --prepare-test-artifacts "${DESKTOP_BUILD_VERSION:-3.0.1}"
+        - name: publish-release-test
+          image: python:3.13
+          script: |
+            set -eu
+            cd "$CNB_BUILD_WORKSPACE"
+            python3 scripts/publish-desktop-release.py "desktop-v${DESKTOP_BUILD_VERSION:-3.0.1}"
+  auto_tag:
+    - name: desktop-auto-tag
+      image: cnbcool/git-auto-tag:latest
+      settings:
+        tagFormat: 'desktop-v\${version}'
+        branch: $CNB_BRANCH
+        repoUrlHttps: $CNB_REPO_URL_HTTPS
+        releaseRules: $RELEASE_RULES
+      exports:
+        tag: NEW_TAG
+    - name: show-generated-tag
+      script: echo "$NEW_TAG"
 
 $:
-  # 仅 tag_push 生效：desktop-vX.Y.Z 自动发布，panel-v* 等其它标签跳过。
+  # tag_push 支持精确名、glob 与 $ 兜底；desktop-v* 走发布，其余标签直接跳过。
+  'desktop-v*':
+    tag_push:
+      desktop-release: *desktop-release-pipeline
   tag_push:
-    desktop-release:
-      name: desktop-release
-      runner:
-        namespace: group
-        tags:
-          - windows
+    desktop-release-skip:
+      name: desktop-release-skip
       stages:
-        - name: release-desktop
+        - name: skip-non-desktop-tag
           script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location $env:CNB_BUILD_WORKSPACE
-            if ($env:CNB_BRANCH -notmatch '^desktop-v(\d+\.\d+\.\d+)$') {
-              Write-Host "跳过非桌面端标签：$env:CNB_BRANCH"
-              exit 0
-            }
-            $version = $Matches[1]
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ci-desktop.ps1 -Installer -Version $version
-            if ($LASTEXITCODE -ne 0) { throw "ci-desktop.ps1 失败（exit $LASTEXITCODE）" }
-            & .\scripts\desktop-release.ps1 -Tag $env:CNB_BRANCH
-            if ($LASTEXITCODE -ne 0) { throw "desktop-release.ps1 失败（exit $LASTEXITCODE）" }
+            echo "skip: not desktop-v* tag ($CNB_BRANCH)"
+
+
+# api_trigger_desktop_release_test 用于无 Windows Runner 时端到端验证发布段：
+# 传入 DESKTOP_BUILD_VERSION=3.0.1，在 Linux 容器构造模拟 Windows 构建产物，
+# 走与 desktop-release 完全相同的发布脚本（创建 Release、上传 zip/sha256/清单、
+# 下载校验、清理附件、回写更新清单）。
