@@ -937,10 +937,10 @@ gb_make_user() {
   pm_ensure_tools useradd groupadd >/dev/null 2>&1 || true
   local shell_path=/bin/false
   if [ -x /usr/sbin/nologin ]; then shell_path=/usr/sbin/nologin; elif [ -x /sbin/nologin ]; then shell_path=/sbin/nologin; fi
-  getent group "$GB_USER" >/dev/null 2>&1 || groupadd --system "$GB_GROUP" 2>/dev/null || true
+  getent group "$GB_GROUP" >/dev/null 2>&1 || groupadd --system "$GB_GROUP" 2>/dev/null || true
   if ! id "$GB_USER" >/dev/null 2>&1; then
-    useradd --system --shell "$shell_path" --home-dir "$GB_ROOT" --no-create-home "$GB_USER" 2>/dev/null \
-      || useradd -r -d "$GB_ROOT" -s "$shell_path" "$GB_USER" \
+    useradd --system --gid "$GB_GROUP" --shell "$shell_path" --home-dir "$GB_ROOT" --no-create-home "$GB_USER" 2>/dev/null \
+      || useradd -r -g "$GB_GROUP" -d "$GB_ROOT" -s "$shell_path" "$GB_USER" \
       || pm_die "创建专用系统用户 $GB_USER 失败"
   fi
   GB_GROUP=$(id -gn "$GB_USER" 2>/dev/null || printf '%s' "$GB_USER")

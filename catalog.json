@@ -254,11 +254,11 @@
       "name": "GitBucket 轻量 Git 平台",
       "desc": "GitBucket（内嵌 H2 数据库），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装 Java 17+/21 与依赖。",
       "kind": "script",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "category": "开发工具",
       "icon": "🪣",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitbucket.sh",
-      "script_sha256": "f7d89119b2962ae8b04c469f7af3a4dfa51a01d268d6b4812b7e7be87c0f77af",
+      "script_sha256": "cf591e3102a4ffdd3e42f1cb34052523d401e054e1ce768715e45c8f5a9321c9",
       "params": [
         {
           "key": "port",
@@ -279,11 +279,11 @@
       "name": "Gitea 代码托管平台",
       "desc": "Gitea 自托管 Git（SQLite 内嵌+内置 SSH），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装依赖并放行防火墙。",
       "kind": "script",
-      "version": "28.4.0",
+      "version": "28.4.1",
       "category": "开发工具",
       "icon": "🍵",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
-      "script_sha256": "d2ff6286c24130b6e39fae81c023b7885750e19d5fce36a3043522e3044d3dd6",
+      "script_sha256": "98733960efdfa69472adfd5ad8e27474b3cb1887de08edf32ae6e5881e58ea8f",
       "params": [
         {
           "key": "domain",
@@ -310,11 +310,11 @@
       "name": "Gogs 代码托管平台",
       "desc": "Gogs 轻量自托管 Git（SQLite），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装依赖并幂等更新配置。",
       "kind": "script",
-      "version": "0.14.4",
+      "version": "0.14.5",
       "category": "开发工具",
       "icon": "🐶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
-      "script_sha256": "7715523cd9c7ce7913a5e714037e5d1dab0fae1876bab575652cc8de24376af2",
+      "script_sha256": "f46c4fa8f67c382d54af95cb23a35a102852b17b6a4a2ad23d02fec5dbabdd7c",
       "params": [
         {
           "key": "domain",
@@ -335,11 +335,11 @@
       "name": "Forgejo 代码托管平台",
       "desc": "Forgejo 自托管 Git（CLI 建管理员），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动安装 git 等依赖。",
       "kind": "script",
-      "version": "17.0.3",
+      "version": "17.0.4",
       "category": "开发工具",
       "icon": "🪶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/forgejo.sh",
-      "script_sha256": "6c10a405259adf8cd7623170990f4d7dc9efaa298d7164d337e2f0a3fa200195",
+      "script_sha256": "315b4dd008821ce3b66c0898c591e66aebe86b4bc37c551f4b475cf064540713",
       "params": [
         {
           "key": "web_port",
@@ -375,11 +375,11 @@
       "name": "OneDev 代码托管平台",
       "desc": "OneDev Git/DevOps 平台（SHA256 校验），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装 Java 与依赖。",
       "kind": "script",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "category": "开发工具",
       "icon": "🕐",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/onedev.sh",
-      "script_sha256": "2b106d3b96de9dd1e840615aba675fcfcba4b895e0db1703b520bab511e64399",
+      "script_sha256": "3c6f31a771f15b09653c0a791c8f188834f9545e78fb93c341700ef38bcfe9fd",
       "params": [
         {
           "key": "web_port",

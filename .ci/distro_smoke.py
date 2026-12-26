@@ -266,12 +266,100 @@ def test_no_param_literal_and_syntax():
         raise AssertionError("lib/common.sh bash -n 失败: " + proc.stderr)
 
 
+SYSUSER_CASES = [
+    ("gitea.sh", "gitea_ensure_user", "GITEA_USER", "GITEA_GROUP", "GITEA_HOME"),
+    ("gogs.sh", "gogs_ensure_user", "GOGS_USER", "GOGS_GROUP", "GOGS_HOME"),
+    ("forgejo.sh", "forgejo_user", "FORGEJO_USER", "FORGEJO_GROUP", "FORGEJO_HOME"),
+    ("gitbucket.sh", "gb_make_user", "GB_USER", "GB_GROUP", "GB_ROOT"),
+    ("onedev.sh", "od_make_user", "OD_USER", "OD_GROUP", "OD_ROOT"),
+]
+
+
+def test_sysuser_group_conflict():
+    # 模拟 Debian USERGROUPS_ENAB=yes：未显式指定 -g/--gid 时 useradd 尝试建同名私有组，
+    # 若组已存在（脚本刚 groupadd 过或上次失败残留）则报错退出。
+    import re
+    for fname, fn, uvar, gvar, hvar in SYSUSER_CASES:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", fname)
+        with open(path, encoding="utf-8") as f:
+            m = re.search(r"(?ms)^%s\(\) \{.*?^\}" % re.escape(fn), f.read())
+        if not m:
+            raise AssertionError("%s 中未找到函数 %s" % (fname, fn))
+        for preexisting_group in (False, True):
+            with tempfile.TemporaryDirectory(prefix="sysuser-") as tmp:
+                with open(os.path.join(tmp, "group"), "w", encoding="utf-8") as f:
+                    f.write("git\n" if preexisting_group else "")
+                open(os.path.join(tmp, "users"), "w").close()
+                script = """
+set -u
+ST=%s
+export GITEA_USER=git GITEA_GROUP=git GITEA_HOME=/var/lib/gitea
+export GOGS_USER=git GOGS_GROUP=git GOGS_HOME=/var/lib/gogs
+export FORGEJO_USER=git FORGEJO_GROUP=git FORGEJO_HOME=/var/lib/forgejo
+export GB_USER=gitbucket GB_GROUP=gitbucket GB_ROOT=/opt/gitbucket
+export OD_USER=onedev OD_GROUP=onedev OD_ROOT=/opt/onedev
+pm_ensure_tools() { return 0; }
+pm_die() { printf 'DIE: %%s\\n' "$*" >&2; exit 1; }
+install() { :; }
+chown() { :; }
+getent() { [ "$1" = group ] && grep -qxF "$2" "$ST/group"; }
+groupadd() { local last='' a; for a in "$@"; do last=$a; done; grep -qxF "$last" "$ST/group" && return 9; printf '%%s\\n' "$last" >> "$ST/group"; }
+id() {
+  if [ "${1:-}" = '-gn' ]; then
+    local line
+    line=$(grep "^$2:" "$ST/users" 2>/dev/null | head -n 1)
+    [ -n "$line" ] || return 1
+    printf '%%s\\n' "${line#*:}"
+    return 0
+  fi
+  [ -f "$ST/users" ] && grep -q "^${1:-nobody}:" "$ST/users"
+}
+useradd() {
+  local grp='' a last=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --gid|-g) grp=$2; shift 2 ;;
+      --shell|-s|--home-dir|-d) shift 2 ;;
+      *) last=$1; shift ;;
+    esac
+  done
+  if [ -z "$grp" ]; then
+    grp=$last
+    if grep -qxF "$grp" "$ST/group" 2>/dev/null; then
+      echo "useradd: group $grp exists - if you want to add this user to that group, use -g." >&2
+      exit 9
+    fi
+    printf '%%s\\n' "$grp" >> "$ST/group"
+  elif ! grep -qxF "$grp" "$ST/group" 2>/dev/null; then
+    echo "useradd: group '$grp' does not exist" >&2
+    exit 6
+  fi
+  printf '%%s:%%s\\n' "$last" "$grp" >> "$ST/users"
+}
+%s
+rc=0
+%s || rc=$?
+pg=$(id -gn "$%s")
+printf 'rc=%%s pg=%%s\\n' "$rc" "$pg"
+exit 0
+""" % (json.dumps(tmp), m.group(0), fn, uvar)
+                rc, out, err = run_bash(script, {"ST": tmp})
+                if rc != 0:
+                    raise AssertionError("%s 测试进程异常: %s" % (fname, err))
+                parts = out.strip().splitlines()[-1].split(" ")
+                got = dict(kv.split("=", 1) for kv in parts if "=" in kv)
+                want_g = "git" if uvar in ("GITEA_USER", "GOGS_USER", "FORGEJO_USER") else ("gitbucket" if uvar == "GB_USER" else "onedev")
+                if got.get("rc") != "0" or got.get("pg") != want_g:
+                    raise AssertionError("%s preexisting_group=%s 失败: out=%r err=%r" % (fname, preexisting_group, out, err))
+
+
 if __name__ == "__main__":
     check("公共库无 PANEL_PARAM_ 字面量且 bash -n 通过", test_no_param_literal_and_syntax)
     for item in DISTROS:
         check("OS 归一化与包映射: " + item[0], lambda it=item: test_distro_case(it))
     check("GitHub 下载区域分流（海外纯官方/国内可加速）", test_github_region)
     check("pm_emit_info JSON 字段与特殊字符转义", test_emit_info_and_json_escape)
+    check("系统用户创建兼容已存在同名组（gitea/gogs/forgejo/gitbucket/onedev）", test_sysuser_group_conflict)
     total = passed + len(failed)
     if failed:
         for name, err in failed:

@@ -993,10 +993,10 @@ forgejo_user() {
   pm_ensure_tools useradd groupadd >/dev/null 2>&1 || true
   local shell_path=/bin/false
   if [ -x /usr/sbin/nologin ]; then shell_path=/usr/sbin/nologin; elif [ -x /sbin/nologin ]; then shell_path=/sbin/nologin; fi
-  getent group "$FORGEJO_USER" >/dev/null 2>&1 || groupadd --system "$FORGEJO_USER" 2>/dev/null || true
+  getent group "$FORGEJO_GROUP" >/dev/null 2>&1 || groupadd --system "$FORGEJO_GROUP" 2>/dev/null || true
   if ! id "$FORGEJO_USER" >/dev/null 2>&1; then
-    useradd --system --shell "$shell_path" --home-dir "$FORGEJO_HOME" --no-create-home "$FORGEJO_USER" 2>/dev/null \
-      || useradd -r -d "$FORGEJO_HOME" -s "$shell_path" "$FORGEJO_USER" \
+    useradd --system --gid "$FORGEJO_GROUP" --shell "$shell_path" --home-dir "$FORGEJO_HOME" --no-create-home "$FORGEJO_USER" 2>/dev/null \
+      || useradd -r -g "$FORGEJO_GROUP" -d "$FORGEJO_HOME" -s "$shell_path" "$FORGEJO_USER" \
       || pm_die "创建系统用户 $FORGEJO_USER 失败"
   fi
   FORGEJO_GROUP=$(id -gn "$FORGEJO_USER" 2>/dev/null || printf '%s' "$FORGEJO_USER")

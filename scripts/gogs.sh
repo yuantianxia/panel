@@ -1001,10 +1001,10 @@ gogs_ensure_user() {
   pm_ensure_tools useradd groupadd >/dev/null 2>&1 || true
   local shell_path=/bin/false
   if [ -x /usr/sbin/nologin ]; then shell_path=/usr/sbin/nologin; elif [ -x /sbin/nologin ]; then shell_path=/sbin/nologin; fi
-  getent group "$GOGS_USER" >/dev/null 2>&1 || groupadd --system "$GOGS_USER" 2>/dev/null || true
+  getent group "$GOGS_GROUP" >/dev/null 2>&1 || groupadd --system "$GOGS_GROUP" 2>/dev/null || true
   if ! id "$GOGS_USER" >/dev/null 2>&1; then
-    useradd --system --shell "$shell_path" --home-dir "$GOGS_HOME" --no-create-home "$GOGS_USER" 2>/dev/null \
-      || useradd -r -d "$GOGS_HOME" -s "$shell_path" "$GOGS_USER" \
+    useradd --system --gid "$GOGS_GROUP" --shell "$shell_path" --home-dir "$GOGS_HOME" --no-create-home "$GOGS_USER" 2>/dev/null \
+      || useradd -r -g "$GOGS_GROUP" -d "$GOGS_HOME" -s "$shell_path" "$GOGS_USER" \
       || pm_die "创建系统用户 $GOGS_USER 失败"
   fi
   GOGS_GROUP=$(id -gn "$GOGS_USER" 2>/dev/null || printf '%s' "$GOGS_USER")

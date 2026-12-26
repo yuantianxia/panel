@@ -1006,10 +1006,10 @@ gitea_ensure_user() {
   pm_ensure_tools useradd groupadd >/dev/null 2>&1 || true
   local shell_path=/bin/false
   if [ -x /usr/sbin/nologin ]; then shell_path=/usr/sbin/nologin; elif [ -x /sbin/nologin ]; then shell_path=/sbin/nologin; fi
-  getent group "$GITEA_USER" >/dev/null 2>&1 || groupadd --system "$GITEA_USER" 2>/dev/null || true
+  getent group "$GITEA_GROUP" >/dev/null 2>&1 || groupadd --system "$GITEA_GROUP" 2>/dev/null || true
   if ! id "$GITEA_USER" >/dev/null 2>&1; then
-    useradd --system --shell "$shell_path" --home-dir "$GITEA_HOME" --no-create-home "$GITEA_USER" 2>/dev/null \
-      || useradd -r -d "$GITEA_HOME" -s "$shell_path" "$GITEA_USER" \
+    useradd --system --gid "$GITEA_GROUP" --shell "$shell_path" --home-dir "$GITEA_HOME" --no-create-home "$GITEA_USER" 2>/dev/null \
+      || useradd -r -g "$GITEA_GROUP" -d "$GITEA_HOME" -s "$shell_path" "$GITEA_USER" \
       || pm_die "创建系统用户 $GITEA_USER 失败"
   fi
   GITEA_GROUP=$(id -gn "$GITEA_USER" 2>/dev/null || printf '%s' "$GITEA_USER")

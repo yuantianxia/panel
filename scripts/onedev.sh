@@ -1017,10 +1017,10 @@ od_make_user() {
   pm_ensure_tools useradd groupadd >/dev/null 2>&1 || true
   local shell_path=/bin/false
   if [ -x /usr/sbin/nologin ]; then shell_path=/usr/sbin/nologin; elif [ -x /sbin/nologin ]; then shell_path=/sbin/nologin; fi
-  getent group "$OD_USER" >/dev/null 2>&1 || groupadd --system "$OD_GROUP" 2>/dev/null || true
+  getent group "$OD_GROUP" >/dev/null 2>&1 || groupadd --system "$OD_GROUP" 2>/dev/null || true
   if ! id "$OD_USER" >/dev/null 2>&1; then
-    useradd --system --shell "$shell_path" --home-dir "$OD_ROOT" --no-create-home "$OD_USER" 2>/dev/null \
-      || useradd -r -d "$OD_ROOT" -s "$shell_path" "$OD_USER" \
+    useradd --system --gid "$OD_GROUP" --shell "$shell_path" --home-dir "$OD_ROOT" --no-create-home "$OD_USER" 2>/dev/null \
+      || useradd -r -g "$OD_GROUP" -d "$OD_ROOT" -s "$shell_path" "$OD_USER" \
       || pm_die "创建专用系统用户 $OD_USER 失败"
   fi
   OD_GROUP=$(id -gn "$OD_USER" 2>/dev/null || printf '%s' "$OD_USER")
