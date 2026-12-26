@@ -55,8 +55,11 @@ func findSoftSource(id string) (SoftwareSource, bool) {
 	return SoftwareSource{}, false
 }
 
-// aptMirrorSource 解析系统包安装所选镜像站。auto（含空）自动挑选第一个收录 apt
-// 仓库的镜像站（阿里云），使默认安装路径真正走镜像；official/off 返回 false 走官方。
+// regionCNForMirror 包装公网出口地域判定（单测可替换以避免真实外呼）。
+var regionCNForMirror = outboundRegionCN
+
+// aptMirrorSource 解析系统包安装所选镜像站。auto（含空）在国内自动挑选第一个收录 apt
+// 仓库的镜像站（阿里云），海外自动走官方源；official/off 返回 false 走官方。
 func aptMirrorSource(srcID string) (SoftwareSource, bool) {
 	switch srcID {
 	case "official", "off":
@@ -64,6 +67,9 @@ func aptMirrorSource(srcID string) (SoftwareSource, bool) {
 	}
 	id := srcID
 	if srcID == "" || srcID == "auto" {
+		if !regionCNForMirror() {
+			return SoftwareSource{}, false
+		}
 		id = "aliyun"
 	}
 	s, ok := findSoftSource(id)
@@ -80,6 +86,9 @@ func resolveMirror(id, kind string) (MirrorDef, string) {
 	case "off":
 		return MirrorDef{ID: "off", Name: "官方直连"}, "官方直连"
 	case "", "auto":
+		if !regionCNForMirror() {
+			return MirrorDef{ID: "off", Name: "官方直连"}, "官方直连（海外自动官方源）"
+		}
 		for _, m := range mirrors {
 			if kind == "compose" && m.Docker != "" {
 				return m, "自动 → " + m.Name
@@ -178,7 +187,7 @@ type SoftwareSource struct {
 	AptDebian string `json:"-"`
 	PgdgApt   string `json:"-"`
 	PgdgYum   string `json:"-"`
-	Scope       string `json:"scope,omitempty"`
+	Scope     string `json:"scope,omitempty"`
 
 	Desc string `json:"desc"`
 }
@@ -285,6 +294,7 @@ func effectiveSoftSources(ghAccel string) []SoftwareSource {
 //   - github：用户自定义 GitHub 加速前缀直链首选（未配置或非 GitHub 发布报错）
 //   - ghfast/ghproxy：内置 GitHub 加速前缀直链首选（非 GitHub 发布报错）
 //   - aliyun/tencent/tuna/ustc：查模板 MirrorPaths[源ID][架构]，未收录报错
+//
 // 返回 primary（首选直链）、note（来源说明）、raw（未加速原始直链）。
 func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]string, arch, srcID string, p map[string]string, ghAccel string) (string, string, string, error) {
 	raw := substitute(urls[arch], p)

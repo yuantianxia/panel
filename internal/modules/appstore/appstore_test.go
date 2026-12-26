@@ -569,6 +569,9 @@ func TestApplyVersionParam(t *testing.T) {
 }
 
 func TestResolveMirror(t *testing.T) {
+	orig := regionCNForMirror
+	t.Cleanup(func() { regionCNForMirror = orig })
+	regionCNForMirror = func() bool { return true }
 	if m, note := resolveMirror("", "compose"); m.Docker != "docker.m.daocloud.io" || note == "" {
 		t.Errorf("auto compose 应选中 DaoCloud, got %+v %q", m, note)
 	}
@@ -580,6 +583,24 @@ func TestResolveMirror(t *testing.T) {
 	}
 	if m, _ := resolveMirror("nonexistent", "native"); m.Name != "官方直连" {
 		t.Errorf("未知 ID 应回退官方直连, got %+v", m)
+	}
+
+	regionCNForMirror = func() bool { return false }
+	for _, tc := range []struct{ id, kind string }{{"", "compose"}, {"auto", "compose"}, {"", "native"}, {"auto", "native"}} {
+		if m, _ := resolveMirror(tc.id, tc.kind); m.ID != "off" || m.Docker != "" || m.GitHub != "" {
+			t.Errorf("海外 auto 应走官方直连, got id=%q kind=%q -> %+v", tc.id, tc.kind, m)
+		}
+	}
+	if _, ok := aptMirrorSource("auto"); ok {
+		t.Errorf("海外 apt auto 不应使用国内镜像站")
+	}
+	if msrc, ok := aptMirrorSource("aliyun"); !ok || msrc.AptUbuntu == "" {
+		t.Errorf("显式指定 aliyun 镜像仍应可用")
+	}
+
+	regionCNForMirror = func() bool { return true }
+	if _, ok := aptMirrorSource("auto"); !ok {
+		t.Errorf("国内 apt auto 应选择阿里云镜像站")
 	}
 }
 
