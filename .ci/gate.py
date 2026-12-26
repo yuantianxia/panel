@@ -8,6 +8,7 @@
    （清单不变时面板会复用旧快照字节，靠它触发强制重下才能让修复落地）              —— strict/pr 都查
 4. 已登记条目：清单 params 与脚本内 PANEL_PARAM_* 一一对应、script 为 jiaoben raw 直链 —— strict/pr 都查
 5. scripts/ 下未在 catalog.json 登记的脚本：pr 阶段只提示，push（strict）阶段 fail
+6. 每个 scripts/*.sh 内嵌公共库块与 lib/common.sh 完全一致（由 tools/render.mjs 同步） —— strict/pr 都查
 
 模式由环境变量 GATE_MODE 决定（.cnb.yml 显式传参，不猜平台环境变量）：
   push（默认 strict）→ 6 项全查，未登记即红
@@ -55,6 +56,9 @@ def locate_root():
 ROOT = locate_root()
 SCRIPTS = os.path.join(ROOT, "scripts")
 CATALOG = os.path.join(ROOT, "catalog.json")
+COMMON_LIB = os.path.join(ROOT, "lib", "common.sh")
+COMMON_BEGIN = "# BEGIN COMMON LIB"
+COMMON_END = "# END COMMON LIB"
 
 problems = []
 
@@ -102,6 +106,27 @@ def check_placeholders():
                     fail("scripts/%s:%d 出现 {{（旧占位符规范残留，改用 PANEL_PARAM_*）：%s"
                          % (name, no, line.strip()[:120]))
     return names
+
+
+def check_common_lib(names):
+    if not os.path.isfile(COMMON_LIB):
+        fail("缺少 lib/common.sh（公共库源文件，scripts/*.sh 的内嵌块由它同步）")
+        return
+    with open(COMMON_LIB, encoding="utf-8") as f:
+        expected = f.read().replace("\r\n", "\n").strip()
+    for name in names:
+        with open(os.path.join(SCRIPTS, name), encoding="utf-8", errors="replace") as f:
+            text = f.read().replace("\r\n", "\n")
+        begins = [i for i, line in enumerate(text.split("\n")) if line.startswith(COMMON_BEGIN)]
+        ends = [i for i, line in enumerate(text.split("\n")) if line.startswith(COMMON_END)]
+        if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+            fail("scripts/%s 公共库内嵌块缺失或数量异常（应各 1 处 %s / %s），请运行 node tools/render.mjs"
+                 % (name, COMMON_BEGIN, COMMON_END))
+            continue
+        lines = text.split("\n")
+        inner = "\n".join(lines[begins[0] + 1:ends[0]]).strip()
+        if inner != expected:
+            fail("scripts/%s 内嵌公共库与 lib/common.sh 不一致，请运行 node tools/render.mjs 后提交" % name)
 
 
 def check_syntax(names):
@@ -159,6 +184,7 @@ def main():
         sys.exit(1)
     apps = load_catalog()
     names = check_placeholders()
+    check_common_lib(names)
     check_syntax(names)
     pending = []
     if apps is None:

@@ -11,10 +11,11 @@
 
 ```bash
 git switch jiaoben                                    # 检出脚本分支
-$EDITOR scripts/my-app.sh                             # 1. 写脚本（文件名 = key）
-$EDITOR catalog.json                                  # 2. apps 数组登记（script 填 raw 直链
-                                                      #    + 该应用 script_sha256）
-python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
+$EDITOR scripts/my-app.sh                             # 1. 写脚本（文件名 = key，含公共库标记块）
+$EDITOR catalog.json                                  # 2. apps 数组登记（kind/params 等）
+node tools/render.mjs --bump                          # 3. 内嵌 lib/common.sh + 同步 script_sha256 + 递增版本
+python3 .ci/gate.py && python3 .ci/distro_smoke.py    # 4. 门禁与跨发行版桩测试自测
+git push origin jiaoben                               # 5. 推送
 ```
 
 推送后生效路径（**改脚本一定要动清单**）：`script_sha256` 变了 → 自动刷新判定清单 `changed`
@@ -27,16 +28,17 @@ python3 .ci/gate.py && git push origin jiaoben        # 3. 门禁自测 + 推送
 
 ## 0.1 门禁（.cnb.yml + .ci/gate.py）
 
-本分支自带 push / PR 门禁流水线（`.cnb.yml`，镜像 `python:3.12-slim`，不联网），跑一份
-确定性检查 `.ci/gate.py`，本地同一条命令即可预览结果：
+本分支自带 push / PR 门禁流水线（`.cnb.yml`，镜像 `python:3.12-slim`，不联网），跑
+`.ci/gate.py` 与 `.ci/distro_smoke.py`（公共库跨发行版离线桩测试），本地命令即可预览：
 
 | 检查 | 说明 |
 |---|---|
-| `{{` 残留 | **只扫 `scripts/*.sh`**（`docs/DEVELOPMENT.md` 要讲 compose/native 的 `{{参数}}`，全仓扫必误报） |
-| `bash -n` | 每个 `scripts/*.sh` 语法检查 |
-| `script_sha256` | 清单 `script_sha256` 必须存在且与脚本字节一致——缺了就自动刷新复用旧快照，修复落不了地 |
-| 参数对应 | 清单 `params` 与脚本内 `PANEL_PARAM_*` 双向一一对应（多一个少一个都算错） |
-| 登记完整 | `kind=script` 应用的 `script` 必须是本分支 raw 直链，`scripts/` 下脚本都要在清单登记 |
+| `{{` 残留 | **只扫顶层 `scripts/*.sh`**（`scripts/archive/` 与文档不扫；script 不做占位符替换） |
+| `bash -n` | 每个顶层 `scripts/*.sh` 语法检查 |
+| `script_sha256` | 清单 `script_sha256` 必须存在且与脚本 LF 字节一致——缺了就自动刷新复用旧快照 |
+| 参数对应 | 清单 `params` 与脚本内 `PANEL_PARAM_*` 双向一一对应（多一个少一个都算错；公共库与注释里也别写多余 `PANEL_PARAM_XXX` 字样） |
+| 登记完整 | `kind=script` 应用的 `script` 必须是本分支 raw 直链，顶层脚本都要在清单登记 |
+| 公共库同步 | 每个脚本 `# BEGIN COMMON LIB...` 到 `# END COMMON LIB` 之间的内容必须与 `lib/common.sh` 完全一致（由 `node tools/render.mjs` 生成） |
 
 检查对象是**`.ci/gate.py` 自己所在的那份检出**（`locate_root()`：`__file__` 上两级优先，`CNB_BUILD_WORKSPACE`
 只在它不成立时兜底）。开发容器 / 本机 shell 里 `CNB_BUILD_WORKSPACE` 常常有值并指向主工作区，
@@ -235,8 +237,12 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
 | `USER` / `PASS` | 登录账号/密码 |
 | `PORTS` | 需防火墙放行的端口，逗号分隔（如 `80,443,8080`）；面板安装后自动放行 |
 
-写法要求：文件只能新建不覆盖符号链接、0600 权限（参考 `bind-dns-panel.sh` 的
-`bind_credentials()`，用 python3 做所有权/权限断言后再写）。
+写法要求：文件只能新建不覆盖符号链接、0600 权限。直接调用公共库封装即可（自动处理 JSON 转义、
+符号链接拒绝、0600 与 `UNIT`/`DIR` 字段）：
+
+```bash
+pm_emit_info "http://${IP}:${PORT}" "$USER" "$ADMIN_PASS" "$PORT" "my-app.service" "/opt/my-app"
+```
 
 **硬性要求（有管理后台就必须回显）**：脚本装完会留下一个浏览器要登录的后台，
 就必须在**成功路径的最后**写 `PANEL_INFO_FILE`，`URL` / `USER` / `PASS` 三键齐全。
@@ -254,6 +260,35 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
 
 ## 5. 脚本编写规范
 
+### 5.0 跨发行版公共库（lib/common.sh）与海外官方源铁律
+
+所有 27 个脚本共享 `lib/common.sh`（**只能改 `lib/common.sh`，不能改各脚本内嵌块**）。
+修改公共库或任一脚本后执行 `node tools/render.mjs`（或 `--bump` 同时递增版本）把库内嵌进每个脚本，
+因此脚本运行时**自包含**，不会额外联网拉公共库。脚本主体可用 `PM_*` 全局变量与 `pm_*` 函数：
+
+| 函数 / 变量 | 作用 |
+|---|---|
+| `pm_detect_os` | 读取 `/etc/os-release`（可用 `PM_OS_RELEASE_FILE` 覆盖路径），输出小写 `PM_OS_ID` / `PM_OS_ID_LIKE`、`PM_VERSION_ID`，归一化 `PM_FAMILY`（`debian`/`rhel`/`suse`/`arch`/`unknown`）、`PM_PM`（`apt`/`dnf`/`yum`/`zypper`/`pacman`）、`PM_APT_DISTRO`/`PM_APT_CODENAME`、`PM_EL_VER`、`PM_IS_EULER_RPM`（欧拉/龙蜥/麒麟等标记） |
+| `pm_region` | 公网出口地域：返回 `cn`（仅国家码 CN）或 `intl`（其余国家码与探测失败一律 intl）。可用 `PM_REGION=cn\|intl` 环境变量覆盖 |
+| `pm_pkg_install [retry] pkg...` / `pm_map_pkg name` | 按当前包管理器安装包（缺包失败自动刷新索引重试）；`pm_map_pkg` 映射通用工具名到发行版包名（如 `iproute`/`iproute2`、`lsof` 等） |
+| `pm_github_dl url dest` | GitHub 下载：**海外只请求官方 URL**；国内自动前置 `ghfast.top` 等加速前缀并最终回退官方 URL |
+| `pm_sha256_ok file sha256` | 校验文件 SHA256 |
+| `pm_ensure_java17` | 系统已有满足版本 Java 直接复用并设 `PM_JAVA_BIN`；否则下载 Adoptium Temurin JDK 到 `/opt/jdk-auto/jdk-21`（国内 TUNA 优先回退 Adoptium 官方，海外纯官方），SHA256 校验 |
+| `pm_ensure_docker` | 跨发行版安装并启动 Docker + compose 插件（apt/dnf/yum/zypper/pacman 包优先，失败回退官方静态二进制与自建 systemd 单元），海外只用 Docker 官方仓库与 GitHub 官方 Release |
+| `pm_ensure_sysuser user home` | 幂等创建专用系统用户 |
+| `pm_write_unit unit` / `pm_enable_now` / `pm_restart_unit` / `pm_stop_unit` / `pm_unit_active` | stdin 写入 `/etc/systemd/system/<unit>.service` 并 daemon-reload；启停/状态辅助（无 systemd 时明确报错） |
+| `pm_selinux_port type port` / `pm_ensure_binfmt_amd64` | SELinux 端口放行（容器/服务场景）与 qemu binfmt 跨架构准备 |
+| `pm_open_ports csv` / `pm_open_ports_udp csv` / `pm_port_in_use port` | ufw / firewalld 幂等放行端口；检测端口占用 |
+| `pm_emit_info url user pass ports_csv unit dir` | 安全写 `PANEL_INFO_FILE` JSON（0600、拒绝符号链接） |
+
+**海外全部走官方源（铁律）**：
+1. 任何国内镜像站（阿里云/清华 TUNA/华为云/USTC 等）或 GitHub 加速前缀（`ghfast.top`/`ghproxy` 等），
+   **必须包在 `[ "$(pm_region)" = cn ]` 分支里**，且把官方源作为回退。
+2. 海外分支（含探测失败）只能出现官方地址：GitHub 原始 `github.com` URL、`download.docker.com`、
+   `packages.gitlab.com`、发行版默认官方源、厂商官方站点等。
+3. 脚本里引用发行版 ID 时，注意 `pm_detect_os` 已把 `PM_OS_ID` 转成小写（openEuler 为 `openeuler`）；
+   若自己直接读 `/etc/os-release` 的原始 `$ID`，需自行做大小写兼容。
+
 ### 5.1 硬性要求
 
 1. **bash + `set -euo pipefail`**：任何一步非 0 = 安装失败。出错前先 `echo` 上下文。
@@ -267,9 +302,8 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
    残留 `{{...}}` 的自检分支会恒缺参失败）。必填参数判空也要留神兜底默认值——
    `PORT=${PANEL_PARAM_PORT:-80}` 后面再判 `[[ -n $PORT ]]` 是恒真自检，等于没查；
    要判空就写 `PORT=${PANEL_PARAM_PORT:-}`，默认值由清单 `def` 承担。
-6. **只依赖已装工具**：工具检查放最前（`command -v`）；**python3 等解释器依赖必须放
-   工具检查之后使用**——否则目标机缺 python3 时先报 python 错误而非友好提示
-   （iRedMail 上线教训）。
+6. **缺工具优先自动补齐**：基础工具（curl/tar/xz/gzip 等）用 `pm_ensure_tools` / `pm_pkg_install_retry`
+   通过系统包管理器安装；python3 若可选，提供 bash 兜底（公共库 `pm_emit_info` 已实现）。
 7. **关键步骤输出留痕**：`echo "==> 步骤说明"`，方便从日志排障。
 
 ### 5.2 推荐骨架（现网脚本风格提炼）
@@ -279,6 +313,8 @@ ADMIN_PASS=${PANEL_PARAM_ADMIN_PASS:-}
 # <应用名>：<一句话说明>（幂等）
 set -euo pipefail
 umask 077
+# BEGIN COMMON LIB (managed by tools/render; do not edit)
+# END COMMON LIB
 
 fail() { printf '错误: %s\n' "$*" >&2; exit 1; }
 
@@ -320,33 +356,23 @@ fi
 echo '==> 完成'
 ```
 
-### 5.3 下载策略：镜像轮试 + SHA256 强校验
+### 5.3 下载策略：海外纯官方 + 国内镜像回退 + SHA256 强校验
 
-国内直连 GitHub 不稳定，统一走「国内镜像/加速前缀轮试 → 官方直链兜底」，**每个来源
-下载后都用预先固定的 SHA256 强校验**（摘要取自官方 Release API digest，写死在脚本里）：
+GitHub 文件统一调用 `pm_github_dl "$url" "$out"`（内部已按 `pm_region` 分流：国内加速前缀轮试→官方兜底，海外仅官方直链）。
+非 GitHub 的多源文件遵循同一原则，并按分架构固定 SHA256 校验：
 
 ```bash
-MIRRORS=(
-  "https://ghfast.top/https://github.com/foo/bar/releases/download/v1.0/pkg.tgz"
-  "https://ghproxy.net/https://github.com/foo/bar/releases/download/v1.0/pkg.tgz"
-  "https://mirror.ghproxy.com/https://github.com/foo/bar/releases/download/v1.0/pkg.tgz"
-  "https://gh.llkk.cc/https://github.com/foo/bar/releases/download/v1.0/pkg.tgz"
-  "https://github.com/foo/bar/releases/download/v1.0/pkg.tgz"
-)
-SHA256="<官方 digest，写死>"
-fetch_verified() {
-  local out=$1
-  for url in "${MIRRORS[@]}"; do
-    echo "==> 尝试 $url"
-    curl -fsSL --connect-timeout 8 -o "$out" "$url" || continue
-    echo "$SHA256  $out" | sha256sum -c --status 2>/dev/null && { echo "  校验通过"; return 0; }
-    echo "  SHA256 不匹配，换下一来源"; rm -f -- "$out"
-  done
-  fail '所有下载来源均失败'
-}
+URL="https://example.com/releases/download/v1.0/pkg-linux-$(pm_arch).tgz"
+SHA256_X86_64="<官方 amd64 digest>"; SHA256_ARM64="<官方 arm64 digest>"
+sha=$SHA256_X86_64; [ "$(pm_arch)" = arm64 ] && sha=$SHA256_ARM64
+if [ "$(pm_region)" = cn ]; then
+  # 仅国内尝试镜像站前缀，失败后回退官方 URL
+  fetch_mirror_then_official "$URL" "$WORK/pkg.tgz"
+else
+  curl -fsSL --connect-timeout 8 -o "$WORK/pkg.tgz" "$URL"
+fi
+pm_sha256_ok "$WORK/pkg.tgz" "$sha" || fail 'SHA256 校验失败'
 ```
-
-现网参考：`java-env.sh`（清华 Temurin → 华为云 → adoptium 官方兜底，逐来源 SHA256）。
 
 ### 5.4 系统配置与防火墙
 
@@ -398,28 +424,22 @@ fi
 
 ### 6.2 更新已有脚本
 
-1. 改 `scripts/<key>.sh`；逻辑/参数变化时递增 `version`。
-2. **同步更新该应用在 `catalog.json` 的 `script_sha256`**（否则清单不变、自动刷新复用旧快照）。
+1. 改 `scripts/<key>.sh` 业务部分（或 `lib/common.sh` 后由 render 同步到全部脚本）。
+2. 运行 `node tools/render.mjs --bump`：自动内嵌公共库、更新 `script_sha256` 并递增 `version`。
+   纯验证不落地用 `node tools/render.mjs --check`。
 3. `python3 .ci/gate.py` → push。面板刷新源后**新安装**即用新脚本。
 4. 已安装实例不受清单更新影响（快照已固化）；升级实例 = 卸载后重装。
 
 ### 6.3 本地自测
 
-```bash
-bash -n scripts/my-app.sh                          # 语法检查
-shellcheck scripts/my-app.sh                       # 如装有 shellcheck
-PANEL_PARAM_PORT=8080 PANEL_PARAM_ADMIN_PASS=x bash scripts/my-app.sh   # 模拟面板传参
-PANEL_PARAM_PORT=8080 PANEL_PARAM_ADMIN_PASS=x bash scripts/my-app.sh   # 再跑一遍验证幂等
-PANEL_PARAM_PORT=8080 bash scripts/my-app.sh       # 缺必填参数应友好报错
-```
-
-同时核对清单：`params` 的 key 与脚本内 `PANEL_PARAM_` 引用一一对应（多一个少一个都算错）；
-`python3 -m json.tool catalog.json` 校验 JSON。
-
-一次把上面这些（含 `{{` 残留、`script_sha256` 一致性）全查一遍：
+**切勿在本机或测试服真实执行软件包安装/系统服务变更流程**做测试。优先用桩命令（临时目录伪造
+`apt-get`/`dnf`/`curl`/`systemctl` 并 prepend 到 `PATH`，参考 `.ci/distro_smoke.py`）配合
+`PM_OS_RELEASE_FILE` 伪造系统版本与 `PM_REGION=cn|intl` 验证分支：
 
 ```bash
-python3 .ci/gate.py    # 与 CI 门禁同一份检查，push 前跑
+bash -n scripts/my-app.sh
+node tools/render.mjs --check
+python3 .ci/gate.py && python3 .ci/distro_smoke.py
 ```
 
 ---
@@ -433,7 +453,8 @@ python3 .ci/gate.py    # 与 CI 门禁同一份检查，push 前跑
 - [ ] `bash -n` 通过；模拟传参跑通主流程 + 二跑幂等 + 缺参友好报错
 - [ ] 必填参数脚本内显式自检；枚举参数白名单校验
 - [ ] 工具检查在最前，python3 等解释器依赖在工具检查之后
-- [ ] 下载走镜像轮试 + 官方兜底 + 写死 SHA256 逐来源校验
+- [ ] 海外只走官方源（所有国内镜像/加速前缀仅在 `pm_region=cn` 分支内且有官方兜底）；SHA256 强校验
+- [ ] 已运行 `node tools/render.mjs --bump` 且 `python3 .ci/gate.py`、`python3 .ci/distro_smoke.py` 通过
 - [ ] 危险操作有独立显式授权参数，默认拒绝
 - [ ] 凭据只写 `PANEL_INFO_FILE`，日志无明文凭据
 - [ ] 有管理后台的脚本：成功路径写全 `URL`/`USER`/`PASS`（引导页自设凭据的至少写 `URL`），幂等跳过分支也回写（见 4.6）

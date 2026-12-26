@@ -43,13 +43,13 @@
     {
       "key": "bind-dns-panel",
       "name": "BIND DNS 运维面板",
-      "desc": "BIND 集中运维后台（Node.js 22 + Fastify + Vue3）：域名/解析记录/DNSSEC/主备节点/监控告警。调用仓库官方安装器部署到 /opt/bind-panel（systemd 单元 bind-panel，默认端口 16723），装后商店「登录信息」直接查看地址与账号，端口自动放行（ufw/firewalld；云服务器安全组需自行放行）；卸载应用不删服务，服务器侧可用仓库自带 uninstall.sh。",
+      "desc": "BIND DNS 集中运维面板（跨发行版适配 apt/dnf/yum/zypper/pacman，Node.js 官方 LTS 官方包安装，systemd 托管），装后自动回显管理后台地址与管理员密码。",
       "kind": "script",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🧭",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bind-dns-panel.sh",
-      "script_sha256": "5d31aee8eac8158c99ad41f5bd5737231956bc91b299636f2d01ae87da77ec04",
+      "script_sha256": "78830cb011f467ff58c3f8dc252416a21d65410c98f17a562b841ede967967e5",
       "params": [
         {
           "key": "port",
@@ -67,13 +67,13 @@
     {
       "key": "java-env",
       "name": "Java 运行环境",
-      "desc": "一键安装 OpenJDK（JDK，多大版本共存，幂等可重复执行）：版本下拉实时取自清华 Adoptium 镜像站目录（仅展示镜像站实际收录的大版本，含 LTS 标注）；安装走清华 Temurin 镜像优先 → 华为云通用构建回退 → adoptium 官方直连兜底，全部来源下载后强制 SHA256 校验并运行验证（java/javac 版本与架构核对）才落盘；自动写入 JAVA_HOME（/etc/profile.d/hanyuxin-java.sh）并可选软链为系统默认 java/javac；卸载应用不会自动删除 /opt/java、软链与 profile 文件。多版本管理（列出/切换默认/卸载）请配合「Java 环境管理」应用。",
+      "desc": "跨发行版安装 Temurin JDK 到 /opt/java 共存多版本：调用官方新版资产接口获取版本与校验值，海外直连官方源、国内优先清华镜像，强制 SHA256 与运行验证后原子落盘并可设为默认 java。",
       "kind": "script",
-      "version": "1.2.2",
+      "version": "1.3.0",
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env.sh",
-      "script_sha256": "d60a1672e94e905d99b227565fa75120377db3e7ae09c8f97efc0a13f05bb05a",
+      "script_sha256": "ac44530f9be0c8f51b364ba46f8468bdbacd14166829579efcb4e30da79d9b94",
       "versions_url": "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/",
       "versions_param": "java_major",
       "params": [
@@ -137,13 +137,13 @@
     {
       "key": "java-env-manage",
       "name": "Java 环境管理",
-      "desc": "管理本机多个 Java 环境（配合「Java 运行环境」安装的多版本共存）：列出 /opt/java 下已安装 JDK 与当前默认、切换系统默认 java 到指定大版本、卸载指定大版本（卸载的是系统默认时自动回退到剩余最新版本，无剩余则清理软链与 profile）。仅管理 /opt/java 托管的 JDK，发行版仓库安装的请用包管理器卸载。幂等可重复执行。",
+      "desc": "跨发行版管理 /opt/java 下托管的多个 JDK：列出已装版本与默认项、切换系统默认 java（优先 alternatives，兼容软链与 profile）、卸载指定版本并自动回退到剩余最新可用版本。",
       "kind": "script",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category": "运行环境",
       "icon": "☕",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/java-env-manage.sh",
-      "script_sha256": "3ebdac4a786d2338bfa73060b99c4bd963a82e11a2c36452f155786a1cebcbab",
+      "script_sha256": "41c3e4f5bbd264a403719b43f60ec3d5ae0bbf1d9d351f49a4f43e0c97892938",
       "params": [
         {
           "key": "action",
@@ -175,13 +175,13 @@
     {
       "key": "pmail",
       "name": "PMail 邮件服务器",
-      "desc": "PMail v2.9.10 轻量个人邮件服务器（Go 单二进制）：SMTP/POP3 收发 + Web 端邮箱管理，支持 DKIM/SPF 校验与 Let's Encrypt 证书自动获取，运行内存占用 <10MB。下载走加速镜像优先、官方 GitHub 直链兜底并强校验 SHA256；安装到 /opt/pmail 并以 systemd 服务（pmail）托管，装后浏览器访问 http://服务器IP:Web端口 完成引导配置（域名与管理员账号均在引导页设置，引导端口建议 80 以便自动签发证书）；端口自动放行（ufw/firewalld；云服务器安全组需自行放行 25/80/110/443/465/587/993/995）。幂等可重复执行（已装跳过）；卸载应用不删除 /opt/pmail（配置与邮件库在其 config 子目录）。",
+      "desc": "PMail 轻量邮件服务器，支持 amd64/arm64 主流 Linux 发行版，以 systemd 托管；海外直连 GitHub 官方源并校验 SHA256。装后浏览器访问 Web 端口完成域名与管理员引导。",
       "kind": "script",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "📧",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/pmail.sh",
-      "script_sha256": "15dfdf9e33007589e1044f8b96f5a3268a18696d84354a8aba2444fbe3f035fb",
+      "script_sha256": "5b67f62ece2917c86b6abb660a1fcc7b5704fcfbc2fdb1bf0c4f588b8b57d444",
       "params": [
         {
           "key": "web_port",
@@ -194,13 +194,13 @@
     {
       "key": "iredmail",
       "name": "iRedMail 邮件套件",
-      "desc": "iRedMail 1.8.11 一站式邮件服务器（Postfix+Dovecot+MariaDB+NGINX+iRedAdmin+Roundcube+Fail2ban，可选 SOGo）：安装前强制环境检测（发行版/FQDN 主机名/已有邮件或 Web/数据库组件/端口占用/内存磁盘/基础工具），任一不满足会明确提示先准备对应环境、绝不带病安装；检测通过后官方安装器全自动部署（安装约 10-30 分钟，软件包走官方镜像站 + 清华 pip 镜像；不重写防火墙规则以防面板端口失联，脚本自行放行邮件端口）。仅支持全新干净服务器；装后凭据见商店「登录信息」（管理员 postmaster@邮件域名）。幂等（已安装跳过，iRedMail 不支持重复安装）；卸载应用不删除邮件服务与 /var/vmail 数据。",
+      "desc": "iRedMail 邮件套件。上游仅支持全新 Debian 12/13、Ubuntu 22.04/24.04/26.04、RHEL 系 9/10（需 FQDN 主机名与 2GB 以上内存），其他系统拒绝安装；海外走官方源。",
       "kind": "script",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "📮",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/iredmail.sh",
-      "script_sha256": "2953aa1389aadd9bf347fa98f9a21af52c489161881a3c460146f397047ab8d7",
+      "script_sha256": "a74ee58700720e17559160c3a9697bc00d3627745a206883396c08515fe037af",
       "params": [
         {
           "key": "mail_domain",
@@ -233,13 +233,13 @@
     {
       "key": "gitlab-ce",
       "name": "GitLab CE 代码托管平台",
-      "desc": "GitLab CE 社区版代码托管平台（走 TUNA apt 源安装，官方 keyring 校验源 InRelease 签名，不写死单个 deb 摘要；external_url 参数化且幂等可改、重复执行不重装；初始 root 密码走面板登录信息；卸载应用不会移除 GitLab，清理: apt-get purge gitlab-ce）",
+      "desc": "GitLab CE 代码托管：Debian/Ubuntu 与 EL 8-10 优先官方包源安装，其余系统或原生失败自动改用 Docker 官方镜像并以 systemd 托管；海外仅官方源，不映射宿主机 22 端口。",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "开发工具",
       "icon": "🦊",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitlab-ce.sh",
-      "script_sha256": "b0b4282ccd847773f4e70da4bb75bf70a02cb2471ffde7848856cc192060e121",
+      "script_sha256": "7381f2c5ccb0ef9342298559e73ebc5cbbb90aac630b21646bb76a615c623577",
       "params": [
         {
           "key": "external_url",
@@ -252,13 +252,13 @@
     {
       "key": "gitbucket",
       "name": "GitBucket 轻量 Git 平台",
-      "desc": "GitBucket 4.48.0 一键安装（基于 JVM 的轻量 Git 平台，war 包 java -jar 直跑，systemd 托管）。下载走加速镜像轮试+官方 GitHub 直链兜底并按官方固定 SHA256 强校验；需 Java 17+（可先装商店 java-env 应用并选 17+），本脚本不自动装 JVM；幂等可重复执行，重复运行只同步 systemd 配置差异；初始账号 root（密码走面板登录信息，首次登录后请立即修改）；卸载应用不移除服务与数据，彻底清理: systemctl disable --now gitbucket && rm -rf /opt/gitbucket /etc/systemd/system/gitbucket.service /var/lib/hanyuxin-gitbucket.installed && systemctl daemon-reload && userdel gitbucket",
+      "desc": "GitBucket（内嵌 H2 数据库），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装 Java 17+/21 与依赖。",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "开发工具",
       "icon": "🪣",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitbucket.sh",
-      "script_sha256": "ac99340f4157835378da2a2ae091f669061988c229a1c1a217c138c23c5dc8db",
+      "script_sha256": "f7d89119b2962ae8b04c469f7af3a4dfa51a01d268d6b4812b7e7be87c0f77af",
       "params": [
         {
           "key": "port",
@@ -277,19 +277,19 @@
     {
       "key": "gitea",
       "name": "Gitea 代码托管平台",
-      "desc": "Gitea 28.4.0 自托管 Git 服务（Go 单二进制 + SQLite，systemd 托管）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；Gitea 拒绝 root 运行，自动建专用用户 git 并以该用户启服务；内置 SSH 服务不抢系统 22；app.ini 幂等改写只动顶层 RUN_USER 与 [server] 段的端口/域名相关字段（其余配置原样保留）；配置有实际变化才重启服务，同参二跑不重启；重复执行不重装。卸载应用不会移除 Gitea，清理: systemctl disable --now gitea && rm -rf /opt/gitea /var/lib/gitea /etc/gitea",
+      "desc": "Gitea 自托管 Git（SQLite 内嵌+内置 SSH），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装依赖并放行防火墙。",
       "kind": "script",
       "version": "28.4.0",
       "category": "开发工具",
       "icon": "🍵",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
-      "script_sha256": "04a2bcb6a6643bb114e5222f8e2b8a76a6c2880e5ffd6827b05b7735469b76b0",
+      "script_sha256": "d2ff6286c24130b6e39fae81c023b7885750e19d5fce36a3043522e3044d3dd6",
       "params": [
         {
           "key": "domain",
           "label": "服务器 IP 或域名（用于生成访问地址）",
           "def": "",
-          "required": true
+          "required": false
         },
         {
           "key": "http_port",
@@ -308,19 +308,19 @@
     {
       "key": "gogs",
       "name": "Gogs 代码托管平台",
-      "desc": "Gogs 0.14.4 轻量自托管 Git 服务（单二进制 + SQLite，systemd 托管，配置在 /etc/gogs/conf/app.ini）；下载走国内加速镜像轮试、官方直链兜底并按固定 SHA256 强校验；用专用用户 git 运行；app.ini 幂等改写只动顶层 RUN_USER 与 [server] 段的端口/域名相关字段；配置有实际变化才重启服务，同参二跑不重启；重复执行不重装。卸载应用不会移除 Gogs，清理: systemctl disable --now gogs && rm -rf /opt/gogs /var/lib/gogs /etc/gogs",
+      "desc": "Gogs 轻量自托管 Git（SQLite），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装依赖并幂等更新配置。",
       "kind": "script",
       "version": "0.14.4",
       "category": "开发工具",
       "icon": "🐶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gogs.sh",
-      "script_sha256": "a3ca3d87728530e368afc867e4d6e61ec57303de95c29669808b9c341b5b55c4",
+      "script_sha256": "7715523cd9c7ce7913a5e714037e5d1dab0fae1876bab575652cc8de24376af2",
       "params": [
         {
           "key": "domain",
           "label": "服务器 IP 或域名（用于生成访问地址）",
           "def": "",
-          "required": true
+          "required": false
         },
         {
           "key": "http_port",
@@ -333,13 +333,13 @@
     {
       "key": "forgejo",
       "name": "Forgejo 代码托管平台",
-      "desc": "Forgejo 17.0.3 自托管 Git 服务（issues/PR/wiki/CI/packages，Go 单二进制 + SQLite，systemd 服务 forgejo，专用系统用户 git 运行——Forgejo 拒绝以 root 启动）。本轮无可用国内镜像，直连官方 code.forgejo.org + 写死官方 SHA256 强校验（不符即拒装）。幂等可重复执行：重跑时按本次参数就地改写 app.ini 的端口/域名相关字段（其余内容与四把预生成密钥原样保留并做改写前后自检），改端口时先做新端口占用预检、配置有变化才重启服务并放行新端口防火墙、无变化跳过重启，账号已存在不重建，传 admin_pass 即重置管理员口令。凭据见面板「登录信息」（不写日志）。残留：/opt/forgejo、/etc/forgejo/app.ini（含预生成密钥）、/var/lib/forgejo（SQLite 与仓库数据）、systemd 单元 forgejo.service、用户/组 git、标记文件 /var/lib/hanyuxin-forgejo.installed；卸载应用不清理这些，需手工清理。SSH 克隆端口默认 2222，云安全组需自行放行 web/ssh 端口。",
+      "desc": "Forgejo 自托管 Git（CLI 建管理员），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动安装 git 等依赖。",
       "kind": "script",
       "version": "17.0.3",
       "category": "开发工具",
       "icon": "🪶",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/forgejo.sh",
-      "script_sha256": "f3cddabc102e9ef745b0ad650e18f8351042076b2451c7ccc915696964bb4002",
+      "script_sha256": "6c10a405259adf8cd7623170990f4d7dc9efaa298d7164d337e2f0a3fa200195",
       "params": [
         {
           "key": "web_port",
@@ -356,7 +356,7 @@
           "key": "domain",
           "label": "服务器 IP 或域名（生成访问地址与提交邮箱）",
           "def": "",
-          "required": true
+          "required": false
         },
         {
           "key": "admin_user",
@@ -373,13 +373,13 @@
     {
       "key": "onedev",
       "name": "OneDev 代码托管平台",
-      "desc": "OneDev（滚动 latest，本次实测 17.2.11，无版本化 URL）：自托管 Git 服务（issues/PR/CI/packages），包内自带 JVM wrapper，装后以 systemd 单元 onedev.server 托管、专用系统用户 onedev 运行（非 root）。校验口径：与 tar.gz 同源现取 sidecar（onedev-latest.tar.gz.sha256）解析出 64 位摘要，再与本地实算摘要比对；sidecar 取不到 / 格式不合法 / 文件名对不上 / 摘要不符一律报错中止，绝不跳过校验。摘要不写死（滚动值），下载完把包内 release.properties 的实际版本打进标记文件。无国内镜像（ghfast/ghproxy 之类前缀代理只覆盖 github.com，OneDev 不在 GitHub 发资产），直连 code.onedev.io。需 Java 17+（包内 wrapper.java.version.min=17）：本脚本不自动装 JVM，缺 java 或主版本 < 17 会友好报错并提示先装商店「java-env」应用并选 17+。幂等语义：同参二跑短路（标记文件 + systemctl is-active），不重装不重下；改参数只就地改写 conf/server.properties（http_port/ssh_port）与 conf/wrapper.conf（set.default.max_memory_percent、wrapper.java.command），无变化不重启、有变化才 systemctl restart 并放行新端口防火墙。不预置管理员口令（实测 bin/reset-admin-password.sh 在首启前报 Server not set up yet，故由首访 Web 向导创建管理员账号并填写 Server URL）；PANEL_INFO_FILE 只写访问地址与端口（不含 USER/PASS，登录信息里由此提示）。服务单元是包内 bin/server.sh install 生成的 vendor 单元（Type=notify，wrapper 实测发 READY=1），未自写单元。集群端口 5710 不暴露（单机不组集群）但被占用，故 web_port/ssh_port 撞 5710 会提前报错。云服务器安全组需自行放行 web_port/ssh_port。卸载残留：/opt/onedev（含内嵌数据库与仓库数据）、/etc/systemd/system/onedev.server.service、用户/组 onedev、标记文件 /var/lib/hanyuxin-onedev.installed，卸载应用不清理这些，彻底清理: systemctl disable --now onedev.server.service && rm -rf -- /opt/onedev /etc/systemd/system/onedev.server.service /var/lib/hanyuxin-onedev.installed && systemctl daemon-reload && userdel onedev",
+      "desc": "OneDev Git/DevOps 平台（SHA256 校验），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装 Java 与依赖。",
       "kind": "script",
-      "version": "latest (17.2.11)",
+      "version": "2.0.0",
       "category": "开发工具",
       "icon": "🕐",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/onedev.sh",
-      "script_sha256": "81d0add449d520ca27849b28d7958bd97a7c4abc12c836f2867f2bfdcb50a07d",
+      "script_sha256": "2b106d3b96de9dd1e840615aba675fcfcba4b895e0db1703b520bab511e64399",
       "params": [
         {
           "key": "web_port",
@@ -630,12 +630,12 @@
       "key": "typecho",
       "name": "Typecho 博客",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "建站",
       "icon": "📝",
-      "desc": "Typecho v1.3.0 轻量博客源码部署到指定目录（幂等）：官方 Release zip（镜像轮试 + 固定 SHA256）解压落位。不含 PHP/数据库——请先「运行环境」装 PHP（≥7.4）、「数据库」装 MySQL/MariaDB 并建库，再在「网站管理」创建 PHP 站点指向部署目录进入安装向导。卸载应用不删除部署目录。",
+      "desc": "Typecho 博客源码部署到指定目录（幂等），海外走 GitHub 官方 Release 并校验 SHA256，跨发行版通用。不含 PHP 和数据库，需另装 PHP≥7.4 与 MySQL 并创建指向该目录的站点。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/typecho.sh",
-      "script_sha256": "f30f187a1c72436e78216cb835310ec88f6634c1eb93806cbc5c0f44aec4245a",
+      "script_sha256": "6b312b59828e4684d9528e05b7d24bdd9fccbf2e53347c8026987544dc4baf3f",
       "params": [
         {
           "key": "install_dir",
@@ -655,12 +655,12 @@
       "key": "devbbs",
       "name": "DevBBS 开发者论坛（Docker 版）",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "建站",
       "icon": "💬",
-      "desc": "DevBBS 开发者论坛一键部署（Docker）：React+Go 单端口论坛（帖子/文章/两级评论/金币签到/AI 助手/SEO/GEO），镜像 docker.cnb.cool/hanyuxin/bbs 国内直连，仅支持 x86_64 + 已装 Docker。数据库双模式：bundled=内置 MySQL 8.4 容器（可发布 127.0.0.1 端口供面板「数据库」托管，root 密码存 /opt/hanyuxin-devbbs/<实例>/state.env）；external=外接 MySQL（面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。幂等：改数据库/端口等参数后重跑 install 即完成切换与容器重建（切库重置登录会话；管理员/站点名参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 拉最新镜像重建 / start|stop|restart 启停 / uninstall 删容器与网络（purge_data=1 才删除数据卷与状态目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口。卸载应用不删容器与数据。",
+      "desc": "DevBBS 开发者论坛容器版一键部署，自动安装 Docker 并适配主流发行版，兼容 x86_64 与 ARM64 架构。支持内置或外接 MySQL、本机数据库托管、参数变更自愈重建与卸载数据保护。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs.sh",
-      "script_sha256": "bae4f8471508bc3cae8363efd1d0822841345f42de96a1078ce5661194a6ee47",
+      "script_sha256": "b3b04f68cf90dd30749c5b591764faaafa71743dc83a5201fa5f7fbd43ce7b42",
       "params": [
         {
           "key": "action",
@@ -787,12 +787,12 @@
       "key": "devbbs-bin",
       "name": "DevBBS 开发者论坛（二进制版）",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "建站",
       "icon": "💻",
-      "desc": "DevBBS 开发者论坛一键部署（二进制版，无需 Docker）：从 CNB Release 下载官方部署包（默认 v1.0.1，SHA256 写死脚本内强校验；改 bbs_version 安装其他版本则用官方 .sha256 附件校验），systemd 服务 devbbs-bin-<实例> 托管，以系统用户 devbbs 运行，程序目录 /opt/hanyuxin-devbbs-bin/<实例>，仅支持 x86_64。数据库为外接 MySQL（必填：面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。幂等：改数据库/端口/版本等参数后重跑 install 即完成切换（切库重置登录会话；管理员/站点名参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 按当前版本重装程序文件并重启 / start|stop|restart 启停 / uninstall 删服务单元（purge_data=1 才删除程序与数据目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在实例管理「域名」一键生成反代站点与 HTTPS 证书（或升级后在面板「网站」建反向代理站点指向 http://127.0.0.1:端口）；日志 journalctl -u devbbs-bin-<实例>。卸载应用不删服务与数据。",
+      "desc": "DevBBS 开发者论坛二进制一键部署，无需 Docker、自动补齐依赖并以系统服务托管，兼容 x86_64 与 ARM64 架构。支持外接 MySQL 自动建库、配置自愈、发布包哈希强校验与数据保护。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-bin.sh",
-      "script_sha256": "9ae03ac69b8feb6f7f7181caa58f8677e2e2a9527dee6cf09d542b9f71abd051",
+      "script_sha256": "f0e6a23f80d52c070395d1fc5366be3883f83e9860594bda5e7dfaa0bf7631bc",
       "params": [
         {
           "key": "action",
@@ -901,12 +901,12 @@
       "key": "devbbs-custom",
       "name": "DevBBS 论坛定制款（Docker 版）",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "建站",
       "icon": "🎨",
-      "desc": "DevBBS 论坛面板定制款一键部署（Docker）：React+Go 单端口论坛（帖子/文章/两级评论/金币签到/AI 助手/SEO/GEO），镜像 docker.cnb.cool/hanyuxin/bbs 国内直连，仅支持 x86_64 + 已装 Docker。相比官方版增加品牌定制参数：安装时填写站点名称、品牌图标（emoji）、品牌主色（#RRGGBB），部署完成即可直接登录使用（免 /install 安装向导），品牌后续可在论坛后台「系统设置」随时调整。数据库双模式：bundled=内置 MySQL 8.4 容器（可发布 127.0.0.1 端口供面板「数据库」托管，root 密码存 /opt/hanyuxin-devbbs-custom/<实例>/state.env）；external=外接 MySQL（面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。管理员账号密码直接在表单填写（留空密码自动生成，存商店「登录信息」）。幂等：改数据库/端口等参数后重跑 install 即完成切换与容器重建（切库重置登录会话；管理员/品牌参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 拉最新镜像重建 / start|stop|restart 启停 / uninstall 删容器与网络（purge_data=1 才删除数据卷与状态目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口。卸载应用不删容器与数据。",
+      "desc": "DevBBS 论坛定制款容器版，支持站点名、品牌图标与主色初始化，装完免向导直接登录；自动安装 Docker、兼容 x86_64 与 ARM64。支持内置或外接数据库、托管接入与幂等重建。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-custom.sh",
-      "script_sha256": "0fbdacf9755441790772b81b182eeff5fa96c5d87534a332c9ece9606e508960",
+      "script_sha256": "6876600be1450fb4c87470e440f123052e30c322d4229825b202b006e4f02ad8",
       "params": [
         {
           "key": "action",
@@ -1044,12 +1044,12 @@
       "key": "devbbs-bin-custom",
       "name": "DevBBS 论坛定制款（二进制版）",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "建站",
       "icon": "🖌️",
-      "desc": "DevBBS 论坛面板定制款一键部署（二进制版，无需 Docker）：从 CNB Release 下载部署包（默认 v1.1.0-c，SHA256 用官方 .sha256 附件强校验），systemd 服务 devbbs-custom-<实例> 托管，以系统用户 devbbs 运行，程序目录 /opt/hanyuxin-devbbs-bin-custom/<实例>，仅支持 x86_64。相比官方 devbbs-bin 版增加品牌定制参数：安装时填写站点名称、品牌图标（emoji）、品牌主色（#RRGGBB），部署完成即可直接登录使用（免 /install 安装向导），品牌后续可在论坛后台「系统设置」随时调整（需 v1.1.0-c+，早期版本会忽略品牌参数）。数据库为外接 MySQL（必填：面板「数据库」托管的实例直接填 127.0.0.1，库不存在自动创建，账号需有建库权限）。管理员账号密码直接在表单填写（留空密码自动生成，存商店「登录信息」）。幂等：改数据库/端口/版本等参数后重跑 install 即完成切换（切库重置登录会话；管理员/品牌参数仅在首次初始化空库时生效）。动作参数：install 安装或按新参数重建 / upgrade 按当前版本重装程序文件并重启 / start|stop|restart 启停 / uninstall 删服务单元（purge_data=1 才删除程序与数据目录）。装完商店「登录信息」直接查看地址与管理员；绑定域名在面板「网站」建反向代理站点指向 http://127.0.0.1:端口；日志 journalctl -u devbbs-custom-<实例>。卸载应用不删服务与数据。",
+      "desc": "DevBBS 论坛定制款二进制版，支持站点名、品牌图标与主色免向导定制，无需容器、系统服务托管，兼容 x86_64 与 ARM64。外接 MySQL 自动建库，带发布包校验与卸载数据保护。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-bin-custom.sh",
-      "script_sha256": "b968efc8bd3971072e76033b9936df5660273033bf29fb4a08826d9cb5714669",
+      "script_sha256": "c53cf5b3923b4bc67666f6de605a30e21ce3565cdc0b285171dbac334f0cfe26",
       "params": [
         {
           "key": "action",
@@ -1169,12 +1169,12 @@
       "key": "tailscale",
       "name": "Tailscale 异地组网",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🧩",
-      "desc": "官方安装器安装 Tailscale（apt/dnf 官方仓库）并启用 tailscaled（幂等）。登录组网需装后在「终端」执行 tailscale up（浏览器授权完成），可用 up_args 传追加参数（如 --advertise-routes=10.0.0.0/24）。隧道穿透页可扫描接管已装实例。",
+      "desc": "Tailscale 异地组网全发行版安装（官方安装器优先，Arch 官方包与官方静态二进制兜底，兼容 Debian/Ubuntu/RHEL/openEuler/openSUSE/Arch 等）。up_args 非空时安全执行 tailscale up，留空装后手动登录授权。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/tailscale.sh",
-      "script_sha256": "cfa1b81b736c487659de2a8d1d517a092c3c1fe3cc93e2e1fa90fd327aae145d",
+      "script_sha256": "72a5b9c95c7c67ce8db8800cc9c74db2a7b77e983623e6c8e66bcad85ea2e6da",
       "params": [
         {
           "key": "up_args",
@@ -1187,12 +1187,12 @@
       "key": "headscale",
       "name": "Headscale 控制服务器",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🛰️",
-      "desc": "Headscale v0.29.8 自建 Tailscale 控制面（官方单二进制 + 官方示例配置按参数改写，systemd 托管，幂等：重跑就地改写 server_url/端口并按需重启）。客户端接入: tailscale up --login-server=<server_url>；管理: headscale nodes list。server_url 须为客户端可达地址；云安全组自行放行端口。卸载应用不清理，彻底清理见安装日志。",
+      "desc": "Headscale v0.29.8 自建 Tailscale 控制服务器（官方二进制海外直连、国内加速兜底并校验摘要，systemd 托管，幂等改写 server_url/端口，自动放行防火墙与 SELinux 端口）。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/headscale.sh",
-      "script_sha256": "bc8bef4d89043539b183be26ee8e9f2d15a6d2246228e467e960554bd0fab19d",
+      "script_sha256": "a90ad8bc2bc0f0b15275f3a9556feafc60c75a5e2e418dd6701ac6ee6b3f798f",
       "params": [
         {
           "key": "server_url",
@@ -1457,12 +1457,12 @@
       "key": "netdata",
       "name": "Netdata 全栈监控",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "📈",
-      "desc": "官方 kickstart 一键安装 Netdata 实时监控（秒级指标、数千项自动采集，幂等：已装且在运行即跳过）。装后 http://服务器IP:19999；可选填 claim_token 绑定 Netdata Cloud；与商店 Grafana 模板互补。卸载应用不删除，彻底清理: /usr/libexec/netdata/netdata-uninstaller.sh --yes",
+      "desc": "Netdata 全栈实时监控（秒级指标、自动发现），官方 kickstart 原生仓库优先，不支持发行版自动回退官方静态构建。支持 stable/nightly 通道与 Netdata Cloud 绑定，装后访问 19999 端口。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/netdata.sh",
-      "script_sha256": "ce9f5743b86a3d797902785f3b42a33943cd624073118a1c2b7d605e492051b3",
+      "script_sha256": "f723ea57eacc91dc8e6cf45817ef0254618d655ff7a11991aba2f22a5f9521e5",
       "params": [
         {
           "key": "channel",
@@ -1490,12 +1490,12 @@
       "key": "restic",
       "name": "Restic 加密备份",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "🧰",
-      "desc": "安装 restic 加密增量备份工具（官方 Release .bz2 单二进制，镜像轮试 + 版本校验，幂等）。用法: restic init -r /backup/repo && restic backup /data -r /backup/repo；可配合「计划任务」定时执行。升级 = 重跑脚本改版本号。",
+      "desc": "restic 文件级加密增量备份工具，官方 Release 单二进制安装，SHA256SUMS 与版本双重校验，支持自定义版本与安装目录。可配合 rclone 与计划任务实现异地定时备份。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/restic.sh",
-      "script_sha256": "f78d118c9adffa7c604554c01a3dd1a7edf42cd94568674e63e89b17361a23cb",
+      "script_sha256": "d221f4f591c3bd072ebdc9eae0a64dbb559b687bcfe7fb10ebf3a2e05cbc3287",
       "params": [
         {
           "key": "restic_version",
@@ -2611,12 +2611,12 @@
       "key": "rclone",
       "name": "Rclone 云存储同步",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "🌀",
-      "desc": "rclone 云存储命令行工具（官方 install.sh，S3/WebDAV/OneDrive 等数十种远端，幂等：已装跳过）。升级 = 重跑脚本并将 upgrade 参数选 1。配置: rclone config；配合商店 restic 应用可把加密备份推到任意远端。",
+      "desc": "rclone 云存储同步工具（支持 S3/WebDAV/网盘等数十种远端），官方 install.sh 优先，官方 zip/GitHub 二进制跨架构兜底。upgrade=1 升级，rclone config 配置远端。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/rclone.sh",
-      "script_sha256": "eac1e5846a54830510ce259203221cf3ddf0b41284a9d152d746ee01a219a0bb",
+      "script_sha256": "72ecd0bf273213360560e72bf082289e09330b86663fefc08644e0ff8ef23843",
       "params": [
         {
           "key": "upgrade",
@@ -2639,12 +2639,12 @@
       "key": "swap",
       "name": "Swap 一键创建",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "🧮",
-      "desc": "一键创建/扩容 /swapfile 并写入 fstab 持久化（幂等：已有足够 swap 时跳过；扩容会重建 swapfile）。适用于 4GB 以下小内存机器；创建前检查根分区剩余空间，原 fstab 自动备份为 /etc/fstab.hanyuxin-swap.bak。",
+      "desc": "一键创建或扩容 /swapfile（1-32GB）并写入 fstab 持久化，支持 ext4/xfs 与 btrfs（NoCoW）文件系统；创建前检查磁盘剩余空间，各主流发行版通用。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/swap.sh",
-      "script_sha256": "17388b292e3da4d0b1388f5952a9d70ae990a5adaa8adabf439239c5d58c9305",
+      "script_sha256": "8b95e93ac3b571718bbe700aa4a679c6af747f02dfecc1554c2c3792cfeb738a",
       "params": [
         {
           "key": "swap_gb",
@@ -2658,24 +2658,24 @@
       "key": "bbr",
       "name": "TCP BBR 加速",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🚀",
-      "desc": "一键开启 TCP BBR 拥塞控制 + fq 队列并持久化到 /etc/sysctl.d/99-hanyuxin-bbr.conf（幂等：已启用跳过）。高延迟/丢包链路可显著提升吞吐；内核 < 4.9 不支持时会明确报错且不做任何修改。",
+      "desc": "一键开启 TCP BBR 与 fq 队列并写入 sysctl.d 持久化（幂等）。内核低于 4.9 或不支持 BBR 时不修改任何配置并明确报错；自动备份并注释冲突旧配置，兼容各主流 Linux 发行版。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/bbr.sh",
-      "script_sha256": "15bcf9d891abdec933c6e6683e55edee652e4d27229f4353949b4b724bea0752",
+      "script_sha256": "0ff8a007a6eaf087670dd6f4b4e7a1701ff99dcedcc457798c913bc8b506cfe2",
       "params": []
     },
     {
       "key": "k3s",
       "name": "K3s 轻量 Kubernetes",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "☸️",
-      "desc": "k3s 单节点轻量 Kubernetes（官方 get.k3s.io 安装器，幂等：已装且在运行即跳过）。装后 kubeconfig 在 /etc/rancher/k3s/k3s.yaml；管理: k3s kubectl get nodes；云安全组自行放行 6443；卸载: /usr/local/bin/k3s-uninstall.sh。与面板「虚拟化」互补，面向容器编排场景。",
+      "desc": "k3s 单节点轻量 Kubernetes 集群，海外官方 get.k3s.io 安装器（国内镜像兜底），自动配置依赖、SELinux 与防火墙放行。支持 stable/latest 通道，kubeconfig 位于 /etc/rancher/k3s/k3s.yaml。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/k3s.sh",
-      "script_sha256": "8551187efc680278749340dccf30c09af6d2482f272c5c087b736cfe418deaa2",
+      "script_sha256": "beb6fd2b50c73bad2198c9dd15bd85a94204f52c7b6197448dd7fd20ec29d975",
       "params": [
         {
           "key": "channel",
@@ -2698,12 +2698,12 @@
       "key": "zerotier",
       "name": "ZeroTier 异地组网",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🌐",
-      "desc": "ZeroTier 虚拟局域网（官方安装脚本 + 加入指定网络，幂等：已装跳过、重复 join 自动去重）。join 后需到 ZeroTier Central 授权节点；状态: zerotier-cli listnetworks。与商店 Tailscale/Headscale 为两种不同组网体系。",
+      "desc": "ZeroTier 虚拟局域网跨发行版安装（官方脚本、Arch 官方仓库、官方 deb 提取二进制三级兜底），支持 16 位十六进制网络 ID 自动 join，留空仅安装启动；装后需到 ZeroTier Central 授权节点。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/zerotier.sh",
-      "script_sha256": "e0a802094cc5ef65633b9a3dae626c11a29dca2ab475d8ae45f9fc06e48320c3",
+      "script_sha256": "ec45d411ac4d8d70719603968636d55767bdfea3ba36b1b911c964dc204124d2",
       "params": [
         {
           "key": "network_id",
@@ -3456,12 +3456,12 @@
       "key": "netbird",
       "name": "NetBird 组网",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "网络",
       "icon": "🕸️",
-      "desc": "NetBird 开源 WireGuard 组网（官方安装器 apt/dnf/yum 仓库 + setup key 免浏览器注册，幂等）。setup_key 在 NetBird 管理面板（app.netbird.io）创建；状态: netbird status。与商店 Tailscale（脚本）/Headscale（自建控制面）/ZeroTier 为不同组网体系。升级 = 卸载重装（官方仓库包）。",
+      "desc": "NetBird WireGuard 组网跨发行版部署（apt/dnf/yum/zypper 官方仓库优先，pacman/openEuler 及失败场景走 GitHub 官方二进制兜底），setup_key 免浏览器注册接入且不回显密钥。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/netbird.sh",
-      "script_sha256": "a190ec8f2dba40d1c2ae7e1a813ad3a3a48cd447a54e9fb967f6bd6a5515c906",
+      "script_sha256": "5b01c7a972df6d8c3af45005af96f93bd26499276960f94bde185a02f3f3200a",
       "params": [
         {
           "key": "setup_key",
@@ -3475,12 +3475,12 @@
       "key": "btop",
       "name": "Btop 资源监视器",
       "kind": "script",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "运维工具",
       "icon": "📊",
-      "desc": "btop 终端资源监视器（CPU/内存/磁盘/网络/进程可视化，官方 Release .tbz 镜像轮试 + 解包校验，幂等）。面板「终端」里执行 btop 使用；主题随包安装。升级 = 重跑脚本并将 upgrade 参数选 1。卸载: rm -rf /usr/local/bin/btop /usr/local/share/btop",
+      "desc": "btop 终端资源监视器（CPU/内存/磁盘/网络可视化），优先系统包管理器，GitHub 官方 musl 静态包兜底，glibc/musl 通用并附主题。upgrade=1 升级，终端执行 btop 使用。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/btop.sh",
-      "script_sha256": "682786f474b356c1c86203755a70d147780b686bd5af2a80829e9d142dbc2db0",
+      "script_sha256": "52b87b10a71f343b462c05bb02e4af07946766c16a5f4b607ea7a6d787ddf822",
       "params": [
         {
           "key": "upgrade",

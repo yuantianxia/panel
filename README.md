@@ -18,57 +18,71 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 
 ```
 ├── README.md                 # 本文件
-├── catalog.json              # 应用清单
-├── .cnb.yml                  # push / PR 门禁流水线
-├── .ci/gate.py               # 门禁脚本：scripts/*.sh 无 {{ 残留、bash -n、script_sha256 一致
-├── .ci/stub_smoke.py         # 门禁烟测：造假检出跑 gate.py 的三态/边缘场景（手工跑，不挂 CI）
-└── scripts/                  # 安装脚本（文件名 = 清单 key）
-    ├── bind-dns-panel.sh
-    ├── disk-mount.sh
-    ├── forgejo.sh
-    ├── gitbucket.sh
-    ├── gitea.sh
-    ├── gitlab-ce.sh
-    ├── gogs.sh
-    ├── iredmail.sh
-    ├── java-env.sh
-    ├── java-env-manage.sh
-    ├── onedev.sh
-    └── pmail.sh
+├── catalog.json              # 应用清单（121 个应用：27 script + 12 native + 82 compose）
+├── .cnb.yml                  # push / PR 门禁流水线（gate.py + distro_smoke.py）
+├── lib/common.sh             # 跨发行版公共库唯一源文件（只改这里，不直接改内嵌块）
+├── tools/render.mjs          # 把 lib/common.sh 内嵌进 27 个脚本并同步 sha256 / 递增版本
+├── .ci/gate.py               # 门禁脚本：{{ 残留、bash -n、sha256、参数对应、公共库块同步
+├── .ci/stub_smoke.py         # 门禁烟测：造假检出跑 gate.py 的三态/边缘场景（手工跑）
+├── .ci/distro_smoke.py       # 跨发行版公共库桩测试（12 种系统模拟，离线，已挂 CI）
+├── docs/DEVELOPMENT.md       # 脚本开发手册
+└── scripts/                  # 安装脚本（27 个顶层 .sh，文件名 = 清单 key；archive/ 为归档）
 ```
 
-> DDNS-GO 为 `kind: "native"` 条目（二进制 + systemd 托管），直接定义在 catalog.json，无需脚本。
+> DDNS-GO、Cloudflare Tunnel 等为 `kind: "native"` 条目（官方 amd64/arm64 二进制 + systemd 托管），
+> 直接定义在 catalog.json，无需脚本；`compose` 条目由面板自动准备跨发行版 Docker 环境后拉起。
+
+## 支持系统与软件源原则
+
+- **覆盖发行版**：Debian / Ubuntu（及 Linux Mint 等衍生版）、CentOS / RHEL / Rocky / Alma / Fedora、
+  openEuler / Anolis / OpenCloudOS / Kylin / HCE、openSUSE / SLES、Arch / Manjaro。
+  包管理器自动适配 `apt` / `dnf` / `yum` / `zypper` / `pacman`；架构覆盖 **amd64 与 arm64**。
+- **区域分流（海外全部走官方源）**：公共库 `pm_region` 与面板 Go 端一致，探测公网出口国家码，
+  仅 `CN` 判定为国内（可用国内镜像与 GitHub 加速前缀，且失败回退官方源）；其余国家码及探测失败
+  一律判定海外（`intl`），只走官方源（GitHub 官方 Release、`download.docker.com`、各发行版官方仓库等）。
+  调试时可用环境变量 `PM_REGION=cn` 或 `PM_REGION=intl` 强制指定。
+- 例外受上游支持矩阵约束的个别应用（如 `iredmail` 官方仅支持 Debian 12/13、Ubuntu 22.04/24.04 等、
+  EL 9/10）会在脚本预检中给出明确提示，不会带病安装。
 
 ## 三步新增一个脚本应用
 
-1. 在 `scripts/` 写 `<key>.sh`：bash + `set -euo pipefail`，参数经 `PANEL_PARAM_<KEY大写>`
-   环境变量读取（不要拼接进代码），边界做显式校验，危险操作（格式化/删除等）必须有
-   显式授权参数，幂等可重复执行。
-2. 在 `catalog.json` 的 `apps` 追加一条登记（`kind: "script"`，`script` 填本分支 raw 直链，
-   `script_sha256` 填脚本字节的 SHA256，`params` 声明与脚本读取一致的参数 key）。
-3. `python3 .ci/gate.py` 自测 → `git push origin jiaoben` → 面板「应用源刷新」（或自动刷新）
-   → 商店出现 → 安装。
+1. 在 `scripts/` 写 `<key>.sh`：bash + `set -euo pipefail` + `umask 077`，并放入公共库占位块：
+   ```bash
+   # BEGIN COMMON LIB (managed by tools/render; do not edit)
+   # END COMMON LIB
+   ```
+   优先调用 `pm_*` 公共函数（`pm_detect_os`、`pm_pkg_install_retry`、`pm_github_dl`、
+   `pm_ensure_docker`、`pm_ensure_java17`、`pm_write_unit`、`pm_open_ports`、`pm_emit_info` 等），
+   参数经 `PANEL_PARAM_<KEY大写>` 环境变量读取，边界显式校验、幂等可重复执行。
+2. 在 `catalog.json` 的 `apps` 追加登记（`kind: "script"`，`script` 填本分支 raw 直链，
+   `params` 与脚本内 `PANEL_PARAM_*` 一一对应）。
+3. 运行 `node tools/render.mjs --bump`（内嵌公共库 + 同步 `script_sha256` + 自动递增版本），
+   再跑 `python3 .ci/gate.py && python3 .ci/distro_smoke.py` 自测 → `git push origin jiaoben`。
 
-> 改已有脚本时**必须同步更新 `catalog.json` 里的 `script_sha256`**：清单不变时面板判定无变化，
-> 复用旧快照字节，脚本修复不会落地（只能靠人肉点商店「刷新」）。
+> 改已有脚本只需改业务部分后跑 `node tools/render.mjs --bump`：它会同步 `script_sha256`
+> 并递增 `version`，确保面板自动刷新判定清单变化并强制重下脚本。切勿手工编辑脚本内的公共库块。
 
 ## 当前应用一览
 
+### 脚本应用（27 个 kind=script，均已内嵌跨发行版公共库）
+
 | key | 功能 | 参数 |
 |---|---|---|
-| ddns-go-native | 多服务商动态域名解析（native·网页配置） | web_port, interval |
-| disk-mount | 硬盘挂载与持久化（UUID + nofail；已有文件系统直接挂载，无已知文件系统的盘需显式授权 format=1 才格式化；工具需预先安装，脚本不自动装包） | disk, mount_point, fs_type, options, format |
-| bind-dns-panel | BIND DNS 运维面板（官方安装器部署，装后回显登录信息） | port, admin_pass |
-| java-env | Java 运行环境 OpenJDK（清华 Temurin 优先 → 华为云回退 → adoptium 官方直连兜底，全来源 SHA256 校验，多大版本共存） | java_major, set_default |
-| java-env-manage | Java 环境管理（列出/切换默认/卸载托管 JDK） | action, java_major |
-| pmail | PMail 轻量邮件服务器（Go 单二进制 + Web 引导配置，DKIM/SPF/自动证书，镜像下载 + SHA256 校验） | web_port |
-| iredmail | iRedMail 完整邮件套件（安装前强制环境检测：发行版/FQDN/冲突组件/端口/内存磁盘，不满足提示先准备环境再装） | mail_domain, admin_pass, webmail |
-| gitbucket | GitBucket 轻量 Git 平台（war 包 + systemd 托管，需 Java 17+，不自动装 JVM，需先装 java-env 并选 17+） | port（1024-65535）, java_xmx |
-| gitea | Gitea 自托管 Git 服务（专用用户 git 运行、内置 SSH 服务不占 22、app.ini 独立路径幂等改写） | domain, http_port, ssh_port |
-| gitlab-ce | GitLab CE 代码托管平台（TUNA apt 源 + 官方 keyring 校验 InRelease 签名，external_url 幂等可改） | external_url |
-| gogs | Gogs 轻量自托管 Git 服务（专用用户 git 运行、/etc/gogs/conf/app.ini 独立路径幂等改写） | domain, http_port |
-| forgejo | Forgejo 自托管 Git 服务（无国内镜像，直连官方 + 写死 SHA256 强校验；专用用户 git 运行，重跑按参数幂等改写 app.ini——四把预生成密钥原样保留并做改写前后自检，改端口先做占用预检，配置有变化才重启并放行新端口防火墙；账号已存在不重建，传 admin_pass 即重置管理员口令） | web_port, ssh_port, domain, admin_user, admin_pass |
-| onedev | OneDev 自托管 Git 服务（滚动 latest 无版本化 URL，直连 code.onedev.io + 同源 sidecar 摘要现取现比强校验；包内 vendor systemd 单元 onedev.server、专用用户 onedev 运行；不自动装 JVM（需 Java 17+）；幂等：同参二跑短路、改参只就地改写 conf 并按需重启；不预置管理员口令，首访向导创建） | web_port, ssh_port, max_memory_percent |
+| bind-dns-panel | BIND DNS 运维面板（跨发行版 Node.js 运行时部署，装后回显登录信息） | port, admin_pass |
+| java-env | Java 运行环境（Temurin JDK 8-25 安装到 /opt/java 多版本共存，官方新版接口获取元数据与 SHA256，海外纯官方、国内 TUNA 优先回退官方） | java_major, set_default |
+| java-env-manage | Java 环境管理（列出 /opt/java 与系统 JDK、切换默认 java、卸载并自动回退版本） | action, java_major |
+| pmail | PMail 轻量邮件服务器（Go 单二进制跨发行版部署，官方 Release + SHA256 校验，Web 引导建管理员） | web_port |
+| iredmail | iRedMail 完整邮件套件（上游矩阵：Debian 12/13、Ubuntu 22.04/24.04 等、EL 9/10；装前强制环境检测） | mail_domain, admin_pass, webmail |
+| gitlab-ce | GitLab CE 代码托管（Debian/Ubuntu 与 EL 8-10 官方包源优先，其余系统 Docker 官方镜像 + systemd 托管兜底） | external_url |
+| gitbucket | GitBucket 轻量 Git 平台（war 包 + systemd，自动检测/安装 JDK 17+，适配多包管理器） | port, java_xmx |
+| gitea | Gitea 自托管 Git 服务（官方多架构二进制 + 专用 git 用户 + systemd，app.ini 幂等改写） | domain, http_port, ssh_port |
+| gogs | Gogs 轻量自托管 Git 服务（官方多架构二进制 + 专用用户 + systemd） | domain, http_port |
+| forgejo | Forgejo 自托管 Git 服务（官方多架构二进制 + 分架构 SHA256 强校验 + 密钥保留幂等改写） | web_port, ssh_port, domain, admin_user, admin_pass |
+| onedev | OneDev 自托管 Git 服务（官方包 + sidecar 摘要校验，自动准备 JDK 17+，systemd 托管） | web_port, ssh_port, max_memory_percent |
+| devbbs | DevBBS 开发者论坛容器版（自动安装跨发行版 Docker，支持内置/外接 MySQL 与幂等重建） | action, port, image_tag, db_mode, db_host, db_port, db_user, db_password, db_name, admin_username, admin_password, site_name, mysql_port, purge_data |
+| devbbs-bin | DevBBS 开发者论坛二进制版（无 Docker、systemd 托管、发布包哈希校验） | action, port, bbs_version, db_host, db_port, db_user, db_password, db_name, admin_username, admin_password, site_name, purge_data |
+| devbbs-custom | DevBBS 定制款容器版（品牌图标/主色初始化免向导，跨发行版 Docker） | action, site_name, brand_icon, brand_color, port, image_tag, db_mode, db_host, db_port, db_user, db_password, db_name, admin_username, admin_password, mysql_port, purge_data |
+| devbbs-bin-custom | DevBBS 定制款二进制版（品牌定制免向导，无 Docker、systemd 托管） | action, site_name, brand_icon, brand_color, port, bbs_version, db_host, db_port, db_user, db_password, db_name, admin_username, admin_password, purge_data |
 
 **商店补全批次（2026-12-16，33 个）**：
 
@@ -83,13 +97,10 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | woodpecker | Woodpecker CI（server+agent 容器，挂 docker.sock 构建） | port, host, agent_secret |
 | nextcloud | Nextcloud 私有云盘（容器，内置 MariaDB，预置管理员） | port, admin_user, admin_pass, db_pass, domain |
 | cloudreve | Cloudreve 云盘（容器，初始密码见日志） | port |
-| typecho | Typecho 博客源码部署（官方 zip 固定 SHA256；需自备 PHP + MySQL，配合网站管理建 PHP 站点） | install_dir, typecho_version |
 | syncthing | Syncthing 文件同步 v2（native，GUI 默认无密码建议反代） | gui_port |
 | filebrowser | FileBrowser 文件管理（native，默认 admin 请立即改密；root 限定开放目录） | port, root |
 | navidrome | Navidrome 音乐流媒体（native，音乐放安装目录 music/） | port |
 | meilisearch | Meilisearch 全文搜索（native，master_key ≥16 位） | port, master_key |
-| tailscale | Tailscale 异地组网（官方安装器；装后终端执行 tailscale up 登录） | up_args |
-| headscale | Headscale 自建 Tailscale 控制面（v0.29.8，官方示例配置按参数改写，幂等） | server_url, port |
 | mosquitto | Mosquitto MQTT（容器，启动自动生成密码文件，密码仅字母数字） | mqtt_port, mqtt_user, mqtt_pass |
 | emqx | EMQX MQTT（容器 v5，Dashboard 密码经参数预设） | mqtt_port, dashboard_port, dashboard_pass |
 | registry | Docker 官方 registry:2 私有镜像仓库（HTTP，客户端配 insecure-registries） | port |
@@ -105,8 +116,6 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | redis-commander | Redis Commander Web 管理台（默认连 172.17.0.1:6379，可配管理台账号） | port, redis_host, redis_port, redis_pass, web_user, web_pass |
 | mongo-express | Mongo Express MongoDB 管理台（默认连 172.17.0.1:27017） | port, mongo_url, mongo_user, mongo_pass, web_user, web_pass |
 | librespeed | LibreSpeed 自托管测速页（无认证，建议内网） | port |
-| netdata | Netdata 全栈监控（官方 kickstart，已装跳过；装后 :19999） | channel, claim_token |
-| restic | Restic 加密备份工具（官方 .bz2 二进制镜像轮试 + 版本校验，配合计划任务） | restic_version, install_path |
 
 **商店补全批次二（2026-12-16，39 个）**：
 
@@ -146,11 +155,6 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | drawio | Draw.io 在线画图（无状态） | port |
 | ntfy | NTFY 自托管推送通知（curl 即发通知，公网需加鉴权） | port |
 | hugo | Hugo extended v0.172.3 静态站点生成器（tool 形态不驻留；产物配网站管理静态站点） | — |
-| rclone | Rclone 云存储同步（官方 install.sh，升级=重跑 upgrade=1） | upgrade |
-| swap | Swap 一键创建/扩容（fstab 持久化，已有足够 swap 跳过） | swap_gb |
-| bbr | TCP BBR + fq 一键开启（内核不支持时明确报错不改配置） | — |
-| k3s | K3s 轻量 Kubernetes 单节点（官方安装器，kubeconfig 见 /etc/rancher/k3s） | channel |
-| zerotier | ZeroTier 异地组网（官方脚本 + join 指定网络） | network_id |
 
 **商店补全批次三（2026-12-16，15 个）**：
 
@@ -197,5 +201,3 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | lazydocker | Lazydocker 容器 TUI（native tool，终端直用） | — |
 | etcd | etcd 分布式 KV（native，无鉴权仅内网） | port, advertised_host |
 | croc | Croc 自建传输中继（native，croc --relay 服务器IP:端口） | port |
-| netbird | NetBird 组网（官方安装器 + setup key 免浏览器注册） | setup_key |
-| btop | Btop 资源监视器（官方 .tbz 镜像轮试，升级=重跑 upgrade=1） | upgrade |
