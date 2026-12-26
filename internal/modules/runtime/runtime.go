@@ -25,6 +25,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"cnb.cool/hanyuxin/panel/internal/aptrepo"
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/dl"
@@ -1487,14 +1488,30 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	var cmds []string
 	var unit string
 	var pkgs []string
-	cmds = append(cmds, "systemctl stop unattended-upgrades || true")
+	var aptExtraLists []string
+	var aptPinRelease string
+	baseOpt := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror, LockTimeout: 600}
 	switch osID {
 	case "ubuntu":
+		// 直接写 signed-by 源并隔离预检：避免 add-apt-repository 生成 deb822 .sources 或触发全局 apt update
+		if codename == "" {
+			codename = shellOut("lsb_release -cs")
+		}
+		if codename == "" {
+			return nil, fmt.Errorf("无法识别 Ubuntu 发行版代号")
+		}
+		ondrejList := "/etc/apt/sources.list.d/ondrej-php.list"
+		line := `deb [signed-by=/usr/share/keyrings/ondrej-php.gpg] https://ppa.launchpadcontent.net/ondrej/php/ubuntu ` + codename + ` main`
+		vo := aptrepo.Options{ExtraLines: []string{line}, SkipBaseOS: true}
+		verify := `echo "` + line + `" > ` + ondrejList + ` && ( ` + vo.UpdateShell() + ` ) || { rm -f ` + ondrejList + `; echo "Ondrej PHP PPA 源更新失败" >&2; exit 1; }`
 		cmds = append(cmds,
-			"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y software-properties-common || true",
-			"add-apt-repository ppa:ondrej/php -y",
-			"apt-get -o DPkg::Lock::Timeout=600 update",
+			baseOpt.InstallShell([]string{"ca-certificates", "gnupg", "curl"}, false),
+			aptrepo.KeyDownloadShell("/usr/share/keyrings/ondrej-php.gpg", "14AA40EC0831756756D7F66C4F4EA0AAE5267A6C",
+				"https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x14aa40ec0831756756d7f66c4f4ea0aae5267a6c"),
+			verify,
 		)
+		aptExtraLists = []string{ondrejList}
+		aptPinRelease = "o=LP-PPA-ondrej-php"
 		pkgs = []string{"php" + version + "-fpm", "php" + version + "-mysql", "php" + version + "-curl", "php" + version + "-gd", "php" + version + "-xml", "php" + version + "-mbstring"}
 		unit = "php" + version + "-fpm"
 	case "debian":
@@ -1504,16 +1521,28 @@ func (m *Module) installPHP(version string) ([]string, error) {
 		if codename == "" {
 			return nil, fmt.Errorf("无法识别 Debian 发行版代号")
 		}
-		// packages.sury.org 在国内服务器常解析失败（污染/上游故障），curl+apt 都要访问，
-		// DoH 兜底钉 /etc/hosts 是唯一同时覆盖两者的通道
+		// 国内优先走 USTC Sury 镜像（同签名密钥），packages.sury.org 官方源兜底并保留 DoH hosts 钉扎兜底 DNS 污染
 		ensureHostsPin("packages.sury.org")
+		suryList := "/etc/apt/sources.list.d/sury-php.list"
+		var verifyParts []string
+		verifyParts = append(verifyParts, `ok=0`)
+		for _, base := range []string{"https://mirrors.ustc.edu.cn/sury/php", "https://packages.sury.org/php"} {
+			line := `deb [signed-by=/usr/share/keyrings/sury-php.gpg] ` + base + ` ` + codename + ` main`
+			vo := aptrepo.Options{ExtraLines: []string{line}, SkipBaseOS: true}
+			verifyParts = append(verifyParts,
+				`if [ $ok -eq 0 ]; then echo "`+line+`" > `+suryList+` && ( `+vo.UpdateShell()+` ) && ok=1; fi`)
+		}
+		verifyParts = append(verifyParts,
+			`if [ $ok -ne 1 ]; then rm -f `+suryList+`; echo "Sury PHP 镜像与官方源均更新失败" >&2; exit 1; fi`)
 		cmds = append(cmds,
-			// 锁等待 600s ≤ 仓库配置 RunShell 15min：撞上其他 apt（unattended-upgrades 等）时等待而非立刻失败
-			"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y gnupg curl ca-certificates",
-			"curl -fsSL https://packages.sury.org/php/apt.gpg -o /usr/share/keyrings/sury-php.gpg",
-			"echo \"deb [signed-by=/usr/share/keyrings/sury-php.gpg] https://packages.sury.org/php/ "+codename+" main\" > /etc/apt/sources.list.d/sury-php.list",
-			"apt-get -o DPkg::Lock::Timeout=600 update",
+			baseOpt.InstallShell([]string{"gnupg", "curl", "ca-certificates"}, false),
+			aptrepo.KeyDownloadShell("/usr/share/keyrings/sury-php.gpg", "15058500A0235D97F5D10063B188E2B695BD4743",
+				"https://mirrors.ustc.edu.cn/sury/php/apt.gpg",
+				"https://packages.sury.org/php/apt.gpg"),
+			strings.Join(verifyParts, "\n"),
 		)
+		aptExtraLists = []string{suryList}
+		aptPinRelease = "o=deb.sury.org"
 		pkgs = []string{"php" + version + "-fpm", "php" + version + "-mysql", "php" + version + "-curl", "php" + version + "-gd", "php" + version + "-xml", "php" + version + "-mbstring"}
 		unit = "php" + version + "-fpm"
 	case "centos", "rocky", "almalinux", "rhel", "ol", "fedora":
@@ -1531,25 +1560,22 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("暂不支持发行版 %s 的 PHP 仓库安装", osID)
 	}
-	// N3：包安装不经 shell——版本号校验后包名仍是受控串，但参数数组执行彻底消除拼接面
-	var installName string
-	var installArgs []string
-	if osID == "ubuntu" || osID == "debian" {
-		installName = "env"
-		installArgs = []string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=1800", "install", "-y"}
-	} else {
-		installName = "dnf"
-		installArgs = []string{"install", "-y"}
-	}
-	installArgs = append(installArgs, pkgs...)
-	// 逐条执行仓库配置命令（PPA/sury/Remi + 更新索引），失败即中止并带回显输出
+	// 逐条执行仓库配置命令（PPA/sury/Remi），失败即中止并带回显输出
 	for _, cmd := range cmds {
-		out, code, err := execx.RunShell("runtime:php", 15*time.Minute, cmd)
-		if err != nil || code != 0 {
-			return nil, fmt.Errorf("仓库配置失败(exit %d): %s\n%s", code, cmd, tailOf(out))
+		if out, code, err := execx.RunShell("runtime:php", 15*time.Minute, cmd); err != nil || code != 0 {
+			return nil, fmt.Errorf("仓库配置失败(exit %d): %s", code, tailOf(out))
 		}
 	}
-	if out, code, err := execx.Run("runtime:php", 30*time.Minute, installName, installArgs...); err != nil {
+	if osID == "ubuntu" || osID == "debian" {
+		// 隔离 sourcelist 更新+安装：仅系统基础源 + 本次 PHP 源，残留失效第三方仓库不影响 PHP 安装
+		aptOpt := baseOpt
+		aptOpt.ExtraLists = aptExtraLists
+		aptOpt.PinRelease = aptPinRelease
+		aptOpt.LockTimeout = 1800
+		if out, code, err := execx.RunShell("runtime:php", 30*time.Minute, aptOpt.InstallShell(pkgs, false)); err != nil {
+			return nil, fmt.Errorf("php%s-fpm 安装失败(exit %d): %s", version, code, tailOf(out))
+		}
+	} else if out, code, err := execx.Run("runtime:php", 30*time.Minute, "dnf", append([]string{"install", "-y"}, pkgs...)...); err != nil {
 		return nil, fmt.Errorf("php%s-fpm 安装失败(exit %d): %s", version, code, tailOf(out))
 	}
 	if _, code, err := execx.Run("runtime", 60*time.Second, "systemctl", "enable", "--now", unit); err != nil {
@@ -1559,7 +1585,6 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	if stateOut, _, _ := execx.Run("runtime", 10*time.Second, "systemctl", "is-active", unit); strings.TrimSpace(stateOut) != "active" {
 		return nil, fmt.Errorf("php%s-fpm 未进入 active 状态，请检查 journalctl -u %s", version, unit)
 	}
-	_, _, _ = execx.Run("runtime", 30*time.Second, "systemctl", "start", "unattended-upgrades")
 	applyFPMLightweight(unit)
 	if err := ensureComposer(); err != nil {
 		slog.Warn("Composer 自动安装失败（不影响 PHP 使用）", "err", err)

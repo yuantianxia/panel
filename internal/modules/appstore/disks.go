@@ -74,9 +74,11 @@ type diskMountRecord struct {
 type diskManager struct {
 	run       func(string, ...string) (string, int, error)
 	readDir   func(string) ([]os.DirEntry, error)
+	blockRdev func(string) (uint64, error)
 	fstabPath string
 	sysRoot   string
 	swapPath  string
+	procRoot  string
 }
 
 func newDiskManager() *diskManager {
@@ -88,8 +90,8 @@ func newDiskManager() *diskManager {
 			}
 			return out, code, nil
 		},
-		readDir:   os.ReadDir,
-		fstabPath: "/etc/fstab", sysRoot: "/sys/dev/block", swapPath: "/proc/swaps",
+		readDir: os.ReadDir, blockRdev: pathBlockRdev,
+		fstabPath: "/etc/fstab", sysRoot: "/sys/dev/block", swapPath: "/proc/swaps", procRoot: "/proc",
 	}
 }
 
@@ -314,6 +316,60 @@ func (m *diskManager) mountedAs(device diskDevice, target string) bool {
 	return err == nil && len(records) == 1 && records[0].Number == device.MajorMinor && records[0].Target == target && records[0].Type == device.Filesystem
 }
 
+func linuxDevMajor(rdev uint64) uint64 {
+	return ((rdev & 0x00000000000fff00) >> 8) | ((rdev & 0xfffff00000000000) >> 32)
+}
+
+func linuxDevMinor(rdev uint64) uint64 {
+	return (rdev & 0xff) | ((rdev & 0x00000ffffff00000) >> 12)
+}
+
+func (m *diskManager) deviceUsers(device diskDevice) ([]string, error) {
+	majorText, minorText, ok := strings.Cut(device.MajorMinor, ":")
+	major, majorErr := strconv.ParseUint(majorText, 10, 64)
+	minor, minorErr := strconv.ParseUint(minorText, 10, 64)
+	if !ok || majorErr != nil || minorErr != nil {
+		return nil, fmt.Errorf("设备号无效：%s", device.MajorMinor)
+	}
+	procs, err := m.readDir(m.procRoot)
+	if err != nil {
+		return nil, fmt.Errorf("读取进程目录失败：%w", err)
+	}
+	self := strconv.Itoa(os.Getpid())
+	users := []string{}
+	for _, entry := range procs {
+		pid := entry.Name()
+		if !entry.IsDir() || pid == self {
+			continue
+		}
+		if _, err := strconv.Atoi(pid); err != nil {
+			continue
+		}
+		fdDir := filepath.Join(m.procRoot, pid, "fd")
+		fds, err := m.readDir(fdDir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("核验进程 %s 句柄失败：%w", pid, err)
+		}
+		for _, fd := range fds {
+			rdev, err := m.blockRdev(filepath.Join(fdDir, fd.Name()))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("核验进程 %s 句柄失败：%w", pid, err)
+			}
+			if rdev != 0 && linuxDevMajor(rdev) == major && linuxDevMinor(rdev) == minor {
+				users = append(users, pid)
+				break
+			}
+		}
+	}
+	return users, nil
+}
+
 func writeDiskConfig(path string, raw []byte, mode os.FileMode) (string, error) {
 	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".clupanel-*")
 	if err != nil {
@@ -428,10 +484,16 @@ func (m *diskManager) mount(req diskMountRequest) (backup string, err error) {
 			return "", fmt.Errorf("无法备份 fstab：%w", err)
 		}
 	}
-	// psmisc fuser does not accept "--"; the device is already a validated /dev path.
-	busy, code, busyErr := m.run("fuser", device.Name)
-	if busyErr == nil || code != 1 || strings.TrimSpace(busy) != "" {
-		return backup, fmt.Errorf("设备正在使用或无法核验进程占用状态，未挂载")
+	users, probeErr := m.deviceUsers(device)
+	if probeErr != nil {
+		return backup, fmt.Errorf("无法核验进程占用状态：%v，未挂载", probeErr)
+	}
+	if len(users) > 0 {
+		shown := users
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		return backup, fmt.Errorf("设备正被进程占用（PID：%s），未挂载", strings.Join(shown, ", "))
 	}
 	latest, err := m.collect()
 	if err != nil {
@@ -453,8 +515,16 @@ func (m *diskManager) mount(req diskMountRequest) (backup string, err error) {
 		return backup, fmt.Errorf("挂载目录已变化或不再为空，未挂载")
 	}
 	out, code, probeErr := m.run("findmnt", "--json", "--mountpoint", req.Target, "--output", "SOURCE,TARGET,FSTYPE")
-	if probeErr == nil || code != 1 || strings.TrimSpace(out) != "" {
+	if code != 1 {
+		if probeErr != nil {
+			return backup, fmt.Errorf("挂载目录已被使用或无法核验：%v", probeErr)
+		}
 		return backup, fmt.Errorf("挂载目录已被使用或无法核验，未挂载")
+	}
+	if strings.TrimSpace(out) != "" {
+		if records, parseErr := parseDiskMounts(out); parseErr != nil || len(records) != 0 {
+			return backup, fmt.Errorf("挂载目录已被使用或无法核验，未挂载")
+		}
 	}
 	if _, _, err = m.run("mount", "--source", device.Name, "--target", req.Target, "--types", device.Filesystem, "--options", options); err != nil {
 		if m.mountedAs(device, req.Target) {

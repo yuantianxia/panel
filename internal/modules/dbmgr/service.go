@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"cnb.cool/hanyuxin/panel/internal/aptrepo"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
@@ -23,8 +24,9 @@ func (m *Module) installMariaDB(c *gin.Context) {
 	var code int
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c",
-			"DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server && systemctl enable --now mariadb")
+		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
+		script := "( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && systemctl enable --now mariadb"
+		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c",
 			"dnf install -y mariadb-server && systemctl enable --now mariadb")
@@ -62,22 +64,43 @@ func (m *Module) installMySQL(c *gin.Context) {
 		if isDebian {
 			// DATA-02：默认安装只面向确认无冲突实例的新环境——检测到已有
 			// MariaDB/MySQL 服务或非空数据目录时拒绝隐式转换，防止静默删库。
+			aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
+			keyShell := aptrepo.KeyDownloadShell("/usr/share/keyrings/mysql.gpg",
+				"BCA43417C3B485DD128EC6D4B7B3B788A8D3785C", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")
+			mysqlList := "/etc/apt/sources.list.d/mysql.list"
+			var repoSteps []string
+			repoSteps = append(repoSteps, "cn=$(. /etc/os-release && echo $VERSION_CODENAME); ok=0")
+			for _, base := range []string{"https://mirrors.tuna.tsinghua.edu.cn/mysql/apt/debian", "https://repo.mysql.com/apt/debian"} {
+				line := `deb [signed-by=/usr/share/keyrings/mysql.gpg] ` + base + ` $cn mysql-8.4-lts`
+				vo := aptrepo.Options{ExtraLists: []string{mysqlList}, SkipBaseOS: true}
+				repoSteps = append(repoSteps,
+					`if [ $ok -eq 0 ]; then echo "`+line+`" > `+mysqlList+` && ( `+vo.UpdateShell()+` ) && ok=1; fi`)
+			}
+			repoSteps = append(repoSteps, `if [ $ok -ne 1 ]; then rm -f `+mysqlList+`; echo "MySQL 官方仓库/镜像更新失败" >&2; exit 1; fi`)
+			instOpt := aptBase
+			instOpt.ExtraLists = []string{mysqlList}
+			instOpt.PinRelease = "o=MySQL"
+			steps := []string{
+				aptBase.InstallShell([]string{"gnupg", "ca-certificates", "curl", "lsb-release"}, false),
+				keyShell,
+				strings.Join(repoSteps, "\n"),
+				instOpt.InstallShell([]string{"mysql-community-server", "mysql-community-client"}, false),
+			}
+			wrapped := make([]string, 0, len(steps))
+			for _, st := range steps {
+				wrapped = append(wrapped, "( "+st+" )")
+			}
 			script := `set -e; ` +
 				`if dpkg -l 2>/dev/null | grep -qE 'ii +(mariadb-server|mysql-server|mysql-community-server)'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
 				`if [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then echo DATA_DIR_NOT_EMPTY; exit 3; fi; ` +
 				`systemctl stop mariadb mysql 2>/dev/null || true; ` +
-				`rm -rf /var/lib/mysql; ` +
-				`rm -f /etc/apt/sources.list.d/mysql.list; ` +
-				`apt-get update -qq; ` +
-				`DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnupg lsb-release wget ca-certificates; ` +
-				`echo "deb [trusted=yes] https://repo.mysql.com/apt/debian $(lsb_release -sc) mysql-innovation mysql-tools" > /etc/apt/sources.list.d/mysql.list; ` +
-				`apt-get update -qq; ` +
-				`DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mysql-community-server; ` +
-				`systemctl enable --now mysql`
+				`rm -rf /var/lib/mysql; ` + "\n" +
+				strings.Join(wrapped, "\n") + "\nsystemctl enable --now mysql"
 			out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
 		} else {
-			out, code, err = execx.Run("db", 900*time.Second, "sh", "-c",
-				"DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mysql-server && systemctl enable --now mysql")
+			aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
+			script := "( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && systemctl enable --now mysql"
+			out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
 		}
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", "dnf install -y mysql-server && systemctl enable --now mysqld")
@@ -109,8 +132,9 @@ func (m *Module) installPostgres(c *gin.Context) {
 	var code int
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c",
-			"DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql postgresql-contrib && systemctl enable --now postgresql")
+		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
+		script := "( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && systemctl enable --now postgresql"
+		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c",
 			"dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && systemctl enable --now postgresql")

@@ -32,6 +32,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"cnb.cool/hanyuxin/panel/internal/aptrepo"
 	"cnb.cool/hanyuxin/panel/internal/archive"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/dl"
@@ -1025,10 +1026,13 @@ volumes:
 				return nil, []string{"nginx"}, nil, "nginx", "nginx.org 官方源", nil
 			}
 			if nginxRe.MatchString(ver) {
-				if srcID != "" && srcID != "auto" && srcID != "official" {
+				if srcID != "" && srcID != "auto" && srcID != "official" && srcID != "off" {
 					return nil, nil, nil, "", "", fmt.Errorf("Nginx 指定版本来自 nginx.org 官方源，请选择官方源")
 				}
+				nginxPoolEntries()
+				nginxPoolCache.mu.Lock()
 				entry := nginxPoolCache.byVer[ver]
+				nginxPoolCache.mu.Unlock()
 				if entry == "" {
 					return nil, nil, nil, "", "", fmt.Errorf("nginx %s 在 nginx.org 仓库中不存在（当前发行版/架构）", ver)
 				}
@@ -1041,19 +1045,22 @@ volumes:
 					distroPath = "debian"
 				}
 				deb := "/tmp/clupanel-nginx-" + ver + ".deb"
-				// 下载候选：USTC 镜像优先，官方 nginx.org 回退（curl 逐候选，成功即停）
+				// 先完整下载到临时 .part 再改名，全部候选失败时不触碰系统已装 nginx。
 				urls := nginxPoolBaseCandidates(distroPath, branch)
 				dl := "false"
 				for _, u := range urls {
-					dl += fmt.Sprintf(" || curl -fSL --retry 3 --connect-timeout 30 -o %s %s", deb, u+fname)
+					dl += fmt.Sprintf(" || curl -fSL --retry 3 --connect-timeout 20 --max-time 300 -o %s.part %s", deb, u+fname)
 				}
+				dl += " && mv " + deb + ".part " + deb + "; rm -f " + deb + ".part"
+				aptOpt := pkgBaseOptions(srcID)
+				debInstall := aptOpt.InstallShell([]string{deb}, true)
 				pre = []string{
+					aptOpt.InstallShell([]string{"curl", "ca-certificates"}, false),
 					dl,
-					"systemctl stop nginx 2>/dev/null || true",
-					"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y nginx nginx-common nginx-core 2>/dev/null || true",
-					"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y " + deb,
+					debInstall,
 				}
-				pkgs = []string{"nginx"}
+				// pkgs 为空表示精确 deb 已在 pre 安装完成，installPackage 跳过通用 apt install 避免覆盖指定版本。
+				pkgs = nil
 				unit = "nginx"
 				post = []string{"rm -f " + deb}
 				note = "nginx.org " + ver
@@ -1062,37 +1069,41 @@ volumes:
 				}
 				return pre, pkgs, post, unit, note, nil
 			}
-			repo := "http://nginx.org/packages"
-			if ver == "mainline" {
-				repo += "/mainline"
+			if ver != "mainline" {
+				return nil, nil, nil, "", "", fmt.Errorf("不支持的 Nginx 版本: %s", ver)
 			}
-			pre = []string{
-				"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y curl gnupg2 ca-certificates",
-				"curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --dearmor --yes -o /usr/share/keyrings/nginx_signing.key",
-				`os=$(. /etc/os-release && echo $ID); codename=$(. /etc/os-release && echo $VERSION_CODENAME); echo "deb [signed-by=/usr/share/keyrings/nginx_signing.key] ` + repo + `/$os $codename nginx" > /etc/apt/sources.list.d/nginx-org.list`,
+			osID, cn := osRelease()
+			if cn == "" {
+				return nil, nil, nil, "", "", fmt.Errorf("无法识别发行版代号")
 			}
+			if osID != "ubuntu" {
+				osID = "debian"
+			}
+			baseOpt := pkgBaseOptions(srcID)
+			toolShell := baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false)
+			keyShell := aptrepo.KeyDownloadShell("/usr/share/keyrings/nginx_signing.gpg", "8540A6F18833A80E9C1653A42FD21310B49F6B46",
+				"https://nginx.org/keys/nginx_signing.key")
+			lines := []string{}
+			for _, cand := range nginxRepoCandidates(srcID) {
+				lines = append(lines, fmt.Sprintf("deb [signed-by=/usr/share/keyrings/nginx_signing.gpg] %s/mainline/%s %s nginx", cand, osID, cn))
+			}
+			pre = []string{toolShell, keyShell, repoLinesVerifyShell(nginxListPath, lines, "nginx.org 仓库")}
 			pkgs = []string{"nginx"}
 			unit = "nginx"
-			note = "nginx.org 官方源（各镜像站未收录 nginx.org 仓库）"
+			note = "nginx.org 主线源（镜像优先自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 	},
 	{
-		Key: "mysql", Name: "MySQL", DefaultVersion: "distro", Desc: "关系型数据库（8/9 系 apt 官方仓库；5.5/5.6/5.7 走 Docker 官方镜像）", Kind: "package",
+		Key: "mysql", Name: "MySQL", DefaultVersion: "distro", Desc: "关系型数据库（8/9 系官方仓库走镜像自动回退；5.5/5.6/5.7 走 Docker 官方镜像）", Kind: "package",
 		Params: []Param{
 			{Key: "port", Label: "宿主机端口（5.x 容器方式使用）", Def: "3306"},
 			{Key: "root_pass", Label: "root 密码（5.x 容器方式使用）", Def: ""},
 		},
 		Pkg: func(distro string) ([]string, string, error) {
 			if distro == "apt" {
-				// Debian/Ubuntu 各版本的 MySQL 包名不同：按可用性探测（Ubuntu mysql-server；Debian trixie mysql-innovation；无候选则提示改用 MariaDB）
-				out, _, err := execx.Run("appstore", 60*time.Second, "sh", "-c",
-					"for c in mysql-server mysql-innovation; do if apt-cache show $c >/dev/null 2>&1; then echo $c; break; fi; done")
-				cand := strings.TrimSpace(out)
-				if err != nil || cand == "" {
-					return nil, "", fmt.Errorf("当前发行版的系统源未提供 MySQL 包（Debian 系多仅提供 MariaDB，请使用 MariaDB 应用或选择官方仓库版本）")
-				}
-				return []string{cand}, "mysql", nil
+				// Debian 系统源仅提供 MariaDB；默认安装由 installPackage 路由到官方仓库 8.4 LTS。
+				return []string{"mysql-server"}, "mysql", nil
 			}
 			return []string{"mysql-server"}, "mysqld", nil
 		},
@@ -1100,32 +1111,29 @@ volumes:
 			if distro != "apt" {
 				return nil, nil, nil, "", "", fmt.Errorf("MySQL 官方仓库版本当前仅支持 apt 系发行版；dnf/yum 系请使用发行版源版本（distro）")
 			}
-			_, comps := mysqlRepoVersions()
+			if !versionTokenRe.MatchString(ver) {
+				return nil, nil, nil, "", "", fmt.Errorf("MySQL 版本号非法: %s", ver)
+			}
+			comps := mysqlComponentsForVersion(ver)
 			if len(comps) == 0 {
-				return nil, nil, nil, "", "", fmt.Errorf("repo.mysql.com 组件探测失败（请稍后重试或使用系统源版本）")
+				return nil, nil, nil, "", "", fmt.Errorf("MySQL 官方仓库组件探测失败（请稍后重试）")
 			}
-			comp := "官方仓库"
-			for _, v := range mysqlRepoCache.versions {
-				if v.Version == ver {
-					comp = v.Note
-					break
-				}
+			pre, err = mysqlRepoPre(comps, srcID)
+			if err != nil {
+				return nil, nil, nil, "", "", err
 			}
-			pre = []string{
-				"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y curl ca-certificates gnupg",
-				"curl -fsSL https://repo.mysql.com/RPM-GPG-KEY-mysql-2023 | gpg --dearmor --yes -o /usr/share/keyrings/mysql.gpg",
-				`. /etc/os-release && cn=$VERSION_CODENAME && echo "deb [signed-by=/usr/share/keyrings/mysql.gpg] https://repo.mysql.com/apt/debian $cn ` + strings.Join(comps, " ") + `" > /etc/apt/sources.list.d/mysql-org.list`,
-				"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update",
-				// madison 固定串匹配所选版本，逐包 pin 安装（server/client 同版本）
-				fmt.Sprintf(`v=$(apt-cache madison mysql-community-server | awk '{print $3}' | grep -F '%s' | head -1); [ -n "$v" ] || { echo "repo.mysql.com 上未找到 MySQL %s"; exit 1; }; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y mysql-community-server=$v mysql-community-client=$v`, ver, ver),
-			}
-			pkgs = []string{"mysql-community-server"}
+			pkgs = []string{"mysql-community-server=" + ver, "mysql-community-client=" + ver}
 			unit = "mysql"
-			note = "MySQL " + ver + "（" + comp + "）"
+			note = "MySQL " + ver + "（官方仓库，镜像优先自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 		VersionList: func() ([]AppVersion, error) {
-			out := []AppVersion{{Version: "distro", Note: "系统默认（推荐）"}}
+			osID, _ := osRelease()
+			defaultNote := "系统默认（Ubuntu mysql-server）"
+			if osID == "debian" {
+				defaultNote = "默认安装 MySQL 8.4 LTS（官方仓库走国内镜像）"
+			}
+			out := []AppVersion{{Version: "distro", Note: defaultNote}}
 			vers, _ := mysqlRepoVersions()
 			out = append(out, vers...)
 			out = append(out, mysqlArch5xVersions()...)
@@ -1136,15 +1144,9 @@ volumes:
 		Key: "mariadb", Name: "MariaDB", DefaultVersion: "distro", Desc: "关系型数据库（系统源或官方仓库多版本，走镜像站）", Kind: "package",
 		Params: []Param{},
 		VersionList: func() ([]AppVersion, error) {
-			out := []AppVersion{}
+			out := []AppVersion{{Version: "distro", Note: "系统源默认 MariaDB"}}
 			for _, v := range mariadbVersions() {
-				note := "官方仓库 · 稳定分支（镜像站）"
-				if strings.Contains(v, "rolling") {
-					note = "官方仓库 · 滚动分支（镜像站）"
-				} else if strings.Count(v, ".") >= 2 {
-					note = "官方仓库 · 指定小版本（镜像站）"
-				}
-				out = append(out, AppVersion{Version: v, Note: note})
+				out = append(out, AppVersion{Version: v, Note: mariadbVersionListNote(v)})
 			}
 			return out, nil
 		},
@@ -1168,25 +1170,25 @@ volumes:
 				note = "MariaDB " + ver + "（阿里云 yum 镜像）"
 				return pre, pkgs, post, unit, note, nil
 			}
-			repo := "https://mirrors.aliyun.com/mariadb/repo/" + ver
-			sourceNote := "阿里云镜像"
-			switch srcID {
-			case "", "auto", "aliyun":
-			case "tencent-in":
-				repo = "http://mirrors.tencentyun.com/mariadb/repo/" + ver
-				sourceNote = "腾讯云内网镜像"
-			case "official":
-				repo = "https://deb.mariadb.org/" + ver
-				sourceNote = "MariaDB 官方源"
+			osID, cn := osRelease()
+			if cn == "" {
+				return nil, nil, nil, "", "", fmt.Errorf("无法识别发行版代号")
 			}
-			pre = []string{
-				"install -d /etc/apt/keyrings",
-				"curl -fsSL https://mariadb.org/mariadb_release_signing_key.asc | gpg --dearmor --yes -o /etc/apt/keyrings/mariadb-keyring.gpg",
-				`dp=$(. /etc/os-release && echo $ID); cn=$(. /etc/os-release && echo $VERSION_CODENAME); echo "deb [signed-by=/etc/apt/keyrings/mariadb-keyring.gpg] ` + repo + `/$dp $cn main" > /etc/apt/sources.list.d/mariadb-org.list`,
+			if osID != "ubuntu" {
+				osID = "debian"
 			}
+			baseOpt := pkgBaseOptions(srcID)
+			toolShell := baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false)
+			keyShell := aptrepo.KeyDownloadShell("/etc/apt/keyrings/mariadb-keyring.gpg", "177F4010FE56CA3336300305F1656F24C74CD1D8",
+				"https://mariadb.org/mariadb_release_signing_key.asc")
+			lines := []string{}
+			for _, base := range mariadbRepoCandidates(ver, srcID) {
+				lines = append(lines, fmt.Sprintf("deb [signed-by=/etc/apt/keyrings/mariadb-keyring.gpg] %s/%s %s main", base, osID, cn))
+			}
+			pre = []string{toolShell, keyShell, repoLinesVerifyShell(mariadbListPath, lines, "MariaDB 仓库")}
 			pkgs = []string{"mariadb-server", "mariadb-client"}
 			unit = "mariadb"
-			note = "MariaDB " + ver + " → " + sourceNote
+			note = "MariaDB " + ver + "（镜像优先自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 	},
@@ -1222,30 +1224,45 @@ volumes:
 			if full == "" {
 				return nil, nil, nil, "", "", fmt.Errorf("Redis %s 在 packages.redis.io 仓库中不存在（当前发行版/架构）", ver)
 			}
-			pre = []string{
-				"curl -fsSL https://packages.redis.io/gpg | gpg --dearmor --yes -o /usr/share/keyrings/redis-archive-keyring.gpg",
-				`cn=$(. /etc/os-release && echo $VERSION_CODENAME); echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $cn main" > /etc/apt/sources.list.d/redis-org.list`,
+			if !versionTokenRe.MatchString(full) {
+				return nil, nil, nil, "", "", fmt.Errorf("Redis 仓库版本号格式异常: %s", full)
 			}
-			pkgs = []string{"redis-server=" + full, "redis-tools=" + full}
+			_, cn := osRelease()
+			if cn == "" {
+				return nil, nil, nil, "", "", fmt.Errorf("无法识别发行版代号")
+			}
+			baseOpt := pkgBaseOptions(srcID)
+			// 官方已于 2026-12-16 吊销泄露旧密钥并改用 /keys/deb；同步清理本机残留的旧公钥/旧源文件。
+			cleanupOld := `for kf in /usr/share/keyrings/* /etc/apt/keyrings/* /etc/apt/trusted.gpg.d/*; do ` +
+				`if [ -f "$kf" ] && [ "$kf" != "/usr/share/keyrings/redis-archive-keyring.gpg" ] && gpg --show-keys "$kf" 2>/dev/null | grep -q ` + redisOldKeyFPR + `; then rm -f "$kf"; fi; done; ` +
+				`if [ -f /etc/apt/trusted.gpg ] && gpg --show-keys /etc/apt/trusted.gpg 2>/dev/null | grep -q ` + redisOldKeyFPR + `; then apt-key del ` + redisOldShortKeyID + ` >/dev/null 2>&1 || true; fi; ` +
+				`rm -f /etc/apt/sources.list.d/redis-org.list`
+			line := `deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb ` + cn + ` main`
+			pre = []string{
+				baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false),
+				aptrepo.KeyDownloadShell("/usr/share/keyrings/redis-archive-keyring.gpg", redisNewKeyFPR, "https://packages.redis.io/keys/deb"),
+				cleanupOld + "; " + repoLinesVerifyShell(redisListPath, []string{line}, "Redis 官方仓库"),
+			}
+			pkgs = []string{"redis=" + full, "redis-server=" + full, "redis-tools=" + full}
 			unit = "redis-server"
 			note = "Redis 官方仓库 " + ver
 			return pre, pkgs, post, unit, note, nil
 		},
 	},
 	{
-		Key: "postgresql-pkg", Name: "PostgreSQL", DefaultVersion: "distro", Desc: "关系型数据库（经系统镜像源安装）", Kind: "package",
+		Key: "postgresql-pkg", Name: "PostgreSQL", DefaultVersion: "distro", Desc: "关系型数据库（系统源或 PGDG 官方仓库，镜像自动择优）", Kind: "package",
 		Params: []Param{},
 		VersionList: func() ([]AppVersion, error) {
-			return []AppVersion{
-				{Version: "distro", Note: "发行版源"},
-				{Version: "13", Note: "PGDG"},
-				{Version: "14", Note: "PGDG"},
-				{Version: "15", Note: "PGDG"},
-				{Version: "16", Note: "PGDG"},
-				{Version: "17", Note: "PGDG"},
-				{Version: "18", Note: "PGDG 最新主线"},
-				{Version: "19", Note: "PGDG 开发版（Beta）"},
-			}, nil
+			_, cn := osRelease()
+			vers := pgdgVersions(cn)
+			out := []AppVersion{{Version: "distro", Note: "发行版源"}}
+			if len(vers) == 0 {
+				for _, n := range []string{"19", "18", "17", "16", "15", "14", "13"} {
+					vers = append(vers, AppVersion{Version: n, Note: "PGDG"})
+				}
+			}
+			out = append(out, vers...)
+			return out, nil
 		},
 		Pkg: func(distro string) ([]string, string, error) {
 			if distro == "apt" {
@@ -1255,22 +1272,26 @@ volumes:
 		},
 		PkgInstallVer: func(ver, distro, srcID string) (pre []string, pkgs []string, post []string, unit string, note string, err error) {
 			if distro == "apt" {
-				if srcID != "" && srcID != "auto" && srcID != "official" && srcID != "aliyun" && srcID != "tencent" {
-					return nil, nil, nil, "", "", fmt.Errorf("PostgreSQL 指定版本仅支持 PGDG 官方、阿里云或腾讯云源，请更换下载源")
+				if !regexp.MustCompile(`^[0-9]{2}$`).MatchString(ver) {
+					return nil, nil, nil, "", "", fmt.Errorf("PostgreSQL 大版本号非法: %s", ver)
 				}
-				repoBase := "https://apt.postgresql.org/pub/repos/apt"
-				note = "PGDG 官方源"
-				if msrc, ok := aptMirrorSource(srcID); ok && msrc.PgdgApt != "" {
-					repoBase = msrc.PgdgApt
-					note = "PGDG → " + msrc.Name
+				_, cn := osRelease()
+				if cn == "" {
+					return nil, nil, nil, "", "", fmt.Errorf("无法识别发行版代号")
+				}
+				baseOpt := pkgBaseOptions(srcID)
+				lines := []string{}
+				for _, base := range pgdgRepoCandidates(srcID) {
+					lines = append(lines, fmt.Sprintf("deb [signed-by=%s] %s %s-pgdg main", pgdgKeyringPath, base, cn))
 				}
 				pre = []string{
-					"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y curl ca-certificates gnupg",
-					"install -d /usr/share/postgresql-common/pgdg && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt-postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc",
-					`. /etc/os-release && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt-postgresql.org.asc] ` + repoBase + ` $VERSION_CODENAME-pgdg main" > /etc/apt/sources.list.d/pgdg.list`,
+					baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false),
+					pgdgKeyPre(),
+					repoLinesVerifyShell(pgdgListPath, lines, "PGDG 仓库"),
 				}
 				pkgs = []string{"postgresql-" + ver}
 				unit = "postgresql@" + ver + "-main"
+				note = "PGDG 仓库（镜像优先自动回退）"
 				return pre, pkgs, post, unit, note, nil
 			}
 			// PGDG yum 仓库：阿里云/腾讯云镜像已收录 repos/yum（含 reporpms），默认走镜像
@@ -1937,19 +1958,48 @@ func dockerStatus(c *gin.Context) {
 }
 
 func installDocker(c *gin.Context) {
-	// 官方脚本优先，被墙时回退阿里云源（deb 系）；RHEL 系直接用阿里云源
-	script := `set -eo pipefail; ` +
-		`(curl -fsSL --max-time 60 https://get.docker.com | sh) || ( ` +
-		`apt-get update -qq; ` +
-		`DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl gnupg; ` +
-		`install -m 0755 -d /etc/apt/keyrings; ` +
-		`curl -fsSL https://mirrors.aliyun.com/docker-ce/linux/debian/gpg -o /etc/apt/keyrings/docker.asc; ` +
-		`chmod a+r /etc/apt/keyrings/docker.asc; ` +
-		`echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://mirrors.aliyun.com/docker-ce/linux/debian $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list; ` +
-		`apt-get update -qq; ` +
-		`DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin ); ` +
-		`systemctl enable --now docker; ` +
-		`docker compose version`
+	// apt 系直接配置 docker-ce 仓库（阿里云镜像优先、官方回退）并使用隔离 sourcelist 更新/安装：
+	// 不走 get.docker.com 脚本（内部跑全局 apt-get update，会被残留坏源连带拖垮），也不再硬编码 arch=amd64。
+	var script string
+	if osID, cn := osRelease(); cn != "" && detectPkgManager() == "apt" {
+		if osID != "ubuntu" {
+			osID = "debian"
+		}
+		baseOpt := pkgBaseOptions("auto")
+		dockerList := "/etc/apt/sources.list.d/docker.list"
+		candidates := []string{
+			"https://mirrors.aliyun.com/docker-ce/linux/" + osID,
+			"https://download.docker.com/linux/" + osID,
+		}
+		var verifyParts []string
+		verifyParts = append(verifyParts, `arch=$(dpkg --print-architecture); ok=0`)
+		for _, c := range candidates {
+			opts := aptrepo.Options{ExtraLists: []string{dockerList}, SkipBaseOS: true}
+			linePrefix := `if [ $ok -eq 0 ]; then echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.gpg] ` + c + " " + cn + ` stable" > ` + dockerList
+			verifyParts = append(verifyParts,
+				linePrefix+` && ( `+opts.UpdateShell()+` ) && ok=1; fi`)
+		}
+		verifyParts = append(verifyParts, `if [ $ok -ne 1 ]; then rm -f `+dockerList+`; echo "docker-ce 仓库镜像与官方源均不可达" >&2; exit 1; fi`)
+		installOpt := baseOpt
+		installOpt.ExtraLists = []string{dockerList}
+		dockerPkgs := []string{"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"}
+		steps := []string{
+			baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false),
+			aptrepo.KeyDownloadShell("/etc/apt/keyrings/docker.gpg", "",
+				"https://mirrors.aliyun.com/docker-ce/linux/"+osID+"/gpg",
+				"https://download.docker.com/linux/"+osID+"/gpg"),
+			strings.Join(verifyParts, "\n"),
+			installOpt.InstallShell(dockerPkgs, false),
+		}
+		var wrapped []string
+		for _, st := range steps {
+			wrapped = append(wrapped, "( "+st+" )")
+		}
+		script = "set -e\n" + strings.Join(wrapped, "\n") +
+			"\nsystemctl enable --now docker\ndocker compose version"
+	} else {
+		script = `set -e; curl -fsSL --max-time 180 https://get.docker.com | sh; systemctl enable --now docker; docker compose version`
+	}
 	out, code, err := execx.RunShell("appstore:install-docker", 30*time.Minute, script)
 	if err != nil {
 		core.Err(c, 500, fmt.Sprintf("Docker 安装失败(exit %d): %s", code, tailOut(out)))
@@ -2173,21 +2223,9 @@ func supportedPkgSources() []string {
 	return ids
 }
 
-// aptMirrorInstallShell 构造 apt 镜像定向安装命令：临时 sources.list 指向镜像站，
-// 仅本次安装生效（-o Dir::Etc 覆盖），完成后删除，不改动系统全局源。
-// Ubuntu 与 Debian 的仓库基址与安全源布局不同，按 /etc/os-release 区分；
-// 镜像未收录 Debian 源时回退官方 Debian 源（安装仍可成功）。
+// aptMirrorInstallShell 构造隔离源 apt 安装命令：仅本次安装生效，不读取全局残留坏源。
 func aptMirrorInstallShell(msrc SoftwareSource, pkgs []string) string {
-	return "systemctl stop unattended-upgrades || true; " +
-		"os=$(. /etc/os-release && echo $ID); cn=$(. /etc/os-release && echo $VERSION_CODENAME); " +
-		"comps=\"main universe restricted multiverse\"; [ \"$os\" = debian ] && comps=\"main contrib non-free non-free-firmware\"; " +
-		"if [ \"$os\" = debian ]; then m=\"" + msrc.AptDebian + "\"; [ -z \"$m\" ] && m=\"http://deb.debian.org/debian\"; sec=\"$m-security $cn-security\"; " +
-		"else m=\"" + msrc.AptUbuntu + "\"; [ -z \"$m\" ] && m=\"http://archive.ubuntu.com/ubuntu\"; sec=\"$m $cn-security\"; fi; " +
-		"{ echo \"deb $m $cn $comps\"; echo \"deb $m $cn-updates $comps\"; echo \"deb $sec $comps\"; } > /etc/apt/sources.list.d/clupanel-mirror.list; " +
-		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/clupanel-mirror.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=600 update && " +
-		"DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=sources.list.d/clupanel-mirror.list -o Dir::Etc::sourceparts=- -o DPkg::Lock::Timeout=600 install -y " +
-		strings.Join(pkgs, " ") + "; rc=$?; rm -f /etc/apt/sources.list.d/clupanel-mirror.list; " +
-		"systemctl start unattended-upgrades || true; exit $rc"
+	return aptrepo.Options{DebianMirror: msrc.AptDebian, UbuntuMirror: msrc.AptUbuntu}.InstallShell(pkgs, false)
 }
 
 // supportedSoftSources 计算原生应用可用的软件源 ID（官方/自动恒可用，其余按发布渠道与镜像站收录判断）。
@@ -2413,7 +2451,7 @@ func (m *Module) install(c *gin.Context) {
 	} else if tpl.Kind == "package" {
 		// 系统包统一走系统镜像源（apt/dnf 当前源）；版本可从系统源内选择 pin 安装（srcID 不再参与）
 		report(20, "更新软件源并安装系统包")
-		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, "auto", p)
+		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, req.Mirror, p)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
@@ -3448,8 +3486,22 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	if distro == "" {
 		return "", nil, "", fmt.Errorf("未找到 apt-get/dnf/yum 包管理器")
 	}
+	if srcID == "" {
+		srcID = "auto"
+	}
 	if version != "" && version != "distro" && !versionTokenRe.MatchString(version) {
 		return "", nil, "", fmt.Errorf("版本号非法: %s", version)
+	}
+	// Debian 系统源只提供 MariaDB 不提供 mysql-server：默认版本自动改用 MySQL 官方仓库 8.4 LTS（镜像优先回退）。
+	if distro == "apt" && tpl.Key == "mysql" && (version == "" || version == "distro") {
+		if osID, _ := osRelease(); osID == "debian" {
+			vers, _ := mysqlRepoVersions()
+			dv := mysqlDefaultRepoVersion(vers)
+			if dv == "" {
+				return "", nil, "", fmt.Errorf("MySQL 官方仓库默认版本探测失败（请稍后重试或手动指定版本）")
+			}
+			version = dv
+		}
 	}
 	basePkgs, unit, err0 := tpl.Pkg(distro)
 	if err0 != nil {
@@ -3457,6 +3509,8 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	}
 	var pkgs []string
 	var srcNote string
+	useThirdPartyRepo := false
+	preInstalled := false
 	if version != "" && version != "distro" {
 		// 版本路由：系统镜像源内的版本 → pin 系统源；不在系统源 → 官方仓库版本走镜像站定向安装
 		inSystem := false
@@ -3467,9 +3521,8 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 			}
 		}
 		if inSystem {
-			pkgs = basePkgs
-			pinned := make([]string, len(pkgs))
-			for i, p0 := range pkgs {
+			pinned := make([]string, len(basePkgs))
+			for i, p0 := range basePkgs {
 				if distro == "apt" {
 					pinned[i] = p0 + "=" + version
 				} else {
@@ -3479,17 +3532,22 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 			pkgs = pinned
 			srcNote = "系统镜像源（指定版本 " + version + "）"
 		} else if tpl.PkgInstallVer != nil {
-			// 官方仓库版本：经镜像站（auto=阿里云公网；腾讯云内网机器可在系统设置选内网源时自动就近）定向安装
-			pre, pk, post, u, note, err := tpl.PkgInstallVer(version, distro, "auto")
+			// 官方仓库版本：经镜像站（auto 优先国内镜像）配置源并预检验签，再隔离安装
+			pre, pk, post, u, note, err := tpl.PkgInstallVer(version, distro, srcID)
 			if err != nil {
 				return "", nil, "", err
 			}
 			for _, cmd := range pre {
 				if out, code, err := execx.RunShell("appstore:pkg", 20*time.Minute, cmd); err != nil {
+					for _, pc := range post {
+						_, _, _ = execx.RunShell("appstore:pkg", 10*time.Minute, pc)
+					}
 					return "", nil, "", fmt.Errorf("仓库准备失败(exit %d): %s", code, tailOf(out))
 				}
 			}
 			pkgs, unit = pk, u
+			preInstalled = len(pk) == 0
+			useThirdPartyRepo = len(pk) > 0
 			srcNote = note
 			defer func() {
 				for _, cmd := range post {
@@ -3502,26 +3560,38 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	} else {
 		pkgs = basePkgs
 	}
-	if len(pkgs) == 0 || unit == "" {
+	if unit == "" || (len(pkgs) == 0 && !preInstalled) {
 		return "", nil, "", fmt.Errorf("模板包定义不完整")
 	}
-	var installCmd string
-	switch distro {
-	case "apt":
-		aptBase := "systemctl stop unattended-upgrades || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y " + strings.Join(pkgs, " ") + "; rc=$?; systemctl start unattended-upgrades || true; exit $rc"
-		if strings.HasPrefix(srcNote, "mirror:") {
-			msrc, _ := aptMirrorSource("auto")
-			installCmd = aptMirrorInstallShell(msrc, pkgs)
-		} else {
-			installCmd = aptBase
+	if !preInstalled {
+		var installCmd string
+		switch distro {
+		case "apt":
+			// 隔离 sourcelist：仅含系统基础源 + 本次配置的第三方源，全局残留的失效仓库（如旧 mysql.list）不再污染本次安装。
+			opt := pkgBaseOptions(srcID)
+			if useThirdPartyRepo {
+				opt.ExtraLists = pkgThirdPartyLists(tpl.Key)
+			}
+			if useThirdPartyRepo {
+				switch tpl.Key {
+				case "mysql":
+					opt.PinRelease = "o=MySQL"
+				case "mariadb":
+					opt.PinRelease = "o=MariaDB"
+				case "postgresql-pkg":
+					opt.PinRelease = "o=apt.postgresql.org"
+				}
+			}
+			pinVer := version != "" && version != "distro"
+			installCmd = opt.InstallShell(pkgs, pinVer)
+		case "dnf":
+			installCmd = "dnf install -y " + strings.Join(pkgs, " ")
+		default:
+			installCmd = "yum install -y " + strings.Join(pkgs, " ")
 		}
-	case "dnf":
-		installCmd = "dnf install -y " + strings.Join(pkgs, " ")
-	default:
-		installCmd = "yum install -y " + strings.Join(pkgs, " ")
-	}
-	if out, code, err := execx.RunShell("appstore:pkg", 20*time.Minute, installCmd); err != nil {
-		return "", nil, "", fmt.Errorf("包安装失败(exit %d): %s", code, tailOf(out))
+		if out, code, err := execx.RunShell("appstore:pkg", 20*time.Minute, installCmd); err != nil {
+			return "", nil, "", fmt.Errorf("包安装失败(exit %d): %s", code, tailOf(out))
+		}
 	}
 	if _, code, err := execx.Run("appstore", 60*time.Second, "systemctl", "enable", "--now", unit); err != nil {
 		return "", nil, "", fmt.Errorf("服务启动失败(exit %d): %s", code, unit)
@@ -3532,7 +3602,11 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 	if state != "active" {
 		return "", nil, "", fmt.Errorf("服务未进入 active 状态（当前 %s），请检查 journalctl -u %s", state, unit)
 	}
-	msg := fmt.Sprintf("已安装并启动（%s，服务 %s）", strings.Join(pkgs, " "), unit)
+	msgPkgs := pkgs
+	if preInstalled {
+		msgPkgs = []string{tpl.Name + " (" + version + ")"}
+	}
+	msg := fmt.Sprintf("已安装并启动（%s，服务 %s）", strings.Join(msgPkgs, " "), unit)
 	if srcNote != "" {
 		msg += "，安装源: " + srcNote
 	}
@@ -3616,25 +3690,34 @@ var mariadbCache struct {
 	at   time.Time
 }
 
-// mariadbVersions 阿里云 MariaDB 仓库可用版本（按当前发行版校验，缓存 10 分钟）。
+// mariadbVersions 阿里云 MariaDB 仓库当前发行版实际可用的版本（按 dists/<codename>/Release 过滤，缓存 6 小时）。
 func mariadbVersions() []string {
 	mariadbCache.mu.Lock()
 	defer mariadbCache.mu.Unlock()
 	if mariadbCache.vers != nil && time.Since(mariadbCache.at) < 6*time.Hour {
 		return mariadbCache.vers
 	}
-	base := "https://mirrors.aliyun.com/mariadb/repo/"
-	data, err := httpGet(base, 20*time.Second, 4<<20)
+	base := "https://mirrors.aliyun.com/mariadb/repo"
+	data, err := httpGet(base+"/", 20*time.Second, 4<<20)
 	if err != nil {
 		return nil
 	}
-	out := parseMariaDBRepoVersions(string(data))
-	if len(out) == 0 {
+	raw := parseMariaDBRepoVersions(string(data))
+	if len(raw) == 0 {
 		return nil
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return verLess(strings.Replace(out[j], "rolling", "999999", 1), strings.Replace(out[i], "rolling", "999999", 1))
+	sort.Slice(raw, func(i, j int) bool {
+		return verLess(strings.Replace(raw[j], "rolling", "999999", 1), strings.Replace(raw[i], "rolling", "999999", 1))
 	})
+	osID, cn := osRelease()
+	if osID != "ubuntu" {
+		osID = "debian"
+	}
+	out := filterMariaDBVersionsForDistro(raw, base, osID, cn)
+	if len(out) == 0 {
+		// 探测网络异常时不缓存空结果，下次请求可重试；先展示候选目录列表
+		return raw
+	}
 	mariadbCache.vers = out
 	mariadbCache.at = time.Now()
 	return out
@@ -3672,8 +3755,17 @@ func redisVersions() (map[string]string, []string) {
 	if cn == "" || detectPkgManager() != "apt" {
 		return nil, nil
 	}
-	data, err := httpGet("https://packages.redis.io/deb/dists/"+cn+"/main/binary-"+runtime.GOARCH+"/Packages", 25*time.Second, 8<<20)
+	var data []byte
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		data, err = httpGet("https://packages.redis.io/deb/dists/"+cn+"/main/binary-"+runtime.GOARCH+"/Packages", 25*time.Second, 8<<20)
+		if err == nil {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * time.Second)
+	}
 	if err != nil {
+		slog.Warn("获取 Redis 官方仓库 Packages 失败", "err", err)
 		return nil, nil
 	}
 	byDisp := map[string]string{}
@@ -4003,27 +4095,37 @@ var mysqlRepoCache struct {
 	mu       sync.Mutex
 	versions []AppVersion
 	comps    []string
+	byComp   map[string]string
 	at       time.Time
 }
 
-// mysqlRepoVersions 拉取 repo.mysql.com 当前发行版各组件的 mysql-community-server 最新版本。
-// 仅保留 5/8/9 大版本线（26.x 新日历号不列，按用户要求）；返回版本列表（大版本降序）与组件列表（安装配源用）。
-// 缓存 6 小时。每组件的 apt Packages 索引仅含该线最新版本（历史小版本不在仓库索引中）。
+// mysqlRepoVersions 拉取当前发行版 MySQL 官方仓库各组件的 mysql-community-server 最新版本。
+// 仓库基址按 Ubuntu/Debian 区分并优先走 TUNA 镜像（官方兜底）；单组件镜像 404 时回退官方源；
+// 仅保留 5/8/9 大版本线（26.x 日历号 innovation 不列）。缓存 6 小时。
 func mysqlRepoVersions() ([]AppVersion, []string) {
 	mysqlRepoCache.mu.Lock()
 	defer mysqlRepoCache.mu.Unlock()
 	if mysqlRepoCache.versions != nil && time.Since(mysqlRepoCache.at) < 6*time.Hour {
 		return mysqlRepoCache.versions, mysqlRepoCache.comps
 	}
-	_, cn := osRelease()
-	if cn == "" {
+	osID, cn := osRelease()
+	if cn == "" || detectPkgManager() != "apt" || runtime.GOARCH != "amd64" {
 		return nil, nil
 	}
-	rel, err := httpGet("https://repo.mysql.com/apt/debian/dists/"+cn+"/Release", 20*time.Second, 1<<20)
-	if err != nil {
+	bases := mysqlRepoBases("auto", osID)
+	relBase := ""
+	var rel []byte
+	for _, b := range bases {
+		data, err := httpGet(b+"/dists/"+cn+"/Release", 15*time.Second, 1<<20)
+		if err == nil {
+			rel, relBase = data, b
+			break
+		}
+	}
+	if len(rel) == 0 {
 		return nil, nil
 	}
-	comps := []string{}
+	relComps := []string{}
 	for _, line := range strings.Split(string(rel), "\n") {
 		if !strings.HasPrefix(line, "Components:") {
 			continue
@@ -4032,58 +4134,112 @@ func mysqlRepoVersions() ([]AppVersion, []string) {
 			if strings.HasPrefix(f, "mysql-") &&
 				!strings.Contains(f, "cluster") && !strings.Contains(f, "tools") &&
 				f != "mysql-apt-config" && !strings.Contains(f, "preview") && !strings.Contains(f, "old") {
-				comps = append(comps, f)
+				relComps = append(relComps, f)
 			}
 		}
 		break
 	}
-	if len(comps) == 0 {
+	if len(relComps) == 0 {
 		return nil, nil
 	}
 	out := []AppVersion{}
 	seen := map[string]bool{}
-	for _, comp := range comps {
-		data, _, _, err := httpGetCond("https://repo.mysql.com/apt/debian/dists/"+cn+"/"+comp+"/binary-amd64/Packages.gz", 40*time.Second, 4<<20, "")
-		if err != nil {
-			continue
+	compByVer := map[string]string{}
+	fetchedComps := map[string]bool{}
+	// 镜像 Release 可能滞后/部分组件未同步（实测 TUNA 曾缺 mysql-9.7-lts Packages.gz），候选抓取基址镜像优先、官方兜底。
+	fetchBases := []string{relBase}
+	for _, b := range bases {
+		if b != relBase {
+			fetchBases = append(fetchBases, b)
 		}
-		zr, zerr := gzip.NewReader(bytes.NewReader(data))
-		if zerr != nil {
-			continue
-		}
-		ver := ""
-		sc := bufio.NewScanner(zr)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		inServer := false
-		for sc.Scan() {
-			line := sc.Text()
-			if strings.HasPrefix(line, "Package: ") {
-				inServer = strings.HasPrefix(line, "Package: mysql-community-server")
+	}
+	for _, comp := range relComps {
+		var ver string
+		for _, b := range fetchBases {
+			data, err := httpGet(b+"/dists/"+cn+"/"+comp+"/binary-"+runtime.GOARCH+"/Packages.gz", 30*time.Second, 4<<20)
+			if err != nil {
 				continue
 			}
-			if inServer && ver == "" && strings.HasPrefix(line, "Version: ") {
-				ver = strings.TrimSpace(strings.TrimPrefix(line, "Version: "))
+			ver = mysqlServerVersionFromPackages(data)
+			if ver != "" {
+				break
 			}
 		}
-		zr.Close()
-		if ver == "" || seen[ver] {
+		if ver == "" {
 			continue
 		}
-		// 仅保留 5/8/9 大版本线
-		if !strings.HasPrefix(ver, "5.") && !strings.HasPrefix(ver, "8.") && !strings.HasPrefix(ver, "9.") {
+		fetchedComps[comp] = true
+		if seen[ver] || (!strings.HasPrefix(ver, "5.") && !strings.HasPrefix(ver, "8.") && !strings.HasPrefix(ver, "9.")) {
 			continue
 		}
 		seen[ver] = true
+		compByVer[ver] = comp
 		out = append(out, AppVersion{Version: ver, Note: "官方仓库 · " + comp})
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
-	sort.SliceStable(out, func(i, j int) bool { return verLess(out[j].Version, out[i].Version) })
+	sort.SliceStable(out, func(i, j int) bool { return verLess(mysqlSortKey(out[j].Version), mysqlSortKey(out[i].Version)) })
+	comps := []string{}
+	for _, c := range relComps {
+		if fetchedComps[c] {
+			comps = append(comps, c)
+		}
+	}
 	mysqlRepoCache.versions = out
 	mysqlRepoCache.comps = comps
+	mysqlRepoCache.byComp = compByVer
 	mysqlRepoCache.at = time.Now()
 	return out, comps
+}
+
+func mysqlServerVersionFromPackages(gzData []byte) string {
+	zr, zerr := gzip.NewReader(bytes.NewReader(gzData))
+	if zerr != nil {
+		return ""
+	}
+	defer zr.Close()
+	ver := ""
+	sc := bufio.NewScanner(zr)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	inServer := false
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "Package: ") {
+			inServer = strings.TrimSpace(strings.TrimPrefix(line, "Package: ")) == "mysql-community-server"
+			continue
+		}
+		if inServer && ver == "" && strings.HasPrefix(line, "Version: ") {
+			v := strings.TrimSpace(strings.TrimPrefix(line, "Version: "))
+			if versionTokenRe.MatchString(v) {
+				ver = v
+			}
+		}
+	}
+	return ver
+}
+
+// mysqlComponentsForVersion 只返回目标版本所在的仓库组件，避免无关 innovation 组件混入源配置。
+func mysqlComponentsForVersion(ver string) []string {
+	_, comps := mysqlRepoVersions()
+	mysqlRepoCache.mu.Lock()
+	comp := ""
+	if mysqlRepoCache.byComp != nil {
+		comp = mysqlRepoCache.byComp[ver]
+	}
+	mysqlRepoCache.mu.Unlock()
+	if comp != "" {
+		return []string{comp}
+	}
+	switch {
+	case strings.HasPrefix(ver, "8.4."):
+		return []string{"mysql-8.4-lts"}
+	case strings.HasPrefix(ver, "8.0."):
+		return []string{"mysql-8.0"}
+	case strings.HasPrefix(ver, "9.7."):
+		return []string{"mysql-9.7-lts"}
+	}
+	return comps
 }
 
 // isMysql5x 判断是否 MySQL 5.x 版本号（5.5/5.6/5.7 归档版本，走 Docker 容器安装）。

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -146,17 +147,70 @@ func TestDiskFstabAndTargetSafety(t *testing.T) {
 	}
 }
 
+func encodeTestRdev(major, minor uint64) uint64 {
+	return ((major & 0xfff) << 8) | (minor & 0xff) | ((minor & 0xffffff00) << 12) | ((major & 0xfffff000) << 32)
+}
+
+func TestDiskDeviceNumberCodec(t *testing.T) {
+	for _, pair := range [][2]uint64{{8, 16}, {253, 1}, {259, 65536}, {0x12345, 0x54321}} {
+		rdev := encodeTestRdev(pair[0], pair[1])
+		if linuxDevMajor(rdev) != pair[0] || linuxDevMinor(rdev) != pair[1] {
+			t.Fatalf("rdev roundtrip failed for %v: %#x -> %d:%d", pair, rdev, linuxDevMajor(rdev), linuxDevMinor(rdev))
+		}
+	}
+}
+
 func TestDiskMountTransactionOffline(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux path semantics; all commands are mocked")
 	}
-	for _, scenario := range []string{"success", "mount-failure", "concurrent-fstab", "busy", "probe-failure", "probe-output", "wrong-device"} {
+	wantOK := map[string]bool{"success": true, "other-device-open": true, "fd-closed-race": true, "self-fd": true, "target-empty-json": true}
+	for _, scenario := range []string{
+		"success", "mount-failure", "concurrent-fstab", "busy", "other-device-open", "fd-closed-race", "self-fd",
+		"probe-failure", "fd-probe-failure", "target-probe-output", "target-probe-missing", "target-probe-mounted", "target-empty-json", "wrong-device",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			block := testDiskBlock("/dev/vdb")
 			manager := testDiskManager(t, []diskBlock{block})
 			originalRun := manager.run
+			originalReadDir := manager.readDir
 			target := filepath.Join(t.TempDir(), "data")
 			mounted, unmounted, mountCalls := false, false, 0
+			rdev := encodeTestRdev(8, 16)
+
+			baseReadDir := func(path string) ([]os.DirEntry, error) {
+				if scenario == "probe-failure" && path == manager.procRoot {
+					return nil, fmt.Errorf("proc unavailable")
+				}
+				if scenario == "busy" || scenario == "other-device-open" || scenario == "fd-closed-race" || scenario == "fd-probe-failure" {
+					if path == manager.procRoot {
+						return []os.DirEntry{fakeDirEntry{name: "4321", dir: true}}, nil
+					}
+					if path == filepath.Join(manager.procRoot, "4321", "fd") {
+						return []os.DirEntry{fakeDirEntry{name: "3"}}, nil
+					}
+				}
+				if scenario == "self-fd" && path == manager.procRoot {
+					return []os.DirEntry{fakeDirEntry{name: strconv.Itoa(os.Getpid()), dir: true}}, nil
+				}
+				if scenario == "self-fd" && path == filepath.Join(manager.procRoot, strconv.Itoa(os.Getpid()), "fd") {
+					return []os.DirEntry{fakeDirEntry{name: "3"}}, nil
+				}
+				return originalReadDir(path)
+			}
+			manager.readDir = baseReadDir
+			manager.blockRdev = func(string) (uint64, error) {
+				if scenario == "fd-closed-race" {
+					return 0, os.ErrNotExist
+				}
+				if scenario == "fd-probe-failure" {
+					return 0, fmt.Errorf("stat denied")
+				}
+				if scenario == "other-device-open" {
+					return encodeTestRdev(8, 99), nil
+				}
+				return rdev, nil
+			}
 			manager.run = func(name string, args ...string) (string, int, error) {
 				switch name {
 				case "lsblk":
@@ -167,19 +221,7 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 					}
 					return block.Filesystem, 0, nil
 				case "fuser":
-					if len(args) != 1 || args[0] != block.Name {
-						t.Fatalf("unsupported fuser arguments: %v", args)
-					}
-					if scenario == "probe-output" {
-						return "No process specification given\nUsage: fuser", 1, fmt.Errorf("exit status 1")
-					}
-					if scenario == "busy" {
-						return "123", 0, nil
-					}
-					if scenario == "probe-failure" {
-						return "", 0, fmt.Errorf("missing executable")
-					}
-					return "", 1, fmt.Errorf("exit status 1")
+					t.Fatalf("fuser must not be used: %v", args)
 				case "mount":
 					mountCalls++
 					if scenario == "mount-failure" {
@@ -199,6 +241,20 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 					if args[0] == "--verify" {
 						return "", 0, nil
 					}
+					if len(args) > 1 && args[1] == "--mountpoint" && !mounted {
+						switch scenario {
+						case "target-probe-output":
+							return "findmnt: cannot verify mountpoint", 1, fmt.Errorf("exit status 1")
+						case "target-probe-missing":
+							return "", 0, fmt.Errorf("missing executable")
+						case "target-probe-mounted":
+							raw, _ := json.Marshal(map[string]any{"filesystems": []diskMountRecord{{Source: "/dev/other", Target: target, Type: "ext4", Number: "8:99"}}})
+							return string(raw), 0, nil
+						case "target-empty-json":
+							return `{"filesystems":[]}`, 1, fmt.Errorf("exit status 1")
+						}
+						return "", 1, fmt.Errorf("not mounted")
+					}
 					if !mounted {
 						return "", 1, fmt.Errorf("not mounted")
 					}
@@ -213,14 +269,17 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 				return "", 0, nil
 			}
 			backup, err := manager.mount(diskMountRequest{Device: block.Name, UUID: block.UUID, MajorMinor: block.MajorMinor, Target: target, Persistent: true})
-			if (err == nil) != (scenario == "success") {
+			if (err == nil) != wantOK[scenario] {
 				t.Fatalf("result: %v", err)
+			}
+			if scenario == "busy" && err != nil && !strings.Contains(err.Error(), "4321") {
+				t.Fatalf("busy error should name PID: %v", err)
 			}
 			raw, readErr := os.ReadFile(manager.fstabPath)
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			if scenario == "success" {
+			if wantOK[scenario] {
 				if !mounted || !strings.Contains(string(raw), "UUID="+block.UUID+" "+target) || backup == "" {
 					t.Fatalf("incomplete mount: %s", raw)
 				}
@@ -236,12 +295,25 @@ func TestDiskMountTransactionOffline(t *testing.T) {
 			if scenario == "wrong-device" && unmounted {
 				t.Fatal("unmounted another device")
 			}
-			if (scenario == "busy" || scenario == "probe-failure" || scenario == "probe-output") && mountCalls != 0 {
-				t.Fatal("mounted an occupied or uncertain device")
+			switch scenario {
+			case "busy", "probe-failure", "fd-probe-failure", "target-probe-output", "target-probe-missing", "target-probe-mounted":
+				if mountCalls != 0 {
+					t.Fatal("mounted an occupied or uncertain device/target")
+				}
 			}
 		})
 	}
 }
+
+type fakeDirEntry struct {
+	name string
+	dir  bool
+}
+
+func (f fakeDirEntry) Name() string               { return f.name }
+func (f fakeDirEntry) IsDir() bool                { return f.dir }
+func (f fakeDirEntry) Type() os.FileMode          { return 0 }
+func (f fakeDirEntry) Info() (os.FileInfo, error) { return nil, nil }
 
 func TestDiskModuleRoutesAndLegacyInstall(t *testing.T) {
 	gin.SetMode(gin.TestMode)
