@@ -16,6 +16,7 @@ export interface EngineOverview {
   listening: boolean
   connected: boolean
   addr: string
+  failure?: 'timeout' | 'network' | 'auth' | 'other'
   version?: string
   error?: string
   uptime_seconds?: number

@@ -164,7 +164,10 @@ func (m *Module) ConfigurePgRoot() string {
 func (m *Module) ConfigureMysqlRoot() string {
 	if cfg := getMysql(m.db); cfg.Password != "" {
 		if d, err := mysqlDB(cfg); err == nil {
-			if pingErr := d.Ping(); pingErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pingErr := d.PingContext(ctx)
+			cancel()
+			if pingErr == nil {
 				d.Close()
 				return "root 认证已可用（现有连接配置有效，未重置密码）"
 			}
@@ -252,8 +255,9 @@ func (m *Module) uninstall(c *gin.Context) {
 }
 
 func (m *Module) mysqlRepair(c *gin.Context) {
-	if !probeTCP(fmt.Sprintf("%s:%d", getMysql(m.db).Host, getMysql(m.db).Port)) {
-		core.Err(c, 400, "MySQL/MariaDB 未运行（无监听），请先安装或启动服务后再修复认证")
+	cfg := getMysql(m.db)
+	if !probeTCP(hostPort(cfg.Host, cfg.Port)) {
+		core.Err(c, 400, "无法连接 MySQL/MariaDB 端口（未监听或连接超时），请先在终端检查数据库服务状态后再修复认证")
 		return
 	}
 	msg := m.ConfigureMysqlRoot()

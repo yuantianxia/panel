@@ -8,16 +8,19 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
@@ -103,12 +106,19 @@ func pgIdent(name string) (string, error) {
 	return `"` + strings.ReplaceAll(name, `"`, "") + `"`, nil
 }
 
+func hostPort(host string, port int) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 func mysqlDB(c MysqlCfg) (*sql.DB, error) {
 	cfg := mysql.NewConfig()
 	cfg.User = c.User
 	cfg.Passwd = c.Password
 	cfg.Net = "tcp"
-	cfg.Addr = fmt.Sprintf("%s:%d", c.Host, c.Port)
+	cfg.Addr = hostPort(c.Host, c.Port)
 	cfg.Timeout = 5 * time.Second
 	cfg.Params = map[string]string{"charset": "utf8mb4"}
 	return sql.Open("mysql", cfg.FormatDSN())
@@ -118,7 +128,7 @@ func pgConn(ctx context.Context, c PgCfg) (*pgx.Conn, error) {
 	dsn := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(c.User, c.Password),
-		Host:   fmt.Sprintf("%s:%d", c.Host, c.Port),
+		Host:   hostPort(c.Host, c.Port),
 		Path:   "/postgres",
 	}
 	dsn.RawQuery = url.Values{"sslmode": []string{c.SSLMode}}.Encode()
@@ -196,10 +206,10 @@ func connErr(err error) bool {
 // dbStatus 探测 MySQL/PG 端口是否在监听（1.5s 超时，绝不报错弹窗）。
 func (m *Module) dbStatus(c *gin.Context) {
 	mq := getMysql(m.db)
-	mAddr := fmt.Sprintf("%s:%d", mq.Host, mq.Port)
+	mAddr := hostPort(mq.Host, mq.Port)
 	mOk := probeTCP(mAddr)
 	pg := getPg(m.db)
-	pAddr := fmt.Sprintf("%s:%d", pg.Host, pg.Port)
+	pAddr := hostPort(pg.Host, pg.Port)
 	pOk := probeTCP(pAddr)
 	core.OK(c, gin.H{
 		"mysql": gin.H{"installed": mOk, "addr": mAddr},
@@ -322,8 +332,43 @@ func (m *Module) test(c *gin.Context) {
 	core.OK(c, gin.H{"ok": true, "latency_ms": time.Since(start).Milliseconds(), "version": version})
 }
 
-// overview 汇总单引擎运行指标；连接失败以 connected:false + error 返回 200，
-// 让前端区分「服务未监听」「端口在听但认证/权限失败」与正常状态。
+// classifyFailure 区分连接失败原因：timeout（连接超时/队列溢出/防火墙 DROP）、
+// network（拒绝连接/解析失败/路由不可达）、auth（账号密码/认证插件/主机权限被拒）、other。
+func classifyFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	var me *mysql.MySQLError
+	if errors.As(err, &me) {
+		switch me.Number {
+		case 1044, 1045, 1130, 1251, 1524, 1698:
+			return "auth"
+		}
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		if strings.HasPrefix(pe.Code, "28") || strings.Contains(pe.Message, "pg_hba.conf") {
+			return "auth"
+		}
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "i/o timeout") {
+		return "timeout"
+	}
+	s := err.Error()
+	if strings.Contains(s, "dial tcp") || strings.Contains(s, "connection refused") ||
+		strings.Contains(s, "no such host") || strings.Contains(s, "network is unreachable") ||
+		strings.Contains(s, "no route to host") || strings.Contains(s, "no such file") {
+		return "network"
+	}
+	return "other"
+}
+
+// overview 汇总单引擎运行指标；连接失败以 connected:false + error + failure 返回 200，
+// 让前端区分「连接超时」「服务未监听/网络不可达」「端口在听但认证/权限失败」与正常状态。
 func (m *Module) overview(c *gin.Context) {
 	engine := c.Query("engine")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
@@ -331,23 +376,29 @@ func (m *Module) overview(c *gin.Context) {
 	switch engine {
 	case "mysql":
 		cfg := getMysql(m.db)
-		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-		out := gin.H{"engine": "mysql", "listening": probeTCP(addr), "connected": false, "addr": addr}
+		addr := hostPort(cfg.Host, cfg.Port)
+		out := gin.H{"engine": "mysql", "connected": false, "addr": addr}
 		d, err := mysqlDB(cfg)
 		if err != nil {
+			listening := probeTCP(addr)
+			out["listening"] = listening
 			out["error"] = err.Error()
+			out["failure"] = classifyFailure(err)
 			core.OK(c, out)
 			return
 		}
 		defer d.Close()
 		var version string
 		if err := d.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
-			out["listening"] = true
+			listening := probeTCP(addr)
+			out["listening"] = listening
 			out["error"] = err.Error()
+			out["failure"] = classifyFailure(err)
 			core.OK(c, out)
 			return
 		}
 		out["connected"] = true
+		out["listening"] = true
 		out["version"] = version
 		out["database"] = "mysql"
 		out["charset"] = "utf8mb4"
@@ -374,25 +425,28 @@ func (m *Module) overview(c *gin.Context) {
 		core.OK(c, out)
 	case "pg":
 		cfg := getPg(m.db)
-		addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-		out := gin.H{"engine": "pg", "listening": probeTCP(addr), "connected": false, "addr": addr}
+		addr := hostPort(cfg.Host, cfg.Port)
+		out := gin.H{"engine": "pg", "connected": false, "addr": addr}
 		conn, err := pgConn(ctx, cfg)
 		if err != nil {
-			if connErr(err) {
-				out["listening"] = false
-			}
+			listening := probeTCP(addr)
+			out["listening"] = listening
 			out["error"] = err.Error()
+			out["failure"] = classifyFailure(err)
 			core.OK(c, out)
 			return
 		}
 		defer conn.Close(ctx)
 		var version string
 		if err := conn.QueryRow(ctx, "SHOW server_version").Scan(&version); err != nil {
+			out["listening"] = probeTCP(addr)
 			out["error"] = err.Error()
+			out["failure"] = classifyFailure(err)
 			core.OK(c, out)
 			return
 		}
 		out["connected"] = true
+		out["listening"] = true
 		out["version"] = "PostgreSQL " + version
 		var maxConn, active, totalSize int64
 		if err := conn.QueryRow(ctx, "SELECT setting::bigint FROM pg_settings WHERE name='max_connections'").Scan(&maxConn); err == nil {

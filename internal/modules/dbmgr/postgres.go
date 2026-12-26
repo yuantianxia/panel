@@ -36,7 +36,7 @@ func pgConnTo(ctx context.Context, cfg PgCfg, database string) (*pgx.Conn, error
 	dsn := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(cfg.User, cfg.Password),
-		Host:   fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Host:   hostPort(cfg.Host, cfg.Port),
 		Path:   "/" + database,
 	}
 	dsn.RawQuery = url.Values{"sslmode": []string{cfg.SSLMode}}.Encode()

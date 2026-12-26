@@ -1,8 +1,14 @@
 package dbmgr
 
 import (
+	"context"
+	"errors"
+	"net"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestParseMysqlGrants(t *testing.T) {
@@ -81,5 +87,41 @@ func TestPgPresetSQL(t *testing.T) {
 	}
 	if _, err := pgPresetSQL(`"a"`, `"b"`, "invalid"); err == nil {
 		t.Fatal("expected preset error")
+	}
+}
+
+func TestClassifyFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"dial timeout", errors.New("dial tcp 127.0.0.1:3306: i/o timeout"), "timeout"},
+		{"net timeout", &net.DNSError{IsTimeout: true}, "timeout"},
+		{"ctx deadline", context.DeadlineExceeded, "timeout"},
+		{"conn refused", errors.New("dial tcp 127.0.0.1:3306: connect: connection refused"), "network"},
+		{"mysql 1045", &mysql.MySQLError{Number: 1045, Message: "Access denied"}, "auth"},
+		{"mysql 1698", &mysql.MySQLError{Number: 1698, Message: "Access denied"}, "auth"},
+		{"pg 28P01", &pgconn.PgError{Code: "28P01", Message: "password authentication failed"}, "auth"},
+		{"pg_hba", &pgconn.PgError{Code: "28000", Message: `no pg_hba.conf entry for host "127.0.0.1"`}, "auth"},
+		{"handshake eof", errors.New("invalid connection"), "other"},
+	}
+	for _, tc := range cases {
+		if got := classifyFailure(tc.err); got != tc.want {
+			t.Errorf("%s: classifyFailure() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestHostPort(t *testing.T) {
+	if got := hostPort("127.0.0.1", 3306); got != "127.0.0.1:3306" {
+		t.Fatalf("ipv4 hostPort = %q", got)
+	}
+	if got := hostPort("::1", 3306); got != "[::1]:3306" {
+		t.Fatalf("ipv6 hostPort = %q", got)
+	}
+	if got := hostPort("[::1]", 3306); got != "[::1]:3306" {
+		t.Fatalf("bracketed ipv6 hostPort = %q", got)
 	}
 }

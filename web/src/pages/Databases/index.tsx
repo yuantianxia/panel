@@ -180,6 +180,8 @@ export default function DatabasesPage() {
 
   const dbCount = engine === 'mysql' ? model.mysqlData.dbs.length : model.pgData.dbs.length
   const userCount = engine === 'mysql' ? model.mysqlData.users.length : model.pgData.users.length
+  const cfgHost = (engine === 'mysql' ? model.mysql.host : model.pg.host).trim()
+  const isLocalTarget = ['', '127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0'].includes(cfgHost)
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -199,7 +201,7 @@ export default function DatabasesPage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold text-foreground">{engine === 'mysql' ? 'MySQL / MariaDB' : 'PostgreSQL'}</h2>
-                      {!ov ? <StatusPill label="正在探测" tone="neutral" /> : ov.connected ? <StatusPill label="已连接" tone="ok" /> : ov.listening ? <StatusPill label="连接失败" tone="danger" /> : <StatusPill label="未运行" tone="warn" />}
+                      {!ov ? <StatusPill label="正在探测" tone="neutral" /> : ov.connected ? <StatusPill label="已连接" tone="ok" /> : ov.failure === 'timeout' ? <StatusPill label="连接超时" tone="danger" /> : ov.listening ? <StatusPill label="连接失败" tone="danger" /> : <StatusPill label={ov.failure === 'network' ? '端口不可达' : '未运行'} tone="warn" />}
                     </div>
                     <p className="font-mono text-xs text-muted">{ov?.addr || `${(engine === 'mysql' ? model.mysql : model.pg).host}:${(engine === 'mysql' ? model.mysql : model.pg).port}`}{ov?.version ? ` · ${ov.version}` : ''}</p>
                   </div>
@@ -267,18 +269,39 @@ export default function DatabasesPage() {
                   : <DataTable columns={pgUserColumns} rows={pgUserRows} rowKey={(r) => r.name} loading={loading} emptyTitle={userQuery || showSystemUsers ? '未找到匹配的角色' : '暂无业务角色'} emptyDescription="点击「新建角色」创建应用账号" ariaLabel="PostgreSQL 角色列表" />
               )}
             </>
+          ) : ov.failure === 'timeout' ? (
+            <Panel flush>
+              <div className="flex flex-wrap items-start gap-3 p-5">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-danger-soft text-danger"><TriangleAlert className="size-5" /></span>
+                <div className="min-w-0 flex-1 basis-72">
+                  <h3 className="text-sm font-semibold text-foreground">连接 {ov.addr || engineLabel(engine)} 超时（不是密码问题）</h3>
+                  <p className="mt-1 text-xs leading-5 text-muted">
+                    TCP 连接在限定时间内未建立成功。常见原因：数据库假死或连接数耗尽导致连接队列溢出（小内存机型默认 max_connections 较小）、防火墙 DROP 了端口、或目标地址网络不可达。建议先检查数据库服务状态与防火墙规则，再点击刷新重试。
+                  </p>
+                  {ov.error ? <pre className="mt-2 max-h-28 overflow-auto rounded-lg bg-surface-secondary p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-danger">{ov.error}</pre> : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="primary" icon={RefreshCw} loading={loading} onClick={() => void model.refreshEngine(engine, true)}>刷新重试</Button>
+                  <Button icon={Settings} onClick={() => model.openConnection(engine)}>修改连接配置</Button>
+                </div>
+              </div>
+            </Panel>
           ) : ov.listening ? (
             <Panel flush>
               <div className="flex flex-wrap items-start gap-3 p-5">
                 <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-danger-soft text-danger"><TriangleAlert className="size-5" /></span>
                 <div className="min-w-0 flex-1 basis-72">
                   <h3 className="text-sm font-semibold text-foreground">端口在监听，但面板无法登录 {engineLabel(engine)}</h3>
-                  <p className="mt-1 text-xs leading-5 text-muted">通常是密码不正确、root 未启用 TCP 密码认证，或当前账号权限不足。请检查连接配置或修复认证，无需重装数据库。</p>
+                  <p className="mt-1 text-xs leading-5 text-muted">
+                    {ov.failure === 'auth' || !ov.failure
+                      ? '通常是密码不正确、root 未启用 TCP 密码认证，或当前账号权限不足。请检查连接配置或修复认证，无需重装数据库。'
+                      : '端口可以建立 TCP 连接，但登录握手或查询未完成。请检查账号权限、认证插件或 SSL 配置，或修改连接配置后重试。'}
+                  </p>
                   {ov.error ? <pre className="mt-2 max-h-28 overflow-auto rounded-lg bg-surface-secondary p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-danger">{ov.error}</pre> : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {engine === 'mysql' ? <Button type="primary" loading={model.repairing} onClick={() => void model.repairMysql()}>一键修复 root 认证</Button> : null}
-                  <Button type={engine === 'mysql' ? 'default' : 'primary'} icon={KeyRound} onClick={() => model.openConnection(engine)}>修改连接配置</Button>
+                  {engine === 'mysql' ? <Button type={ov.failure === 'auth' || !ov.failure ? 'primary' : 'default'} loading={model.repairing} onClick={() => void model.repairMysql()}>一键修复 root 认证</Button> : null}
+                  <Button type={engine === 'mysql' ? (ov.failure === 'auth' || !ov.failure ? 'default' : 'primary') : 'primary'} icon={KeyRound} onClick={() => model.openConnection(engine)}>修改连接配置</Button>
                 </div>
               </div>
             </Panel>
@@ -287,20 +310,26 @@ export default function DatabasesPage() {
               <div className="flex flex-wrap items-start gap-3 p-5">
                 <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-warning-soft text-warning"><DatabaseIcon className="size-5" /></span>
                 <div className="min-w-0 flex-1 basis-72">
-                  <h3 className="text-sm font-semibold text-foreground">{engineLabel(engine)} 服务未在 {ov.addr || '目标地址'} 监听</h3>
-                  <p className="mt-1 text-xs leading-5 text-muted">本机服务未安装或未启动，也可能是配置的端口不正确。可直接一键安装，或在连接配置中指定远程 / 自定义端口实例。</p>
-                  {ov.error && ov.listening ? <p className="mt-1 text-xs text-danger">{ov.error}</p> : null}
+                  <h3 className="text-sm font-semibold text-foreground">{isLocalTarget ? `${engineLabel(engine)} 服务未在 ${ov.addr || '目标地址'} 监听` : `无法连接目标地址 ${ov.addr}`}</h3>
+                  <p className="mt-1 text-xs leading-5 text-muted">
+                    {isLocalTarget
+                      ? '本机服务未安装或未启动，也可能是配置的端口不正确。可直接一键安装，或在连接配置中指定远程 / 自定义端口实例。'
+                      : '连接被目标主机拒绝或端口未开放。请确认远程数据库已启动、监听地址允许外部访问且防火墙/安全组已放行端口，或检查连接配置中的主机与端口。'}
+                  </p>
+                  {ov.error ? <pre className="mt-2 max-h-28 overflow-auto rounded-lg bg-surface-secondary p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-danger">{ov.error}</pre> : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {engine === 'mysql' ? (
-                    <>
-                      <Button type="primary" loading={model.installing === 'mysql'} disabled={model.installing !== null} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button>
-                      <Button loading={model.installing === 'mariadb'} disabled={model.installing !== null} onClick={() => void model.installDb('mariadb')}>安装 MariaDB</Button>
-                    </>
-                  ) : (
-                    <Button type="primary" loading={model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb('postgresql')}>一键安装 PostgreSQL</Button>
-                  )}
-                  <Button icon={Settings} onClick={() => model.openConnection(engine)}>连接配置（远程 / 自定义端口）</Button>
+                  {isLocalTarget ? (
+                    engine === 'mysql' ? (
+                      <>
+                        <Button type="primary" loading={model.installing === 'mysql'} disabled={model.installing !== null} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button>
+                        <Button loading={model.installing === 'mariadb'} disabled={model.installing !== null} onClick={() => void model.installDb('mariadb')}>安装 MariaDB</Button>
+                      </>
+                    ) : (
+                      <Button type="primary" loading={model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb('postgresql')}>一键安装 PostgreSQL</Button>
+                    )
+                  ) : null}
+                  <Button type={isLocalTarget ? 'default' : 'primary'} icon={Settings} onClick={() => model.openConnection(engine)}>{isLocalTarget ? '连接配置（远程 / 自定义端口）' : '修改连接配置'}</Button>
                 </div>
               </div>
             </Panel>
