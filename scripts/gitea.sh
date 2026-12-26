@@ -968,11 +968,14 @@ gitea_check_ports() {
   local ports=${1:-"$HTTP_PORT"} p
   for p in $ports; do
     if [ "$p" = "$HTTP_PORT" ]; then
-      gitea_port_in_use "$p" && pm_die "HTTP 端口 $p 已被其他进程监听，请先停用占用进程或换个端口再安装 Gitea"
-    else
-      gitea_port_in_use "$p" && pm_warn "SSH 端口 $p 已被占用（系统 sshd 通常占 22）；Gitea 内置 SSH 服务可能起不来，建议换个未占用的 ssh_port"
+      if gitea_port_in_use "$p"; then
+        pm_die "HTTP 端口 $p 已被其他进程监听，请先停用占用进程或换个端口再安装 Gitea"
+      fi
+    elif gitea_port_in_use "$p"; then
+      pm_warn "SSH 端口 $p 已被占用（系统 sshd 通常占 22）；Gitea 内置 SSH 服务可能起不来，建议换个未占用的 ssh_port"
     fi
   done
+  return 0
 }
 
 gitea_download() {

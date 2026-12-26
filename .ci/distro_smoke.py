@@ -353,6 +353,56 @@ exit 0
                     raise AssertionError("%s preexisting_group=%s 失败: out=%r err=%r" % (fname, preexisting_group, out, err))
 
 
+PORT_CHECK_CASES = [
+    ("gitea.sh", "gitea_check_ports", "gitea_port_in_use", 'HTTP_PORT=3000 SSH_PORT=222', '"3000 222"'),
+    ("gogs.sh", "gogs_check_ports", "pm_port_in_use", 'HTTP_PORT=3000 SSH_PORT=222', '"3000"'),
+    ("forgejo.sh", "forgejo_check_ports", "pm_port_in_use", 'WEB_PORT=3000 SSH_PORT=222', '"3000" "222"'),
+    ("iredmail.sh", "ired_check_ports", "pm_port_in_use", 'IREDMAIL_PORTS="25 80"', '""'),
+    ("pmail.sh", "pmail_check_ports", "pm_port_in_use", 'WEB_PORT=8080', ''),
+]
+
+
+def test_check_ports_set_e():
+    # 在 set -euo pipefail 下调用端口检查：端口全空闲时必须返回 0 且不中断 shell（不得用 cmd && ... 漏非零返回值）
+    import re
+    scripts_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+    for fname, fn, inuse_fn, vars_code, args_str in PORT_CHECK_CASES:
+        with open(os.path.join(scripts_dir, fname), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"(?ms)^%s\(\) \{.*?^\}" % re.escape(fn), text)
+        if not m:
+            raise AssertionError("%s 缺少 %s" % (fname, fn))
+        http_port_val = "25" if fname in ("iredmail.sh", "pmail.sh") else ("3000" if fname != "forgejo.sh" else "3000")
+        for label, busy_http, busy_ssh, want_rc, want_sub in [
+            ("all_free", False, False, 0, "SURVIVED"),
+            ("http_busy", True, False, 1, "DIE:"),
+            ("ssh_busy", False, True, 0, "SURVIVED"),
+        ]:
+            ssh_port_val = "222"
+            want_rc_eff, want_sub_eff = want_rc, want_sub
+            if fname == "forgejo.sh" and label == "ssh_busy":
+                want_rc_eff, want_sub_eff = 1, "DIE:"
+            inuse_logic = (
+                'if [ "$1" = "%s" ]; then return %d; fi\n'
+                'if [ "$1" = "%s" ]; then return %d; fi\n'
+                'return 1' % (http_port_val, 0 if busy_http else 1, ssh_port_val, 0 if busy_ssh else 1)
+            )
+            script = (
+                "set -euo pipefail\n"
+                "pm_die() { printf 'DIE:%s\\n' \"$*\" >&2; exit 1; }\n"
+                "pm_warn() { printf 'WARN:%s\\n' \"$*\" >&2; }\n"
+                + vars_code + "\n"
+                + m.group(0) + "\n"
+                + inuse_fn + "() {\n" + inuse_logic + "\n}\n"
+                + fn + " " + args_str + "\n"
+                + "echo SURVIVED\n"
+            )
+            rc, out, err = run_bash(script)
+            combined = out + err
+            if (rc != want_rc_eff) or (want_sub_eff not in combined):
+                raise AssertionError("%s %s 期望 rc=%s 含 %s，实得 rc=%s out=%r err=%r" % (fname, label, want_rc_eff, want_sub_eff, rc, out, err))
+
+
 if __name__ == "__main__":
     check("公共库无 PANEL_PARAM_ 字面量且 bash -n 通过", test_no_param_literal_and_syntax)
     for item in DISTROS:
@@ -360,6 +410,7 @@ if __name__ == "__main__":
     check("GitHub 下载区域分流（海外纯官方/国内可加速）", test_github_region)
     check("pm_emit_info JSON 字段与特殊字符转义", test_emit_info_and_json_escape)
     check("系统用户创建兼容已存在同名组（gitea/gogs/forgejo/gitbucket/onedev）", test_sysuser_group_conflict)
+    check("端口检查在 set -e 下端口空闲不误退（gitea/gogs/forgejo/iredmail/pmail）", test_check_ports_set_e)
     total = passed + len(failed)
     if failed:
         for name, err in failed:
