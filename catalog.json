@@ -2952,22 +2952,28 @@
       "version": "latest",
       "category": "开发工具",
       "icon": "🏃",
-      "desc": "Gitea 官方 Actions Runner（act-runner，docker 执行器，经环境变量自动注册）。注册令牌获取: 商店 Gitea → 管理后台 → 站点管理 → Actions → Runner → 创建注册令牌；容器挂 docker.sock 在宿主机执行构建。仅配合 Gitea 实例（商店 Forgejo 等不适用）。",
+      "desc": "Gitea 官方 Actions Runner（gitea/act_runner 0.2.13，docker 执行器，环境变量自动注册）。注册令牌获取: Gitea 管理后台 → 站点管理 → Actions → Runners → 创建注册令牌；容器挂 docker.sock 执行构建。令牌错误或地址不可达时会启动检查并自动清理回滚。",
       "params": [
         {
           "key": "gitea_url",
-          "label": "Gitea 实例地址（如 http://IP:3000）",
+          "label": "Gitea 实例地址（如 http://服务器IP:3000）",
           "def": "",
           "required": true
         },
         {
           "key": "token",
-          "label": "Runner 注册令牌",
+          "label": "Runner 注册令牌（Gitea 后台生成，请勿随机填写）",
           "def": "",
           "required": true
+        },
+        {
+          "key": "labels",
+          "label": "Runner Labels（默认 node20 构建环境）",
+          "def": "ubuntu-latest:docker://node:20-bookworm",
+          "required": false
         }
       ],
-      "compose": "services:\n  gitea-runner:\n    image: gitea/act-runner:latest\n    restart: unless-stopped\n    environment:\n      - GITEA_INSTANCE_URL={{gitea_url}}\n      - GITEA_RUNNER_REGISTRATION_TOKEN={{token}}\n      - GITEA_RUNNER_LABELS=ubuntu-latest:docker://node:20-bookworm\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./data:/data\n"
+      "compose": "services:\n  gitea-runner:\n    image: gitea/act_runner:0.2.13\n    restart: unless-stopped\n    environment:\n      - GITEA_INSTANCE_URL={{gitea_url}}\n      - GITEA_RUNNER_REGISTRATION_TOKEN={{token}}\n      - GITEA_RUNNER_NAME={{__name}}\n      - GITEA_RUNNER_LABELS={{labels}}\n      - GITEA_MAX_REG_ATTEMPTS=2\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./data:/data\n"
     },
     {
       "key": "gitlab-runner",
