@@ -1958,51 +1958,10 @@ func dockerStatus(c *gin.Context) {
 }
 
 func installDocker(c *gin.Context) {
-	// apt 系直接配置 docker-ce 仓库（阿里云镜像优先、官方回退）并使用隔离 sourcelist 更新/安装：
-	// 不走 get.docker.com 脚本（内部跑全局 apt-get update，会被残留坏源连带拖垮），也不再硬编码 arch=amd64。
-	var script string
-	if osID, cn := osRelease(); cn != "" && detectPkgManager() == "apt" {
-		if osID != "ubuntu" {
-			osID = "debian"
-		}
-		baseOpt := pkgBaseOptions("auto")
-		dockerList := "/etc/apt/sources.list.d/docker.list"
-		candidates := []string{
-			"https://mirrors.aliyun.com/docker-ce/linux/" + osID,
-			"https://download.docker.com/linux/" + osID,
-		}
-		var verifyParts []string
-		verifyParts = append(verifyParts, `arch=$(dpkg --print-architecture); ok=0`)
-		for _, c := range candidates {
-			opts := aptrepo.Options{ExtraLists: []string{dockerList}, SkipBaseOS: true}
-			linePrefix := `if [ $ok -eq 0 ]; then echo "deb [arch=$arch signed-by=/etc/apt/keyrings/docker.gpg] ` + c + " " + cn + ` stable" > ` + dockerList
-			verifyParts = append(verifyParts,
-				linePrefix+` && ( `+opts.UpdateShell()+` ) && ok=1; fi`)
-		}
-		verifyParts = append(verifyParts, `if [ $ok -ne 1 ]; then rm -f `+dockerList+`; echo "docker-ce 仓库镜像与官方源均不可达" >&2; exit 1; fi`)
-		installOpt := baseOpt
-		installOpt.ExtraLists = []string{dockerList}
-		dockerPkgs := []string{"docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"}
-		steps := []string{
-			baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false),
-			aptrepo.KeyDownloadShell("/etc/apt/keyrings/docker.gpg", "",
-				"https://mirrors.aliyun.com/docker-ce/linux/"+osID+"/gpg",
-				"https://download.docker.com/linux/"+osID+"/gpg"),
-			strings.Join(verifyParts, "\n"),
-			installOpt.InstallShell(dockerPkgs, false),
-		}
-		var wrapped []string
-		for _, st := range steps {
-			wrapped = append(wrapped, "( "+st+" )")
-		}
-		script = "set -e\n" + strings.Join(wrapped, "\n") +
-			"\nsystemctl enable --now docker\ndocker compose version"
-	} else {
-		script = `set -e; curl -fsSL --max-time 180 https://get.docker.com | sh; systemctl enable --now docker; docker compose version`
-	}
-	out, code, err := execx.RunShell("appstore:install-docker", 30*time.Minute, script)
-	if err != nil {
-		core.Err(c, 500, fmt.Sprintf("Docker 安装失败(exit %d): %s", code, tailOut(out)))
+	// 统一跨发行版自举：apt/dnf/yum/zypper/pacman 包仓库 + 官方静态二进制兜底；
+	// 海外严格走官方源，国内走阿里云镜像优先。隔离 sourcelist 避免全局坏源拖垮安装。
+	if _, err := ensureDockerInstalled(); err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
 	core.OK(c, nil)
@@ -2033,9 +1992,9 @@ func uninstallDocker(c *gin.Context) {
 		core.Err(c, 400, "仍有运行中的容器（"+strings.Join(names, ", ")+"），请先停止或卸载相关应用再卸载 Docker")
 		return
 	}
-	pkgManager := detectPkgManager()
+	pkgManager := detectDockerPkgManager()
 	if pkgManager == "" {
-		core.Err(c, 400, "未找到 apt-get/dnf/yum 包管理器，无法自动卸载（静态二进制/snap 安装请手动处理）")
+		core.Err(c, 400, "未找到 apt-get/dnf/yum/zypper/pacman 包管理器，无法自动卸载（静态二进制/snap 安装请手动处理）")
 		return
 	}
 	script := dockerUninstallScript(pkgManager, req.RemoveData)
@@ -2060,6 +2019,12 @@ func dockerUninstallScript(pkgManager string, removeData bool) string {
 	case "dnf", "yum":
 		script += `docker_pkgs="$(rpm -qa --qf '%{NAME}\n' 2>/dev/null | awk '$1 ~ /^(docker|docker.io|docker-ce|docker-ce-cli|docker-ce-rootless-extras|docker-buildx-plugin|docker-compose-plugin|docker-compose-v2|docker-compose|containerd.io|moby-engine|moby-cli|moby-containerd|moby-buildx|moby-compose)$/ { print $1 }')"; ` +
 			`if [ -n "$docker_pkgs" ]; then ` + pkgManager + ` remove -y $docker_pkgs; fi`
+	case "zypper":
+		script += `docker_pkgs="$(rpm -qa --qf '%{NAME}\n' 2>/dev/null | awk '$1 ~ /^(docker|docker.io|docker-ce|docker-ce-cli|docker-ce-rootless-extras|docker-buildx-plugin|docker-compose-plugin|docker-compose-v2|docker-compose|containerd.io|moby-engine|moby-cli|moby-containerd|moby-buildx|moby-compose)$/ { print $1 }')"; ` +
+			`if [ -n "$docker_pkgs" ]; then zypper --non-interactive remove -y $docker_pkgs; fi`
+	case "pacman":
+		script += `docker_pkgs="$(pacman -Qq 2>/dev/null | awk '$1 ~ /^(docker|docker-compose|docker-buildx|docker-compose-plugin)$/ { print $1 }')"; ` +
+			`if [ -n "$docker_pkgs" ]; then pacman -R --noconfirm $docker_pkgs; fi`
 	}
 	if removeData {
 		script += `; rm -rf /var/lib/docker /var/lib/containerd`
@@ -2424,6 +2389,11 @@ func (m *Module) install(c *gin.Context) {
 		}}
 		row.Kind = "compose"
 		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
+		report(15, "检查并准备 Docker 运行环境")
+		if err := ensureDockerForCompose(); err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
 		report(20, "拉取镜像并部署 MySQL 容器")
 		s, err := m.installCompose(composeTpl, req.Name, p, mirror)
 		if err != nil {
@@ -2477,6 +2447,11 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
+		report(15, "检查并准备 Docker 运行环境")
+		if err := ensureDockerForCompose(); err != nil {
+			core.Err(c, 500, err.Error())
+			return
+		}
 		report(20, "拉取镜像并部署容器")
 		s, err := m.installCompose(tpl, req.Name, p, mirror)
 		if err != nil {
