@@ -56,10 +56,17 @@ export function genPass() {
   return s
 }
 
-// 密码/密钥类参数：输入框掩码 + 提供随机生成
+// 密码/令牌类参数：输入框掩码
 export function isSecretKey(key: string) {
   return /pass|password|secret|token/i.test(key)
 }
+
+// 可安全随机生成的密码类参数：外部签发的注册令牌（如 gitea/gitlab token）不能随机预填
+export function isAutoPassKey(key: string) {
+  return /pass|password/i.test(key) || (/secret/i.test(key) && !/token/i.test(key))
+}
+
+export type InstallProgress = { progress: number; stage: string; status: string }
 
 // ---- 预设凭证 ----
 export const presetKeys = ['wordpress', 'halo', 'typecho', 'new-api', 'sub2api', 'discuz', 'flarum']
@@ -136,7 +143,9 @@ export function useDockerStoreModel() {
 
   // ---- 部署抽屉（安装选项） ----
   const [dlg, setDlg] = useState(false)
-  const [deploying, setDeploying] = useState(false)
+  const [deploying, deployingRef, setDeploying] = useRefState(false)
+  const [installProgress, setInstallProgress] = useState<InstallProgress | null>(null)
+  const [instOpenFw, setInstOpenFw] = useState(false)
   const [cur, setCur] = useState<any>(null)
   const [instName, setInstName] = useState('')
   const [instMirror, setInstMirror] = useState('auto')
@@ -814,7 +823,7 @@ export function useDockerStoreModel() {
     }
     setCustomDeploying(true)
     try {
-      await api.post('/apps/docker/compose-deploy', { name: customName, content: customContent }, { timeout: 900000 })
+      await api.post('/apps/docker/compose-deploy', { name: customName, content: customContent }, { timeout: 1900000 })
       toast.success('部署完成')
       setCustomDlg(false)
       void loadRef.current()
@@ -869,7 +878,12 @@ export function useDockerStoreModel() {
   // ---- 模板部署 ----
   const setParam = (key: string, value: string) => setInstParams((current) => ({ ...current, [key]: value }))
 
+  const changeInstallOpen = (open: boolean) => {
+    if (!deployingRef.current) setDlg(open)
+  }
+
   const openInstall = (t: any) => {
+    if (deployingRef.current) return
     setCur(t)
     setInstName(t.key)
     setInstMirror('auto')
@@ -877,23 +891,53 @@ export function useDockerStoreModel() {
     setInstMem('')
     setInstRestart('')
     setInstNetwork('')
+    setInstOpenFw(false)
+    setInstallProgress(null)
     setInstParams(
-      Object.fromEntries((t.params || []).map((p: any) => [p.key, isSecretKey(p.key) ? genPass() : (p.def || '')]))
+      Object.fromEntries((t.params || []).map((p: any) => [p.key, isAutoPassKey(p.key) ? (p.def || genPass()) : (p.def || '')]))
     )
     setDlg(true)
   }
 
   const deploy = async () => {
-    if (!instName) {
-      toast.warning('请填写实例名称')
+    if (deployingRef.current || !cur) return
+    if (!/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(instName)) {
+      toast.warning('实例名需为 3-40 位小写字母、数字或短横线，且以字母或数字开头结尾')
       return
     }
+    for (const p of (cur.params || [])) {
+      if (p.required && !String(instParams[p.key] ?? '').trim()) {
+        toast.warning(`请填写必填参数「${p.label || p.key}」`)
+        return
+      }
+    }
     setDeploying(true)
+    setInstallProgress({ progress: 0, stage: '提交部署任务', status: 'running' })
+    const progressId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const controller = new AbortController()
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      if (controller.signal.aborted || disposedRef.current) return
+      try {
+        const progress = await api.get<unknown, InstallProgress | null>(`/apps/install-progress/${progressId}`, { silent: true, timeout: 5000, signal: controller.signal })
+        if (controller.signal.aborted || disposedRef.current) return
+        if (progress) {
+          setInstallProgress(progress)
+          if (progress.status !== 'running') return
+        }
+      } catch {
+        if (controller.signal.aborted || disposedRef.current) return
+      }
+      pollTimer = setTimeout(() => void poll(), 1000)
+    }
+    pollTimer = setTimeout(() => void poll(), 500)
     try {
       await api.post('/apps', {
         app_key: cur.key,
         name: instName,
         mirror: instMirror,
+        open_firewall: instOpenFw,
+        progress_id: progressId,
         params: {
           ...instParams,
           ...(instCpu ? { cpu_limit: instCpu } : {}),
@@ -901,12 +945,22 @@ export function useDockerStoreModel() {
           ...(instRestart ? { restart: instRestart } : {}),
           ...(instNetwork ? { network: instNetwork } : {})
         }
-      }, { timeout: 900000 })
+      }, { timeout: 1900000, signal: controller.signal })
+      controller.abort()
+      if (disposedRef.current) return
+      setInstallProgress({ progress: 100, stage: '部署完成', status: 'succeeded' })
       toast.success('部署完成')
       setDlg(false)
       void loadRef.current()
+    } catch (error) {
+      if (!disposedRef.current) {
+        const message = error instanceof Error ? error.message : '部署失败，请重试'
+        setInstallProgress((current) => ({ progress: current?.progress || 0, stage: message, status: 'failed' }))
+      }
     } finally {
-      setDeploying(false)
+      controller.abort()
+      clearTimeout(pollTimer)
+      if (!disposedRef.current) setDeploying(false)
     }
   }
 
@@ -1086,7 +1140,8 @@ export function useDockerStoreModel() {
     // 镜像源设置
     mirrorInfo, mirrorForm, updateMirrorForm, addPreset, mirrorSaving, saveMirrors,
     // 部署抽屉
-    dlg, setDlg, deploying, cur, instName, setInstName, instMirror, setInstMirror, instParams, setParam,
+    dlg, setDlg, changeInstallOpen, deploying, installProgress, instOpenFw, setInstOpenFw,
+    cur, instName, setInstName, instMirror, setInstMirror, instParams, setParam,
     instCpu, setInstCpu, instMem, setInstMem, instRestart, setInstRestart, instNetwork, setInstNetwork,
     mirrorOptions, deploy,
     // 日志 / 拉取弹窗

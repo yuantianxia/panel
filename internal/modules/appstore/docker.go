@@ -280,47 +280,28 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 	if validResLimit(req.CpuLim, req.MemLim) {
 		req.Content = applyResourceLimits(req.Content, req.CpuLim, req.MemLim)
 	}
+	if err := ensureDockerForCompose(); err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
 	var count int64
 	m.db.Model(&AppInst{}).Where("name = ?", req.Name).Count(&count)
 	if count > 0 {
 		core.Err(c, 400, "同名实例已存在")
 		return
 	}
-	// 同名"保留数据卸载"后的重部署：目录与 compose 文件可能属于既有数据，
-	// 部署失败只能回退本次写入，不得清空旧目录（与 installComposeData 同约束）。
+	// 与模板安装共用暂存/预拉取/快照回滚：保留数据卸载后的目录在部署失败时也会完整恢复。
 	appDataMu.Lock()
 	defer appDataMu.Unlock()
-	dir := m.dir(req.Name)
-	composePath := m.composeFile(req.Name)
-	reused := false
-	var prevCompose []byte
-	if b, e := os.ReadFile(composePath); e == nil {
-		reused = true
-		prevCompose = b
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "conf"), 0o755); err != nil {
+	if _, err := m.installComposeStaged(req.Name, req.Content, req.Content, false, nil); err != nil {
 		core.Err(c, 500, err.Error())
-		return
-	}
-	if err := os.WriteFile(composePath, []byte(req.Content), 0o644); err != nil {
-		core.Err(c, 500, err.Error())
-		return
-	}
-	if out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(composePath, "up", "-d")...); err != nil {
-		// 本次 up -d 可能留下部分容器，先尽力回收，再决定目录处置。
-		_, _, _ = execx.Run("appstore", 5*time.Minute, "docker", composeArgs(composePath, "down")...)
-		if reused {
-			_ = os.WriteFile(composePath, prevCompose, 0o644)
-			core.Err(c, 500, fmt.Sprintf("部署失败(exit %d): %s（检测到既有数据目录，原内容已保留）", code, strings.TrimSpace(out)))
-			return
-		}
-		_ = os.RemoveAll(dir)
-		core.Err(c, 500, fmt.Sprintf("部署失败(exit %d): %s", code, strings.TrimSpace(out)))
 		return
 	}
 	params, _ := json.Marshal(map[string]string{"source": "custom"})
 	row := AppInst{Name: req.Name, AppKey: "custom-compose", Kind: "compose", Params: string(params), Version: ""}
 	if err := m.db.Create(&row).Error; err != nil {
+		composePath := m.composeFile(req.Name)
+		_, _, _ = m.runComposeRaw(5*time.Minute, "compose", "-f", composePath, "down")
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -689,8 +670,8 @@ func dockerPull(c *gin.Context) {
 		return
 	}
 	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", "pull", image)
-	if err != nil {
-		core.Err(c, 500, fmt.Sprintf("拉取失败(exit %d): %s", code, tailOut(out)))
+	if err != nil || code != 0 {
+		core.Err(c, 500, explainComposeError(out, code).Error())
 		return
 	}
 	core.OK(c, gin.H{"ok": true, "output": tailOut(out)})

@@ -100,6 +100,8 @@ type offlineDocker struct {
 	volumes                                  map[string]string
 	calls                                    []string
 	failUp, failImport, failCopy, failExport bool
+	failPull, mirrorPullFails, badContainer  bool
+	logsText                                 string
 }
 
 func (d *offlineDocker) run(_ string, _ time.Duration, cmd string, args ...string) (string, int, error) {
@@ -126,8 +128,40 @@ func (d *offlineDocker) run(_ string, _ time.Duration, cmd string, args ...strin
 			switch a {
 			case "config":
 				return d.config, 0, nil
-			case "ps":
+			case "pull":
+				composeFile := ""
+				for i, v := range args {
+					if v == "-f" && i+1 < len(args) {
+						composeFile = args[i+1]
+					}
+				}
+				b, _ := os.ReadFile(composeFile)
+				if d.mirrorPullFails && strings.Contains(string(b), "proxy.mirror/") {
+					return "Image gitea/act_runner:0.2.13 Error pull access denied for gitea/act_runner, repository does not exist or may require 'docker login'", 1, errors.New("exit status 1")
+				}
+				if d.failPull {
+					return " Image gitea/act-runner:latest Pulling \n Image gitea/act-runner:latest Error pull access denied for gitea/act-runner, repository does not exist or may require 'docker login'\nError response from daemon: pull access denied for gitea/act-runner, repository does not exist or may require 'docker login'", 1, errors.New("exit status 1")
+				}
 				return "", 0, nil
+			case "ps":
+				hasFormat := false
+				for _, v := range args {
+					if v == "--format" {
+						hasFormat = true
+					}
+				}
+				if hasFormat {
+					if d.badContainer {
+						return `[{"Service":"app","Name":"demo-app-1","State":"exited","ExitCode":1,"Status":"Exited (1) 2 seconds ago"}]`, 0, nil
+					}
+					return `[{"Service":"app","Name":"demo-app-1","State":"running","ExitCode":0,"Status":"Up 5 seconds"}]`, 0, nil
+				}
+				return "", 0, nil
+			case "logs":
+				if d.logsText != "" {
+					return d.logsText, 0, nil
+				}
+				return "Error: Runner registered failed: invalid token", 0, nil
 			case "stop", "down":
 				return "", 0, nil
 			case "up":
@@ -221,6 +255,9 @@ func (d *offlineDocker) run(_ string, _ time.Duration, cmd string, args ...strin
 
 func newOfflineDocker(t *testing.T, withVolume bool) (*Module, *offlineDocker) {
 	t.Helper()
+	prevWaits := composePostStartWaits
+	composePostStartWaits = []time.Duration{0}
+	t.Cleanup(func() { composePostStartWaits = prevWaits })
 	root := t.TempDir()
 	m := &Module{dataDir: root}
 	d := &offlineDocker{t: t, m: m, volumes: map[string]string{}, config: `{"name":"demo","services":{"app":{}},"volumes":{}}`}
@@ -467,5 +504,83 @@ func TestComposeBindGuardAllowsSocketAndReadOnly(t *testing.T) {
 	cfg.Services["app"] = svc
 	if e := validateComposeBinds(dir, cfg); e == nil || !strings.Contains(e.Error(), "不支持自动安全回滚") {
 		t.Fatalf("writable external bind must fail: %v", e)
+	}
+}
+
+func TestComposeFreshInstallFailureMessageAndPullPreflight(t *testing.T) {
+	m, d := newOfflineDocker(t, false)
+	if err := os.RemoveAll(m.dir("demo")); err != nil {
+		t.Fatal(err)
+	}
+	d.failPull = true
+	_, err := m.installComposeData("demo", "services:\n  app:\n    image: gitea/act-runner:latest\n")
+	if err == nil || !strings.Contains(err.Error(), "镜像拉取失败") || strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("unexpected pull error: %v", err)
+	}
+	if _, statErr := os.Stat(m.dir("demo")); !os.IsNotExist(statErr) {
+		t.Fatalf("fresh dir must not exist after pull preflight failure: %v", statErr)
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, " up ") {
+			t.Fatalf("up must not run when pull fails: %v", d.calls)
+		}
+	}
+
+	// 全新目录在 up 失败时，提示本次已清理而不是误导性的「原配置和数据已保留」。
+	d.failPull = false
+	d.failUp = true
+	_, err = m.installComposeData("demo", "services:\n  app:\n    image: gitea/act_runner:0.2.13\n")
+	if err == nil || !strings.Contains(err.Error(), "已清理本次创建的容器与文件") || strings.Contains(err.Error(), "原配置和数据已保留") {
+		t.Fatalf("fresh rollback message inaccurate: %v", err)
+	}
+}
+
+func TestComposeMirrorPullFallbackToOfficial(t *testing.T) {
+	m, d := newOfflineDocker(t, false)
+	d.mirrorPullFails = true
+	tpl := &Template{Key: "demo", Kind: "compose", Gen: func(p map[string]string) (string, error) {
+		return "services:\n  app:\n    image: gitea/act_runner:0.2.13\n    volumes:\n      - ./data:/data\n", nil
+	}}
+	s, err := m.installCompose(tpl, "demo", map[string]string{}, MirrorDef{ID: "m1", Name: "测试加速", Docker: "proxy.mirror"})
+	if err != nil {
+		t.Fatalf("expected fallback success, got %v", err)
+	}
+	if !strings.Contains(s, "回退官方直连") {
+		t.Fatalf("fallback not mentioned in status: %s", s)
+	}
+	content := dataTestRead(t, m.composeFile("demo"))
+	if strings.Contains(content, "proxy.mirror/") {
+		t.Fatalf("compose must use official image after fallback: %s", content)
+	}
+}
+
+func TestComposeVerifyCatchesExitedContainerAndRollsBack(t *testing.T) {
+	m, d := newOfflineDocker(t, true)
+	d.badContainer = true
+	d.logsText = "FATAL: invalid registration token"
+	oldValue := dataTestRead(t, filepath.Join(m.dir("demo"), "data", "value"))
+	_, err := m.installComposeData("demo", "new-compose")
+	if err == nil || !strings.Contains(err.Error(), "FATAL: invalid registration token") || !strings.Contains(err.Error(), "已恢复原配置和数据") {
+		t.Fatalf("expected verify rollback with logs, got %v", err)
+	}
+	if got := dataTestRead(t, filepath.Join(m.dir("demo"), "data", "value")); got != oldValue {
+		t.Fatalf("old bind data not restored: %s", got)
+	}
+}
+
+func TestComposeParamAndImageNormalization(t *testing.T) {
+	if got := normalizeComposeImages("image: gitea/act-runner:latest"); !strings.Contains(got, "gitea/act_runner:latest") {
+		t.Fatalf("image normalization failed: %s", got)
+	}
+	params := []Param{
+		{Key: "port", Label: "端口", Def: "3000", Required: true},
+		{Key: "token", Label: "注册令牌", Required: true},
+	}
+	if _, err := normalizeComposeParams(params, map[string]string{}); err == nil || !strings.Contains(err.Error(), "注册令牌") {
+		t.Fatalf("expected required token error, got %v", err)
+	}
+	p, err := normalizeComposeParams(params, map[string]string{"token": "abc"})
+	if err != nil || p["port"] != "3000" {
+		t.Fatalf("default fill failed: %v %v", p, err)
 	}
 }

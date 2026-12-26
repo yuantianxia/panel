@@ -2373,6 +2373,14 @@ func (m *Module) install(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
+	if tpl.Kind == "compose" || (tpl.Key == "mysql" && isMysql5x(req.Version)) {
+		var perr error
+		p, perr = normalizeComposeParams(tpl.Params, p)
+		if perr != nil {
+			core.Err(c, 400, perr.Error())
+			return
+		}
+	}
 
 	var status string
 	var scriptInfo map[string]string // 脚本回显（URL/USER/PASS/PORTS）
@@ -2395,7 +2403,7 @@ func (m *Module) install(c *gin.Context) {
 			return
 		}
 		report(20, "拉取镜像并部署 MySQL 容器")
-		s, err := m.installCompose(composeTpl, req.Name, p, mirror)
+		s, err := m.installCompose(composeTpl, req.Name, p, mirror, report)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
@@ -2446,19 +2454,19 @@ func (m *Module) install(c *gin.Context) {
 			core.Err(c, 400, err.Error())
 			return
 		}
-		mirror, mirrorNote := resolveMirror(req.Mirror, "compose")
+		mirror, _ := resolveMirror(req.Mirror, "compose")
 		report(15, "检查并准备 Docker 运行环境")
 		if err := ensureDockerForCompose(); err != nil {
 			core.Err(c, 500, err.Error())
 			return
 		}
-		report(20, "拉取镜像并部署容器")
-		s, err := m.installCompose(tpl, req.Name, p, mirror)
+		report(20, "准备部署容器")
+		s, err := m.installCompose(tpl, req.Name, p, mirror, report)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
 		}
-		status = s + "，镜像源: " + mirrorNote
+		status = s
 		if y, gerr := tpl.Gen(p); gerr == nil {
 			composeYAML = y
 		}
@@ -2514,30 +2522,46 @@ func (m *Module) install(c *gin.Context) {
 
 // ---- compose 安装 ----
 
-func (m *Module) installCompose(tpl *Template, name string, p map[string]string, mirror MirrorDef) (string, error) {
+func (m *Module) installCompose(tpl *Template, name string, p map[string]string, mirror MirrorDef, report ...func(int, string)) (string, error) {
 	if p == nil {
 		p = map[string]string{}
 	}
 	p["__name"] = name // 模板内可用实例名（container_name 前缀等）
-	content, err := tpl.Gen(p)
+	raw, err := tpl.Gen(p)
 	if err != nil {
 		return "", err
 	}
+	decorate := func(c string) string {
+		if validResLimit(p["cpu_limit"], p["mem_limit"]) {
+			c = applyResourceLimits(c, p["cpu_limit"], p["mem_limit"])
+		}
+		if s := p["restart"]; s != "" {
+			c = applyRestartPolicy(c, s)
+		}
+		if p["network"] == "host" {
+			c = applyHostNetwork(c)
+		}
+		return c
+	}
+	official := decorate(normalizeComposeImages(raw))
+	content := official
+	mirrored := false
 	if mirror.Docker != "" {
-		content = applyDockerMirror(content, mirror.Docker)
+		content = applyDockerMirror(official, mirror.Docker)
+		mirrored = content != official
 	}
-	// 可选资源限额（cpu/mem 非法时忽略而非报错——高级可选项不阻断部署）
-	if validResLimit(p["cpu_limit"], p["mem_limit"]) {
-		content = applyResourceLimits(content, p["cpu_limit"], p["mem_limit"])
+	var rb func(int, string)
+	if len(report) > 0 {
+		rb = report[0]
 	}
-	// 高级参数：重启策略 / host 网络
-	if s := p["restart"]; s != "" {
-		content = applyRestartPolicy(content, s)
+	fallback, err := m.installComposeStaged(name, content, official, mirrored, rb)
+	if err != nil {
+		return "", err
 	}
-	if p["network"] == "host" {
-		content = applyHostNetwork(content)
+	if fallback {
+		return "容器已启动（加速源拉取失败，已自动回退官方直连）", nil
 	}
-	return m.installComposeData(name, content)
+	return "容器已启动（镜像源: " + mirror.Name + "）", nil
 }
 
 // validateComposeBinds 拒绝实例目录外的可写 bind：这些宿主路径无法被安装任务
@@ -2561,28 +2585,43 @@ func validateComposeBinds(dir string, cfg resolvedCompose) error {
 	return nil
 }
 
-// installComposeData stages generated configuration and keeps the original directory
-// untouched until success. The caller serializes this with backup/restore/uninstall.
+// installComposeData 保留给测试与无加速配置的调用方。
 func (m *Module) installComposeData(name, content string) (string, error) {
-	dir, err := filepath.Abs(m.dir(name))
+	_, err := m.installComposeStaged(name, content, content, false, nil)
 	if err != nil {
 		return "", err
 	}
+	return "容器已启动", nil
+}
+
+// installComposeStaged 先在暂存目录校验配置并预拉镜像（失败不动原目录/数据卷），
+// 再快照既有数据、启动并复核容器运行态；任何失败都回滚本次改动。
+func (m *Module) installComposeStaged(name, content, officialContent string, mirrored bool, report func(int, string)) (bool, error) {
+	notify := func(pct int, stage string) {
+		if report != nil {
+			report(pct, stage)
+		}
+	}
+	failPre := func(format string, a ...any) (bool, error) { return false, fmt.Errorf(format, a...) }
+	dir, err := filepath.Abs(m.dir(name))
+	if err != nil {
+		return failPre("%v", err)
+	}
 	if err = os.MkdirAll(filepath.Dir(dir), 0755); err != nil {
-		return "", err
+		return failPre("%v", err)
 	}
 	existed := false
 	if fi, e := os.Lstat(dir); e == nil {
 		if !fi.IsDir() {
-			return "", fmt.Errorf("实例路径不是普通目录，拒绝重装")
+			return failPre("实例路径不是普通目录，拒绝安装")
 		}
 		existed = true
 	} else if !os.IsNotExist(e) {
-		return "", e
+		return false, e
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(dir), ".install-")
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	keep := false
 	defer func() {
@@ -2592,38 +2631,51 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 	}()
 	generated := filepath.Join(stage, "docker-compose.yml")
 	if err = os.WriteFile(generated, []byte(content), 0600); err != nil {
-		return "", err
+		return false, err
 	}
 	args := func(action ...string) []string {
-		return append([]string{"compose", "--project-directory", dir, "-f", generated}, action...)
+		return composeProjectArgs(dir, generated, action...)
 	}
-	resolved, err := m.dataRun(time.Minute, "docker", args("config", "--format", "json")...)
-	if err != nil {
-		return "", err
+	notify(21, "校验 Compose 配置")
+	resOut, resCode, resErr := m.runComposeRaw(time.Minute, args("config", "--format", "json")...)
+	if resErr != nil || resCode != 0 {
+		return failPre("Compose 配置校验失败：%v", explainComposeError(resOut, resCode))
 	}
-	volumes, err := composeVolumeMapping([]byte(resolved))
+	volumes, err := composeVolumeMapping([]byte(resOut))
 	if err != nil {
-		return "", err
+		return failPre("解析数据卷配置失败：%v", err)
 	}
 	var cfg resolvedCompose
-	if err = json.Unmarshal([]byte(resolved), &cfg); err != nil {
-		return "", err
+	if err = json.Unmarshal([]byte(resOut), &cfg); err != nil {
+		return failPre("解析 Compose 配置失败：%v", err)
 	}
-	// 实例目录外的可写 bind 数据无法被本任务快照/回滚；只读挂载与 socket 端点
-	// （如 Portainer 模板的 /var/run/docker.sock）不含实例数据，回滚无需还原。
 	if err := validateComposeBinds(dir, cfg); err != nil {
-		return "", err
+		return false, err
 	}
 	prior, err := m.dataRun(time.Minute, "docker", args("ps", "-aq")...)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if strings.TrimSpace(prior) != "" {
-		return "", fmt.Errorf("同项目容器仍存在，拒绝重装以免修改既有资源")
+		return failPre("同项目容器仍存在，拒绝覆盖运行中的容器；请先停止或卸载同名实例")
 	}
+
+	// 预拉镜像在卷导出与目录替换之前，镜像名写错/仓库拒绝/网络超时时零副作用快速失败。
+	pullDir := stage
+	_, fallback, pullErr := prePullCompose(m, pullDir, generated, officialContent, mirrored, notify)
+	if pullErr != nil {
+		return failPre("镜像拉取失败：%v（未改动任何已有配置与数据）", pullErr)
+	}
+	if fallback {
+		content = officialContent
+		if err = os.WriteFile(generated, []byte(content), 0600); err != nil {
+			return false, err
+		}
+	}
+
 	allVolumes, err := m.dataRun(time.Minute, "docker", "volume", "ls", "--format", "{{.Name}}")
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	present := map[string]bool{}
 	for _, v := range strings.Fields(allVolumes) {
@@ -2637,25 +2689,29 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 			newVolumes = append(newVolumes, v)
 		}
 	}
+	hasOriginal := existed || len(oldVolumes) > 0
+	if hasOriginal {
+		notify(50, "备份既有配置与数据卷")
+	}
 	if err = m.exportVolumes(stage, oldVolumes); err != nil {
-		return "", err
+		return failPre("备份既有数据卷失败，已中止安装（原配置与数据未改动）：%v", err)
 	}
 	original := filepath.Join(stage, "original")
 	if existed {
 		if err = os.Rename(dir, original); err != nil {
-			return "", err
+			return failPre("切换暂存目录失败：%v", err)
 		}
 	}
 	started := false
-	fail := func(cause error) (string, error) {
+	fail := func(cause error) (bool, error) {
 		if started {
 			if _, e := m.dataRun(5*time.Minute, "docker", args("down")...); e != nil {
 				keep = true
-				return "", fmt.Errorf("安装未完成: %v；停止此次容器失败: %v；原数据保留于 %s", cause, e, stage)
+				return false, fmt.Errorf("安装未完成：%v；停止本次容器失败：%v；原数据已备份保留于 %s", cause, e, stage)
 			}
 			if e := m.restoreVolumes(stage, oldVolumes); e != nil {
 				keep = true
-				return "", fmt.Errorf("安装未完成: %v；卷回滚失败: %v；原数据保留于 %s", cause, e, stage)
+				return false, fmt.Errorf("安装未完成：%v；数据卷回滚失败：%v；原数据保留于 %s", cause, e, stage)
 			}
 			for _, v := range newVolumes {
 				if _, e := m.dataRun(time.Minute, "docker", "volume", "rm", v.Name); e != nil {
@@ -2666,22 +2722,25 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 		// dir is now exclusively this attempt's copy, never the retained original.
 		if e := os.RemoveAll(dir); e != nil {
 			keep = true
-			return "", fmt.Errorf("安装未完成: %v；清理失败: %v；原数据保留于 %s", cause, e, stage)
+			return false, fmt.Errorf("安装未完成：%v；清理失败：%v；原数据保留于 %s", cause, e, stage)
 		}
 		if existed {
 			if e := os.Rename(original, dir); e != nil {
 				keep = true
-				return "", fmt.Errorf("安装未完成: %v；原目录回滚失败: %v；保留于 %s", cause, e, stage)
+				return false, fmt.Errorf("安装未完成：%v；原目录回滚失败：%v；保留于 %s", cause, e, stage)
 			}
 		}
 		if keep {
-			return "", fmt.Errorf("安装未完成，原配置和数据已恢复，但新卷清理失败（保留 %s）: %w", stage, cause)
+			return false, fmt.Errorf("安装未完成，原配置和数据已恢复，但部分新卷清理未完成（备份保留于 %s）：%v", stage, cause)
 		}
-		return "", fmt.Errorf("安装未完成，原配置和数据已保留: %w", cause)
+		if hasOriginal {
+			return false, fmt.Errorf("安装未完成，已恢复原配置和数据：%v", cause)
+		}
+		return false, fmt.Errorf("安装未完成，已清理本次创建的容器与文件：%v", cause)
 	}
 	if existed {
 		if err = m.copyAppTree(original, dir); err != nil {
-			return fail(err)
+			return fail(fmt.Errorf("恢复原目录文件失败：%w", err))
 		}
 	}
 	for _, sub := range []string{"conf", "www"} {
@@ -2696,11 +2755,22 @@ func (m *Module) installComposeData(name, content string) (string, error) {
 	if err = os.WriteFile(compose, []byte(content), 0644); err != nil {
 		return fail(err)
 	}
+	notify(70, "启动容器")
 	started = true
-	if _, err = m.dataRun(15*time.Minute, "docker", composeArgs(compose, "up", "-d")...); err != nil {
+	upOut, upCode, upErr := m.runComposeRaw(15*time.Minute, composeProjectArgs(dir, compose, "up", "-d")...)
+	if upErr != nil || upCode != 0 {
+		return fail(fmt.Errorf("容器启动失败：%w", explainComposeError(upOut, upCode)))
+	}
+	notify(82, "检查容器运行状态")
+	services := make([]string, 0, len(cfg.Services))
+	for svc := range cfg.Services {
+		services = append(services, svc)
+	}
+	sort.Strings(services)
+	if err = verifyComposeContainers(m, dir, compose, services); err != nil {
 		return fail(err)
 	}
-	return "容器已启动", nil
+	return fallback, nil
 }
 
 // ---- native 安装 ----
