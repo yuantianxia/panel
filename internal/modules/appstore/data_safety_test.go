@@ -584,3 +584,37 @@ func TestComposeParamAndImageNormalization(t *testing.T) {
 		t.Fatalf("default fill failed: %v %v", p, err)
 	}
 }
+
+func TestVerifyComposeWaitsForStartingHealthcheck(t *testing.T) {
+	prevWaits := composePostStartWaits
+	prevInt := composeHealthPollInterval
+	composePostStartWaits = []time.Duration{0}
+	composeHealthPollInterval = 0
+	t.Cleanup(func() {
+		composePostStartWaits = prevWaits
+		composeHealthPollInterval = prevInt
+	})
+
+	calls := 0
+	m := &Module{dataDir: t.TempDir()}
+	m.dataCommand = func(_ string, _ time.Duration, cmd string, args ...string) (string, int, error) {
+		for _, a := range args {
+			if a == "logs" {
+				return "level=error msg=\"register failed: invalid token\"", 0, nil
+			}
+		}
+		calls++
+		health := "starting"
+		if calls >= 3 {
+			health = "unhealthy"
+		}
+		return `[{"Service":"runner","State":"running","Health":"` + health + `","ExitCode":0}]`, 0, nil
+	}
+	err := verifyComposeContainers(m, t.TempDir(), "docker-compose.yml", []string{"runner"})
+	if err == nil || !strings.Contains(err.Error(), "unhealthy") || !strings.Contains(err.Error(), "register failed: invalid token") {
+		t.Fatalf("expected unhealthy rollback after starting grace, got %v", err)
+	}
+	if calls < 3 {
+		t.Fatalf("must keep polling while health is starting, calls=%d", calls)
+	}
+}

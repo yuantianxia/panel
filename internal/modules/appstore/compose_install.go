@@ -16,6 +16,7 @@ import (
 
 // composePostStartWaits 启动后的累计观察间隔（3s 首查、再过 6s 复查），末次仍异常才回滚。
 var composePostStartWaits = []time.Duration{3 * time.Second, 6 * time.Second}
+var composeHealthPollInterval = 4 * time.Second
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 var imageDeniedRe = regexp.MustCompile(`pull access denied for ([^\s,]+)`)
@@ -220,33 +221,63 @@ func badComposeServices(entries []composePsEntry, expected []string) []string {
 	return bad
 }
 
-// verifyComposeContainers 观察容器在启动后是否保持运行/健康；失败时附带最近日志供直接定位。
+func startingComposeServices(entries []composePsEntry, expected []string) bool {
+	want := map[string]bool{}
+	for _, s := range expected {
+		want[s] = true
+	}
+	for _, e := range entries {
+		if want[e.Service] && strings.EqualFold(e.Health, "starting") {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyComposeContainers 观察容器在启动后是否保持运行/健康；若容器 healthcheck 仍在 starting
+// 则继续有界等待其收敛（避免健康检查尚未跑完就误报安装成功），失败时附带最近日志供直接定位。
 func verifyComposeContainers(m *Module, projectDir, file string, services []string) error {
 	if len(composePostStartWaits) == 0 {
 		return nil
 	}
 	var bad []string
 	checked := false
+	var lastEntries []composePsEntry
+	poll := func() bool {
+		out, code, err := m.runComposeRaw(30*time.Second, composeProjectArgs(projectDir, file, "ps", "--format", "json")...)
+		if err != nil || code != 0 {
+			return false
+		}
+		entries, ok := parseComposePs(out)
+		if !ok {
+			return false
+		}
+		lastEntries = entries
+		return true
+	}
 	for _, d := range composePostStartWaits {
 		if d > 0 {
 			time.Sleep(d)
 		}
-		out, code, err := m.runComposeRaw(30*time.Second, composeProjectArgs(projectDir, file, "ps", "--format", "json")...)
-		if err != nil || code != 0 {
-			slog.Warn("compose ps 状态检查不可用，跳过运行态复核", "err", err, "code", code)
-			return nil
-		}
-		entries, ok := parseComposePs(out)
-		if !ok {
+		if !poll() {
+			slog.Warn("compose ps 状态检查不可用，跳过运行态复核")
 			return nil
 		}
 		checked = true
-		bad = badComposeServices(entries, services)
+		bad = badComposeServices(lastEntries, services)
+	}
+	// 仅在配置了 healthcheck 且仍处 start_period 的容器上延长观察（最长 75s），不影响无健康检查模板。
+	for extra, n := time.Duration(0), 0; checked && len(bad) == 0 && startingComposeServices(lastEntries, services) && extra < 75*time.Second && n < 50; extra, n = extra+composeHealthPollInterval, n+1 {
+		time.Sleep(composeHealthPollInterval)
+		if !poll() {
+			return nil
+		}
+		bad = badComposeServices(lastEntries, services)
 	}
 	if !checked || len(bad) == 0 {
 		return nil
 	}
-	logOut, _, _ := m.runComposeRaw(30*time.Second, composeProjectArgs(projectDir, file, "logs", "--tail=40", "--no-color")...)
+	logOut, _, _ := m.runComposeRaw(30*time.Second, composeProjectArgs(projectDir, file, "logs", "--tail=120", "--no-color")...)
 	tail := cleanComposeLines(logOut, 14, 1400)
 	if tail != "" {
 		return fmt.Errorf("容器启动后状态异常（%s）。最近日志：\n%s", strings.Join(bad, ", "), tail)
