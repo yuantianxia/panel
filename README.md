@@ -171,7 +171,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | joplin-server | Joplin 同步服务端（内置 PostgreSQL，baseurl 必填） | port, baseurl, db_pass |
 | node-red | Node-RED 流程自动化（配 Home Assistant/Mosquitto） | port |
 | esphome | ESPHome DIY 固件平台（host 网络，:6052，配 Home Assistant） | — |
-| gitea-runner | Gitea Actions Runner（`gitea/act_runner:0.2.13` 环境变量自动注册，docker 执行器） | gitea_url, token, labels(可选) |
+| gitea-runner | Gitea Actions Runner（`gitea/act_runner:0.2.13` 自动注册 + `.runner` 健康检查，失败自动回滚） | gitea_url, token, labels(可选) |
 | gitlab-runner | GitLab Runner（非交互注册 + 常驻运行） | gitlab_url, token |
 | verdaccio | Verdaccio npm 私有代理仓库（npm set registry 即用） | port |
 | cyberchef | CyberChef 数据转换瑞士军刀（纯前端无状态） | port |

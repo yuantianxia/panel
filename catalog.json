@@ -2952,7 +2952,7 @@
       "version": "latest",
       "category": "开发工具",
       "icon": "🏃",
-      "desc": "Gitea 官方 Actions Runner（gitea/act_runner 0.2.13，docker 执行器，环境变量自动注册）。注册令牌获取: Gitea 管理后台 → 站点管理 → Actions → Runners → 创建注册令牌；容器挂 docker.sock 执行构建。令牌错误或地址不可达时会启动检查并自动清理回滚。",
+      "desc": "Gitea 官方 Actions Runner（gitea/act_runner 0.2.13，docker 执行器，环境变量自动注册）。注册令牌获取: Gitea 管理后台 → 站点管理 → Actions → Runners → 创建注册令牌；容器挂 docker.sock 执行构建。内置健康检查（以 /data/.runner 生成为准），令牌错误或地址不可达时会判定安装失败并自动清理回滚。",
       "params": [
         {
           "key": "gitea_url",
@@ -2973,7 +2973,7 @@
           "required": false
         }
       ],
-      "compose": "services:\n  gitea-runner:\n    image: gitea/act_runner:0.2.13\n    restart: unless-stopped\n    environment:\n      - GITEA_INSTANCE_URL={{gitea_url}}\n      - GITEA_RUNNER_REGISTRATION_TOKEN={{token}}\n      - GITEA_RUNNER_NAME={{__name}}\n      - GITEA_RUNNER_LABELS={{labels}}\n      - GITEA_MAX_REG_ATTEMPTS=2\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./data:/data\n"
+      "compose": "services:\n  gitea-runner:\n    image: gitea/act_runner:0.2.13\n    restart: unless-stopped\n    environment:\n      - GITEA_INSTANCE_URL={{gitea_url}}\n      - GITEA_RUNNER_REGISTRATION_TOKEN={{token}}\n      - GITEA_RUNNER_NAME={{__name}}\n      - GITEA_RUNNER_LABELS={{labels}}\n      - GITEA_MAX_REG_ATTEMPTS=5\n      - TZ=Asia/Shanghai\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n      - ./data:/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"test -s /data/.runner\"]\n      interval: 5s\n      timeout: 3s\n      retries: 9\n      start_period: 15s\n"
     },
     {
       "key": "gitlab-runner",
