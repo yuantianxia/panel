@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -111,7 +112,21 @@ func (m *Module) installMySQL(c *gin.Context) {
 		return
 	}
 	if err != nil || code != 0 {
-		if strings.Contains(out, "ALREADY_INSTALLED") || strings.Contains(out, "DATA_DIR_NOT_EMPTY") {
+		if strings.Contains(out, "ALREADY_INSTALLED") {
+			// 本机已有 MySQL/MariaDB 软件包但连接失败（常见于服务未启动、假死或防火墙 DROP）：
+			// 不重复安装也不清空数据，改为拉起已有服务并校验 root 认证。
+			startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c",
+				"systemctl enable --now mysql 2>/dev/null || systemctl enable --now mariadb 2>/dev/null || systemctl enable --now mysqld 2>/dev/null")
+			m.waitForPort(getMysql(m.db).Port)
+			msg := m.ConfigureMysqlRoot()
+			if startErr == nil && startCode == 0 {
+				core.OK(c, gin.H{"ok": true, "message": "检测到本机已安装 MySQL/MariaDB，已启动服务并完成认证检查。" + msg})
+			} else {
+				core.OK(c, gin.H{"ok": true, "message": "本机已安装 MySQL/MariaDB，自动拉起服务未成功（" + tailMsg(startOut) + "），请使用「重启服务」或检查系统防火墙/日志。" + msg})
+			}
+			return
+		}
+		if strings.Contains(out, "DATA_DIR_NOT_EMPTY") {
 			core.Err(c, 409, "检测到本机已有 MySQL/MariaDB 实例或非空数据目录：为保护既有数据，默认安装不会卸载或清空。"+
 				"请先备份并迁移数据，或手动卸载后再安装（engine 转换请走独立迁移流程）。")
 			return
@@ -216,10 +231,79 @@ func (m *Module) ConfigureMysqlRoot() string {
 	if _, _, err := execx.Run("db", 15*time.Second, "sh", "-c", "mysql -h127.0.0.1 -uroot -p'"+pw+"' -e 'SELECT 1' >/dev/null 2>&1"); err != nil {
 		return "（root 密码已设置但 TCP 验证未通过，请检查 bind-address）"
 	}
-	cfg := MysqlCfg{Host: "127.0.0.1", Port: 3306, User: "root", Password: pw}
+	cfg := MysqlCfg{Host: "127.0.0.1", Port: getMysql(m.db).Port, User: "root", Password: pw}
 	data, _ := json.Marshal(cfg)
 	_ = core.SetSetting(m.db, core.KMysqlCfg, string(data))
 	return "root 认证已修复（Error 1698/1045）：root@localhost 保留 socket 免密、root@127.0.0.1 走 TCP 密码登录，连接配置已保存到面板。"
+}
+
+func isLocalHost(host string) bool {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")) {
+	case "", "127.0.0.1", "localhost", "::1", "0.0.0.0":
+		return true
+	}
+	return false
+}
+
+// localEngineStatus 探测本机数据库软件包是否已安装及 systemd 服务状态（最多 4s 超时）。
+func localEngineStatus(engine string) (bool, string) {
+	if runtime.GOOS != "linux" {
+		return false, ""
+	}
+	script := `i=0; (command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || rpm -q mysql-server mysql-community-server mariadb-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii +(mysql-server|mysql-community-server|mariadb-server)')) && i=1; echo "installed=$i"; st=inactive; for u in mysql mariadb mysqld; do s=$(systemctl is-active "$u" 2>/dev/null); if [ "$s" = active ]; then st=active; break; elif [ "$s" = failed ]; then st=failed; fi; done; echo "state=$st"`
+	if engine == "pg" {
+		script = `i=0; (command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 || rpm -q postgresql-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii +postgresql(-[0-9]+)? ')) && i=1; echo "installed=$i"; st=$(systemctl is-active postgresql 2>/dev/null || true); [ "$st" = active ] || st="inactive"; echo "state=$st"`
+	}
+	out, _, _ := execx.Run("db", 4*time.Second, "sh", "-c", script)
+	installed := strings.Contains(out, "installed=1")
+	state := ""
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "state=") {
+			state = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "state="))
+		}
+	}
+	return installed, state
+}
+
+// serviceControl 启动或重启本机数据库 systemd 服务（用于已安装但端口超时/未监听时自救）。
+func (m *Module) serviceControl(c *gin.Context) {
+	var req struct {
+		Engine string `binding:"required,oneof=mysql mariadb postgresql"`
+		Action string `binding:"required,oneof=start restart"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		core.BindErr(c, err)
+		return
+	}
+	if runtime.GOOS != "linux" {
+		core.Err(c, 400, "仅 Linux 系统支持 systemd 服务管理")
+		return
+	}
+	units := "mysql mariadb mysqld"
+	if req.Engine == "postgresql" {
+		units = "postgresql"
+	}
+	script := `action=` + req.Action + `; for u in ` + units + `; do
+  if systemctl cat "$u.service" >/dev/null 2>&1; then
+    systemctl "$action" "$u" && exit 0
+    exit 1
+  fi
+done
+` + map[bool]string{false: `echo "未找到数据库 systemd 服务单元（服务可能未安装）" >&2; exit 1`, true: `u=$(systemctl list-unit-files 'postgresql@*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); if [ -n "$u" ]; then systemctl "$action" "$u" && exit 0; exit 1; fi; echo "未找到 PostgreSQL systemd 服务单元（服务可能未安装）" >&2; exit 1`}[req.Engine == "postgresql"]
+
+	out, code, err := execx.Run("db", 120*time.Second, "sh", "-c", script)
+	if err != nil || code != 0 {
+		core.Err(c, 500, "操作服务失败（exit "+strconv.Itoa(code)+"）: "+tailMsg(out))
+		return
+	}
+	if req.Engine == "postgresql" {
+		m.waitForPort(getPg(m.db).Port)
+	} else {
+		m.waitForPort(getMysql(m.db).Port)
+	}
+	label := map[string]string{"mysql": "MySQL", "mariadb": "MariaDB", "postgresql": "PostgreSQL"}[req.Engine]
+	verb := map[string]string{"start": "已启动", "restart": "已重启"}[req.Action]
+	core.OK(c, gin.H{"ok": true, "message": label + " 服务" + verb})
 }
 
 func (m *Module) waitForPort(port int) {

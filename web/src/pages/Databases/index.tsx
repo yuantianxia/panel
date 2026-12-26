@@ -276,12 +276,31 @@ export default function DatabasesPage() {
                 <div className="min-w-0 flex-1 basis-72">
                   <h3 className="text-sm font-semibold text-foreground">连接 {ov.addr || engineLabel(engine)} 超时（不是密码问题）</h3>
                   <p className="mt-1 text-xs leading-5 text-muted">
-                    TCP 连接在限定时间内未建立成功。常见原因：数据库假死或连接数耗尽导致连接队列溢出（小内存机型默认 max_connections 较小）、防火墙 DROP 了端口、或目标地址网络不可达。建议先检查数据库服务状态与防火墙规则，再点击刷新重试。
+                    TCP 连接在限定时间内未建立成功。{isLocalTarget
+                      ? (ov.local_installed
+                        ? '本机已安装数据库软件包，可能是服务假死、连接队列溢出或本机防火墙 DROP 了端口。可先重启数据库服务，或点击「修复安装」重新拉起并校验认证。'
+                        : '本机未检测到已安装的数据库软件包。若本机防火墙 DROP 了端口，即使未安装也会表现为超时而非拒绝连接。可直接点击下方按钮一键安装，或在「修改连接配置」中连接远程数据库。')
+                      : '目标地址网络不可达、防火墙 DROP 了端口，或远端数据库假死/连接数耗尽。请检查远端服务与网络后刷新重试，或在「修改连接配置」中更换连接地址。'}
                   </p>
                   {ov.error ? <pre className="mt-2 max-h-28 overflow-auto rounded-lg bg-surface-secondary p-2.5 font-mono text-xs break-all whitespace-pre-wrap text-danger">{ov.error}</pre> : null}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="primary" icon={RefreshCw} loading={loading} onClick={() => void model.refreshEngine(engine, true)}>刷新重试</Button>
+                  {isLocalTarget ? (
+                    ov.local_installed ? (
+                      <>
+                        <Button type="primary" icon={RefreshCw} loading={model.installing === 'service'} disabled={model.installing !== null} onClick={() => void model.controlService(engine, 'restart')}>重启数据库服务</Button>
+                        <Button loading={model.installing === 'mysql' || model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb(engine === 'pg' ? 'postgresql' : 'mysql')}>修复安装 / 拉起服务</Button>
+                      </>
+                    ) : engine === 'mysql' ? (
+                      <>
+                        <Button type="primary" loading={model.installing === 'mysql'} disabled={model.installing !== null} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button>
+                        <Button loading={model.installing === 'mariadb'} disabled={model.installing !== null} onClick={() => void model.installDb('mariadb')}>安装 MariaDB</Button>
+                      </>
+                    ) : (
+                      <Button type="primary" loading={model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb('postgresql')}>一键安装 PostgreSQL</Button>
+                    )
+                  ) : null}
+                  <Button type={isLocalTarget ? 'default' : 'primary'} icon={RefreshCw} loading={loading} disabled={model.installing !== null} onClick={() => void model.refreshEngine(engine, true)}>刷新重试</Button>
                   <Button icon={Settings} onClick={() => model.openConnection(engine)}>修改连接配置</Button>
                 </div>
               </div>
@@ -320,14 +339,19 @@ export default function DatabasesPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {isLocalTarget ? (
-                    engine === 'mysql' ? (
-                      <>
-                        <Button type="primary" loading={model.installing === 'mysql'} disabled={model.installing !== null} onClick={() => void model.installDb('mysql')}>一键安装 MySQL（推荐）</Button>
-                        <Button loading={model.installing === 'mariadb'} disabled={model.installing !== null} onClick={() => void model.installDb('mariadb')}>安装 MariaDB</Button>
-                      </>
-                    ) : (
-                      <Button type="primary" loading={model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb('postgresql')}>一键安装 PostgreSQL</Button>
-                    )
+                    <>
+                      {ov.local_installed ? (
+                        <Button icon={RefreshCw} loading={model.installing === 'service'} disabled={model.installing !== null} onClick={() => void model.controlService(engine, 'start')}>启动数据库服务</Button>
+                      ) : null}
+                      {engine === 'mysql' ? (
+                        <>
+                          <Button type="primary" loading={model.installing === 'mysql'} disabled={model.installing !== null} onClick={() => void model.installDb('mysql')}>{ov.local_installed ? '修复安装 MySQL' : '一键安装 MySQL（推荐）'}</Button>
+                          {!ov.local_installed ? <Button loading={model.installing === 'mariadb'} disabled={model.installing !== null} onClick={() => void model.installDb('mariadb')}>安装 MariaDB</Button> : null}
+                        </>
+                      ) : (
+                        <Button type={ov.local_installed ? 'default' : 'primary'} loading={model.installing === 'postgresql'} disabled={model.installing !== null} onClick={() => void model.installDb('postgresql')}>{ov.local_installed ? '修复安装 PostgreSQL' : '一键安装 PostgreSQL'}</Button>
+                      )}
+                    </>
                   ) : null}
                   <Button type={isLocalTarget ? 'default' : 'primary'} icon={Settings} onClick={() => model.openConnection(engine)}>{isLocalTarget ? '连接配置（远程 / 自定义端口）' : '修改连接配置'}</Button>
                 </div>

@@ -107,7 +107,7 @@ export function useDatabasesModel() {
     const seq = ++seqRef.current[engine]
     setDataLoading((cur) => ({ ...cur, [engine]: true }))
     try {
-      if (withConfig) await loadConfig()
+      if (withConfig) await loadConfig().catch(() => undefined)
       const ov = await api.get('/dbmgr/overview', { params: { engine }, silent: true }) as EngineOverview
       if (seq !== seqRef.current[engine]) return
       setOverview((cur) => ({ ...cur, [engine]: ov }))
@@ -233,6 +233,16 @@ export function useDatabasesModel() {
       await loadConfig()
       await refreshEngine(engine)
       void refreshEngine('mysql')
+    } finally { setInstalling(null) }
+  }
+
+  const controlService = async (engine: DbEngine, action: 'start' | 'restart') => {
+    setInstalling('service')
+    try {
+      const kind = engine === 'pg' ? 'postgresql' : 'mysql'
+      const result = await api.post('/dbmgr/service', { engine: kind, action }, { timeout: 180000 }) as { message?: string }
+      toast.success(result?.message || '服务操作完成')
+      await refreshEngine(engine, true)
     } finally { setInstalling(null) }
   }
 
@@ -485,7 +495,7 @@ export function useDatabasesModel() {
     tab, changeTab, subTab, setSubTab, activeEngine, activeOverview, overview,
     mysql, pg, dataLoading,
     mysqlData, pgData, refreshEngine, saveConfig, testConnection,
-    installing, installDb, uninstallDb, uninstallOpen, setUninstallOpen, openUninstall: (engine: DbEngine) => { setUninstallEngine(engine); setUninstallOpen(true) }, uninstallEngine,
+    installing, installDb, controlService, uninstallDb, uninstallOpen, setUninstallOpen, openUninstall: (engine: DbEngine) => { setUninstallEngine(engine); setUninstallOpen(true) }, uninstallEngine,
     repairing, repairMysql,
     connOpen, setConnOpen, connEngine, openConnection: (engine: DbEngine) => { setConnEngine(engine); setConnOpen(true) },
     dbDialogOpen, setDbDialogOpen, createDb,

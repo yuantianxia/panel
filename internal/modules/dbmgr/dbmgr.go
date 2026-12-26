@@ -152,6 +152,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g.POST("/install-mariadb", m.installMariaDB)
 	g.POST("/install-mysql", m.installMySQL)
 	g.POST("/install-postgresql", m.installPostgres)
+	g.POST("/service", m.serviceControl)
 	g.POST("/uninstall", m.uninstall)
 	g.POST("/mysql-config", m.saveMysql)
 	g.POST("/pg-config", m.savePg)
@@ -373,6 +374,17 @@ func (m *Module) overview(c *gin.Context) {
 	engine := c.Query("engine")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 	defer cancel()
+	failOut := func(out gin.H, host, addr string, err error) {
+		out["listening"] = probeTCP(addr)
+		out["error"] = err.Error()
+		out["failure"] = classifyFailure(err)
+		if isLocalHost(host) {
+			installed, state := localEngineStatus(engine)
+			out["local_installed"] = installed
+			out["service_state"] = state
+		}
+		core.OK(c, out)
+	}
 	switch engine {
 	case "mysql":
 		cfg := getMysql(m.db)
@@ -380,21 +392,13 @@ func (m *Module) overview(c *gin.Context) {
 		out := gin.H{"engine": "mysql", "connected": false, "addr": addr}
 		d, err := mysqlDB(cfg)
 		if err != nil {
-			listening := probeTCP(addr)
-			out["listening"] = listening
-			out["error"] = err.Error()
-			out["failure"] = classifyFailure(err)
-			core.OK(c, out)
+			failOut(out, cfg.Host, addr, err)
 			return
 		}
 		defer d.Close()
 		var version string
 		if err := d.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
-			listening := probeTCP(addr)
-			out["listening"] = listening
-			out["error"] = err.Error()
-			out["failure"] = classifyFailure(err)
-			core.OK(c, out)
+			failOut(out, cfg.Host, addr, err)
 			return
 		}
 		out["connected"] = true
@@ -429,20 +433,13 @@ func (m *Module) overview(c *gin.Context) {
 		out := gin.H{"engine": "pg", "connected": false, "addr": addr}
 		conn, err := pgConn(ctx, cfg)
 		if err != nil {
-			listening := probeTCP(addr)
-			out["listening"] = listening
-			out["error"] = err.Error()
-			out["failure"] = classifyFailure(err)
-			core.OK(c, out)
+			failOut(out, cfg.Host, addr, err)
 			return
 		}
 		defer conn.Close(ctx)
 		var version string
 		if err := conn.QueryRow(ctx, "SHOW server_version").Scan(&version); err != nil {
-			out["listening"] = probeTCP(addr)
-			out["error"] = err.Error()
-			out["failure"] = classifyFailure(err)
-			core.OK(c, out)
+			failOut(out, cfg.Host, addr, err)
 			return
 		}
 		out["connected"] = true

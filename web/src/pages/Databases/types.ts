@@ -17,6 +17,8 @@ export interface EngineOverview {
   connected: boolean
   addr: string
   failure?: 'timeout' | 'network' | 'auth' | 'other'
+  local_installed?: boolean
+  service_state?: string
   version?: string
   error?: string
   uptime_seconds?: number
