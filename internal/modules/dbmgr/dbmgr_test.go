@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -123,5 +125,43 @@ func TestHostPort(t *testing.T) {
 	}
 	if got := hostPort("[::1]", 3306); got != "[::1]:3306" {
 		t.Fatalf("bracketed ipv6 hostPort = %q", got)
+	}
+}
+
+func TestLocalEngineScriptsSyntaxAndPkgBoundary(t *testing.T) {
+	for _, script := range []string{localMysqlEngineScript, localPgEngineScript} {
+		if strings.Contains(script, "))") {
+			t.Fatalf("脚本含多余右括号: %s", script)
+		}
+		if sh, err := exec.LookPath("sh"); err == nil {
+			cmd := exec.Command(sh, "-n")
+			cmd.Stdin = strings.NewReader(script)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("sh -n 语法检查失败: %v, %s", err, out)
+			}
+		}
+	}
+
+	re := regexp.MustCompile(mysqlServerPkgRE)
+	notMain := []string{
+		"ii  mysql-community-server-core  8.4.13-1debian13  amd64  MySQL server core",
+		"ii  mariadb-server-core            11.8.9          amd64  MariaDB server core",
+		"ii  mariadb-server-10.11           10.11           amd64  old versioned server",
+		"rc  mysql-community-server         8.4.13          amd64  removed config left",
+	}
+	for _, line := range notMain {
+		if re.MatchString(line + " ") {
+			t.Errorf("不应匹配非主包/非ii行: %q", line)
+		}
+	}
+	mainPkgs := []string{
+		"ii  mariadb-server               1:11.8.9+ds-0+deb13u1  amd64  MariaDB server",
+		"ii  mysql-community-server      8.4.13.1-1debian13      amd64  MySQL server",
+		"ii  mysql-server:amd64          8.0.39-0ubuntu0.24      amd64  MySQL server",
+	}
+	for _, line := range mainPkgs {
+		if !re.MatchString(line) {
+			t.Errorf("应匹配主包行: %q", line)
+		}
 	}
 }

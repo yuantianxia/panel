@@ -1546,7 +1546,7 @@ type Module struct {
 	// mysqlSetup MySQL/MariaDB 系统包安装完成后的 root 认证引导回调（cmd/server 装配时
 	// 指向 dbmgr.ConfigureMysqlRoot）：发行版默认 root@localhost 走 auth_socket/unix_socket
 	// 免密认证，面板带密码走 TCP 必报 Error 1045——装完必须引导一次并保存连接配置。
-	mysqlSetup      func() string
+	mysqlSetup      func() (string, error)
 	installations   sync.Map
 	publicIPMu      sync.Mutex
 	publicIPs       []net.IP
@@ -1634,7 +1634,7 @@ func (m *Module) publicLoginURL(c *gin.Context, raw string) string {
 }
 
 // SetMySQLSetupHook 注入 MySQL/MariaDB 包安装后的 root 认证引导回调。
-func (m *Module) SetMySQLSetupHook(fn func() string) { m.mysqlSetup = fn }
+func (m *Module) SetMySQLSetupHook(fn func() (string, error)) { m.mysqlSetup = fn }
 
 func New(db *gorm.DB, dataDir string) *Module {
 	return &Module{db: db, dataDir: dataDir}
@@ -3400,10 +3400,33 @@ func (m *Module) uninstall(c *gin.Context) {
 	if r.Kind == "package" {
 		_, _, _ = execx.Run("appstore", 60*time.Second, "systemctl", "disable", "--now", r.Binary)
 		if r.Pkgs != "" {
+			purgeFailed := false
+			outMsg := ""
 			if detectPkgManager() == "apt" {
-				_, _, _ = execx.RunShell("appstore:uninstall", 10*time.Minute, "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y "+r.Pkgs)
+				// 去掉 =version 锁版本（避免版本串导致包名匹配失败），并连带 autoremove --purge 清理 -core 等自动依赖
+				names := make([]string, 0)
+				for _, tok := range strings.Fields(r.Pkgs) {
+					tok = strings.TrimSpace(strings.SplitN(tok, "=", 2)[0])
+					if versionTokenRe.MatchString(tok) && !strings.HasPrefix(tok, "-") {
+						names = append(names, tok)
+					}
+				}
+				script := "true"
+				if len(names) > 0 {
+					script = "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y " + strings.Join(names, " ") + " && " +
+						"DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 autoremove -y --purge"
+				}
+				out, code, perr := execx.RunShell("appstore:uninstall", 15*time.Minute, script)
+				purgeFailed = perr != nil || code != 0
+				outMsg = tailOf(out)
 			} else {
-				_, _, _ = execx.RunShell("appstore:uninstall", 10*time.Minute, "dnf remove -y "+r.Pkgs)
+				out, code, perr := execx.RunShell("appstore:uninstall", 15*time.Minute, "dnf remove -y "+r.Pkgs)
+				purgeFailed = perr != nil || code != 0
+				outMsg = tailOf(out)
+			}
+			if purgeFailed {
+				core.Err(c, 500, "软件包卸载失败（实例记录已保留，可重试）: "+outMsg)
+				return
 			}
 		}
 	} else if r.Kind == "script" {
@@ -3621,7 +3644,11 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 			}
 			time.Sleep(time.Second)
 		}
-		msg += "。" + m.mysqlSetup()
+		hookMsg, hookErr := m.mysqlSetup()
+		if hookErr != nil {
+			return "", nil, "", fmt.Errorf("数据库服务已安装并启动，但 root 认证引导失败: %w", hookErr)
+		}
+		msg += "。" + hookMsg
 	}
 	return msg, pkgs, unit, nil
 }

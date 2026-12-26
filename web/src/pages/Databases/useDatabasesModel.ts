@@ -221,18 +221,28 @@ export function useDatabasesModel() {
       const cfg = await loadConfig()
       await refreshEngine('mysql')
       return cfg.mysql
+    } catch {
+      await refreshEngine('mysql', true)
+      return undefined
     } finally { setRepairing(false) }
   }
 
   const installDb = async (kind: 'mysql' | 'mariadb' | 'postgresql') => {
     setInstalling(kind)
+    const engine: DbEngine = kind === 'postgresql' ? 'pg' : 'mysql'
     try {
-      const engine: DbEngine = kind === 'postgresql' ? 'pg' : 'mysql'
       const result = await api.post('/dbmgr/install-' + kind, {}, { timeout: 1500000 }) as { message?: string }
       toast.success(result?.message || '安装完成')
       await loadConfig()
       await refreshEngine(engine)
       void refreshEngine('mysql')
+    } catch {
+      // 拦截器已提示错误；安装超时/失败也可能已部分装好软件包，立即刷新真实状态供拉起/重试
+      try {
+        await loadConfig()
+        await refreshEngine(engine, true)
+        void refreshEngine('mysql')
+      } catch { /* 保持原错误提示 */ }
     } finally { setInstalling(null) }
   }
 
@@ -243,6 +253,8 @@ export function useDatabasesModel() {
       const result = await api.post('/dbmgr/service', { engine: kind, action }, { timeout: 180000 }) as { message?: string }
       toast.success(result?.message || '服务操作完成')
       await refreshEngine(engine, true)
+    } catch {
+      try { await refreshEngine(engine, true) } catch { /* 忽略二次刷新失败 */ }
     } finally { setInstalling(null) }
   }
 
@@ -250,10 +262,12 @@ export function useDatabasesModel() {
     setInstalling('uninstall')
     try {
       const kind = engine === 'mysql' ? 'mysql' : 'postgresql'
-      const result = await api.post('/dbmgr/uninstall', { engine: kind, remove_data: removeData }, { timeout: 620000 }) as { message?: string }
+      const result = await api.post('/dbmgr/uninstall', { engine: kind, remove_data: removeData }, { timeout: 920000 }) as { message?: string }
       toast.success(result?.message || '卸载完成')
       await loadConfig()
       await refreshEngine(engine)
+    } catch {
+      try { await refreshEngine(engine, true) } catch { /* 忽略二次刷新失败 */ }
     } finally { setInstalling(null) }
   }
 

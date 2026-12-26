@@ -19,6 +19,36 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/execx"
 )
 
+// mysqlServerPkgRE 精确匹配已安装的 MySQL/MariaDB 服务端主包，
+// 必须带结尾空白，避免把 mariadb-server-core / mysql-community-server-core 误判成主包。
+const mysqlServerPkgRE = `^ii[[:space:]]+(mariadb-server|mysql-server|mysql-community-server)(:[a-z0-9]+)?[[:space:]]`
+
+const localMysqlEngineScript = `i=0; if command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1 || rpm -q mysql-server mysql-community-server mariadb-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '` + mysqlServerPkgRE + `'; then i=1; fi; echo "installed=$i"; st=inactive; for u in mysql mariadb mysqld; do s=$(systemctl is-active "$u" 2>/dev/null); if [ "$s" = active ]; then st=active; break; elif [ "$s" = failed ]; then st=failed; fi; done; echo "state=$st"`
+
+const localPgEngineScript = `i=0; if command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 || rpm -q postgresql-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii[[:space:]]+postgresql(-[0-9]+)?(:[a-z0-9]+)?[[:space:]]'; then i=1; fi; echo "installed=$i"; st=$(systemctl is-active postgresql 2>/dev/null || true); [ "$st" = active ] || st="inactive"; echo "state=$st"`
+
+func installFailMsg(action string, code int, err error, out string) string {
+	reason := tailOf(out)
+	if reason == "" && err != nil {
+		reason = err.Error()
+	} else if code == 0 && err != nil {
+		reason = err.Error() + "；" + reason
+	}
+	return fmt.Sprintf("%s失败(exit %d): %s", action, code, reason)
+}
+
+// finishMysqlSetup 等待端口、配置/校验 root 认证并应用小内存调优。
+// 任一步失败都返回 error，调用方必须返回 500，严禁把失败拼进 message 报成功。
+func (m *Module) finishMysqlSetup(label, kind string) (string, error) {
+	m.waitForPort(getMysql(m.db).Port)
+	msg, err := m.ConfigureMysqlRoot()
+	if err != nil {
+		return "", err
+	}
+	m.applyMySQLLightweight(kind)
+	return label + " 已安装并启动。" + msg, nil
+}
+
 // installMariaDB 一键安装 MariaDB（备选；默认走 installMySQL）。
 func (m *Module) installMariaDB(c *gin.Context) {
 	var out string
@@ -27,26 +57,28 @@ func (m *Module) installMariaDB(c *gin.Context) {
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
 		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
 		script := "( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && systemctl enable --now mariadb"
-		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c", script)
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
-		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c",
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
 			"dnf install -y mariadb-server && systemctl enable --now mariadb")
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
-		out, code, err = execx.Run("db", 600*time.Second, "sh", "-c",
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
 			"yum install -y mariadb-server && systemctl enable --now mariadb")
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
 	}
-	if err != nil {
-		core.Err(c, 500, fmt.Sprintf("安装失败(exit %d): %s", code, out))
+	if err != nil || code != 0 {
+		core.Err(c, 500, installFailMsg("MariaDB 安装/启动", code, err, out))
 		return
 	}
-	m.waitForPort(getMysql(m.db).Port)
-	msg := m.ConfigureMysqlRoot()
-	m.applyMySQLLightweight("mariadb")
+	msg, err := m.finishMysqlSetup("MariaDB", "mariadb")
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
 	slog.Info("MariaDB 安装完成")
-	core.OK(c, gin.H{"ok": true, "message": "MariaDB 已安装并启动。" + msg})
+	core.OK(c, gin.H{"ok": true, "message": msg})
 }
 
 // installMySQL 一键安装 MySQL：
@@ -92,38 +124,42 @@ func (m *Module) installMySQL(c *gin.Context) {
 				wrapped = append(wrapped, "( "+st+" )")
 			}
 			script := `set -e; ` +
-				`if dpkg -l 2>/dev/null | grep -qE 'ii +(mariadb-server|mysql-server|mysql-community-server)'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
+				`if dpkg -l 2>/dev/null | grep -qE '` + mysqlServerPkgRE + `'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
 				`if [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then echo DATA_DIR_NOT_EMPTY; exit 3; fi; ` +
-				`systemctl stop mariadb mysql 2>/dev/null || true; ` +
+				`systemctl stop mariadb mysql mysqld 2>/dev/null || true; ` +
 				`rm -rf /var/lib/mysql; ` + "\n" +
 				strings.Join(wrapped, "\n") + "\nsystemctl enable --now mysql"
-			out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
+			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		} else {
 			aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
 			script := "( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && systemctl enable --now mysql"
-			out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
+			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		}
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", "dnf install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", "dnf install -y mysql-server && systemctl enable --now mysqld")
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", "yum install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", "yum install -y mysql-server && systemctl enable --now mysqld")
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
 	}
 	if err != nil || code != 0 {
 		if strings.Contains(out, "ALREADY_INSTALLED") {
-			// 本机已有 MySQL/MariaDB 软件包但连接失败（常见于服务未启动、假死或防火墙 DROP）：
-			// 不重复安装也不清空数据，改为拉起已有服务并校验 root 认证。
+			// 本机已有 MySQL/MariaDB 服务端主包但连接失败：拉起已有服务并强制验证 TCP 认证，
+			// 拉起失败或认证仍不通时必须报错返回，不能回 200 假成功。
 			startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c",
-				"systemctl enable --now mysql 2>/dev/null || systemctl enable --now mariadb 2>/dev/null || systemctl enable --now mysqld 2>/dev/null")
+				`for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; echo "未找到可启动的数据库服务单元" >&2; exit 1`)
 			m.waitForPort(getMysql(m.db).Port)
-			msg := m.ConfigureMysqlRoot()
-			if startErr == nil && startCode == 0 {
-				core.OK(c, gin.H{"ok": true, "message": "检测到本机已安装 MySQL/MariaDB，已启动服务并完成认证检查。" + msg})
-			} else {
-				core.OK(c, gin.H{"ok": true, "message": "本机已安装 MySQL/MariaDB，自动拉起服务未成功（" + tailMsg(startOut) + "），请使用「重启服务」或检查系统防火墙/日志。" + msg})
+			msg, cfgErr := m.ConfigureMysqlRoot()
+			if cfgErr != nil {
+				startInfo := ""
+				if startErr != nil || startCode != 0 {
+					startInfo = "（服务启动失败: " + tailMsg(startOut) + "）"
+				}
+				core.Err(c, 500, "本机已有数据库服务端主包，但自动拉起/连接验证未通过"+startInfo+"："+cfgErr.Error())
+				return
 			}
+			core.OK(c, gin.H{"ok": true, "message": "检测到本机已安装 MySQL/MariaDB，服务已启动并完成连接验证。" + msg})
 			return
 		}
 		if strings.Contains(out, "DATA_DIR_NOT_EMPTY") {
@@ -131,14 +167,16 @@ func (m *Module) installMySQL(c *gin.Context) {
 				"请先备份并迁移数据，或手动卸载后再安装（engine 转换请走独立迁移流程）。")
 			return
 		}
-		core.Err(c, 500, fmt.Sprintf("MySQL 安装失败(exit %d): %s。Debian 可改用「安装 MariaDB」备选，或检查外网可达性。", code, tailMsg(out)))
+		core.Err(c, 500, installFailMsg("MySQL 安装", code, err, out)+"。Debian 可改用「安装 MariaDB」备选，或检查软件源/外网可达性。")
 		return
 	}
-	m.waitForPort(getMysql(m.db).Port)
-	msg := m.ConfigureMysqlRoot()
-	m.applyMySQLLightweight("mysql")
+	msg, err := m.finishMysqlSetup("MySQL", "mysql")
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
 	slog.Info("MySQL 安装完成")
-	core.OK(c, gin.H{"ok": true, "message": "MySQL 已安装并启动。" + msg})
+	core.OK(c, gin.H{"ok": true, "message": msg})
 }
 
 // installPostgres 一键安装 PostgreSQL（Debian/Ubuntu 用发行版默认包，RHEL 用 AppStream 模块）。
@@ -149,92 +187,123 @@ func (m *Module) installPostgres(c *gin.Context) {
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
 		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
 		script := "( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && systemctl enable --now postgresql"
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c", script)
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c",
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
 			"dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && systemctl enable --now postgresql")
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
-		out, code, err = execx.Run("db", 900*time.Second, "sh", "-c",
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
 			"yum install -y postgresql-server postgresql-contrib && (postgresql-setup initdb || true) && systemctl enable --now postgresql")
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
 	}
 	if err != nil || code != 0 {
-		core.Err(c, 500, fmt.Sprintf("PostgreSQL 安装失败(exit %d): %s", code, tailMsg(out)))
+		core.Err(c, 500, installFailMsg("PostgreSQL 安装", code, err, out))
 		return
 	}
 	m.waitForPort(getPg(m.db).Port)
-	msg := m.ConfigurePgRoot()
+	msg, err := m.ConfigurePgRoot()
+	if err != nil {
+		core.Err(c, 500, err.Error())
+		return
+	}
 	slog.Info("PostgreSQL 安装完成")
 	core.OK(c, gin.H{"ok": true, "message": "PostgreSQL 已安装并启动。" + msg})
 }
 
+func pingPgCfg(cfg PgCfg) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgConn(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	return conn.Ping(ctx)
+}
+
 // ConfigurePgRoot 经本机 unix socket 免密通道（postgres 系统用户）为 postgres 设置随机密码，
-// 并保存到面板连接配置；已有可用 TCP 凭据时不重置。
-func (m *Module) ConfigurePgRoot() string {
-	if cfg := getPg(m.db); cfg.Password != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		conn, err := pgConn(ctx, cfg)
-		if err == nil {
-			err = conn.Ping(ctx)
-			_ = conn.Close(ctx)
-		}
-		cancel()
-		if err == nil {
-			return "postgres 认证已可用（现有连接配置有效，未重置密码）"
-		}
+// 并保存到面板连接配置；已有可用 TCP 凭据时不重置。失败返回 error。
+func (m *Module) ConfigurePgRoot() (string, error) {
+	if cfg := getPg(m.db); cfg.Password != "" && pingPgCfg(cfg) == nil {
+		return "postgres 认证已可用（现有连接配置有效，未重置密码）", nil
 	}
 	pw := randHex(8) + "Pg" + randHex(8)
 	sqlCmd := fmt.Sprintf("ALTER USER postgres WITH PASSWORD '%s';", sqlStr(pw))
 	out, code, err := execx.Run("db", 20*time.Second, "su", "-s", "/bin/sh", "postgres", "-c", "psql -X -v ON_ERROR_STOP=1 -c "+shQuote(sqlCmd))
-	if err != nil {
-		return fmt.Sprintf("（postgres 密码自动配置失败 exit %d: %s，请手动设置后保存连接配置）", code, tailMsg(out))
+	if err != nil || code != 0 {
+		return "", fmt.Errorf("postgres 密码自动配置失败(exit %d): %s，请手动设置后保存连接配置", code, tailOf(out))
 	}
 	cfg := PgCfg{Host: "127.0.0.1", Port: getPg(m.db).Port, User: "postgres", Password: pw, SSLMode: "disable"}
+	if err := pingPgCfg(cfg); err != nil {
+		return "", fmt.Errorf("postgres 密码已写入但 TCP 验证未通过: %v（请检查端口配置与监听地址）", err)
+	}
 	data, _ := json.Marshal(cfg)
 	_ = core.SetSetting(m.db, core.KPgCfg, string(data))
-	return "postgres 密码已自动配置并保存到面板连接配置。"
+	return "postgres 密码已自动配置并保存到面板连接配置。", nil
+}
+
+func pingMysqlCfg(cfg MysqlCfg) error {
+	d, err := mysqlDB(cfg)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return d.PingContext(ctx)
 }
 
 // ConfigureMysqlRoot 修复 Error 1698/1045：root@localhost 默认 unix_socket 免密认证，
 // TCP(127.0.0.1) 带密码登录必被拒。经 unix socket 为 root@localhost 设密码，
-// 并创建 root@127.0.0.1（TCP 专用同密码），验证 TCP 登录后写入面板连接配置。
-func (m *Module) ConfigureMysqlRoot() string {
-	if cfg := getMysql(m.db); cfg.Password != "" {
-		if d, err := mysqlDB(cfg); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			pingErr := d.PingContext(ctx)
-			cancel()
-			if pingErr == nil {
-				d.Close()
-				return "root 认证已可用（现有连接配置有效，未重置密码）"
-			}
-			d.Close()
-		}
+// 并创建 root@127.0.0.1（TCP 专用同密码），用 Go 驱动验证 TCP 登录后写入面板连接配置。
+func (m *Module) ConfigureMysqlRoot() (string, error) {
+	if cfg := getMysql(m.db); cfg.Password != "" && pingMysqlCfg(cfg) == nil {
+		return "root 认证已可用（现有连接配置有效，未重置密码）", nil
 	}
 	pw := randHex(8) + "Mx" + randHex(8)
 	ver, _, _ := execx.Run("db", 15*time.Second, "sh", "-c", "mysql --version 2>/dev/null || mariadb --version 2>/dev/null")
+	pwLit := mysqlStr(pw)
 	var sql string
-	if strings.Contains(ver, "MariaDB") {
-		sql = fmt.Sprintf(`ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD('%s') OR unix_socket; `+
-			`CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s'; `+
-			`GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; FLUSH PRIVILEGES;`, pw, pw)
+	if strings.Contains(strings.ToLower(ver), "mariadb") {
+		sql = fmt.Sprintf(`ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD(%s) OR unix_socket; `+
+			`CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY %s; `+
+			`GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; FLUSH PRIVILEGES;`, pwLit, pwLit)
 	} else {
-		sql = fmt.Sprintf(`ALTER USER 'root'@'localhost' IDENTIFIED BY '%s'; `+
-			`CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '%s'; `+
-			`GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; FLUSH PRIVILEGES;`, pw, pw)
+		sql = fmt.Sprintf(`ALTER USER 'root'@'localhost' IDENTIFIED BY %s; `+
+			`CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY %s; `+
+			`GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION; FLUSH PRIVILEGES;`, pwLit, pwLit)
 	}
-	if _, code, err := execx.RunStdin("db", 30*time.Second, sql, "sh", "-c", "mysql -uroot"); err != nil {
-		return "（root 密码自动配置失败 exit " + strconv.Itoa(code) + "，请手动执行 mysql_secure_installation）"
+	out, code, err := execx.RunStdin("db", 30*time.Second, sql, "sh", "-c", "mysql -uroot")
+	if err != nil || code != 0 {
+		// root socket 密码未知时尝试 Debian/Ubuntu 维护账号（/etc/mysql/debian.cnf）
+		if _, statErr := os.Stat("/etc/mysql/debian.cnf"); statErr == nil {
+			out, code, err = execx.RunStdin("db", 30*time.Second, sql, "mysql", "--defaults-file=/etc/mysql/debian.cnf")
+		}
+		if err != nil || code != 0 {
+			return "", fmt.Errorf("root 密码自动配置失败(exit %d): %s（请手动执行 mysql_secure_installation 或在连接配置中填写正确密码）", code, tailOf(out))
+		}
 	}
-	if _, _, err := execx.Run("db", 15*time.Second, "sh", "-c", "mysql -h127.0.0.1 -uroot -p'"+pw+"' -e 'SELECT 1' >/dev/null 2>&1"); err != nil {
-		return "（root 密码已设置但 TCP 验证未通过，请检查 bind-address）"
+	port := getMysql(m.db).Port
+	// 新装实例默认 3306：若面板配置端口未监听而 3306 在监听（本机安装场景），以实际监听端口为准
+	if !probeTCP(hostPort("127.0.0.1", port)) && probeTCP(hostPort("127.0.0.1", 3306)) {
+		port = 3306
 	}
-	cfg := MysqlCfg{Host: "127.0.0.1", Port: getMysql(m.db).Port, User: "root", Password: pw}
+	cfg := MysqlCfg{Host: "127.0.0.1", Port: port, User: "root", Password: pw}
+	var lastPingErr error
+	for i := 0; i < 8; i++ {
+		if lastPingErr = pingMysqlCfg(cfg); lastPingErr == nil {
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+	if lastPingErr != nil {
+		return "", fmt.Errorf("root 密码已写入，但面板 TCP(%s) 验证未通过: %v（请检查 bind-address / 端口 / 本机回环网络）", hostPort(cfg.Host, cfg.Port), lastPingErr)
+	}
 	data, _ := json.Marshal(cfg)
 	_ = core.SetSetting(m.db, core.KMysqlCfg, string(data))
-	return "root 认证已修复（Error 1698/1045）：root@localhost 保留 socket 免密、root@127.0.0.1 走 TCP 密码登录，连接配置已保存到面板。"
+	return "root 认证已修复（Error 1698/1045）：root@localhost 保留 socket 免密、root@127.0.0.1 走 TCP 密码登录，连接配置已保存到面板。", nil
 }
 
 func isLocalHost(host string) bool {
@@ -245,16 +314,16 @@ func isLocalHost(host string) bool {
 	return false
 }
 
-// localEngineStatus 探测本机数据库软件包是否已安装及 systemd 服务状态（最多 4s 超时）。
+// localEngineStatus 探测本机数据库软件包是否已安装及 systemd 服务状态。
 func localEngineStatus(engine string) (bool, string) {
 	if runtime.GOOS != "linux" {
 		return false, ""
 	}
-	script := `i=0; (command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || rpm -q mysql-server mysql-community-server mariadb-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii +(mysql-server|mysql-community-server|mariadb-server)')) && i=1; echo "installed=$i"; st=inactive; for u in mysql mariadb mysqld; do s=$(systemctl is-active "$u" 2>/dev/null); if [ "$s" = active ]; then st=active; break; elif [ "$s" = failed ]; then st=failed; fi; done; echo "state=$st"`
+	script := localMysqlEngineScript
 	if engine == "pg" {
-		script = `i=0; (command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 || rpm -q postgresql-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii +postgresql(-[0-9]+)? ')) && i=1; echo "installed=$i"; st=$(systemctl is-active postgresql 2>/dev/null || true); [ "$st" = active ] || st="inactive"; echo "state=$st"`
+		script = localPgEngineScript
 	}
-	out, _, _ := execx.Run("db", 4*time.Second, "sh", "-c", script)
+	out, _, _ := execx.Run("db", 8*time.Second, "sh", "-c", script)
 	installed := strings.Contains(out, "installed=1")
 	state := ""
 	for _, line := range strings.Split(out, "\n") {
@@ -296,23 +365,32 @@ done
 		core.Err(c, 500, "操作服务失败（exit "+strconv.Itoa(code)+"）: "+tailMsg(out))
 		return
 	}
-	if req.Engine == "postgresql" {
-		m.waitForPort(getPg(m.db).Port)
-	} else {
-		m.waitForPort(getMysql(m.db).Port)
-	}
 	label := map[string]string{"mysql": "MySQL", "mariadb": "MariaDB", "postgresql": "PostgreSQL"}[req.Engine]
 	verb := map[string]string{"start": "已启动", "restart": "已重启"}[req.Action]
+	if req.Engine == "postgresql" {
+		if !m.waitForPort(getPg(m.db).Port) {
+			core.Err(c, 500, label+" 服务命令已执行，但端口 "+hostPort("127.0.0.1", getPg(m.db).Port)+" 在 15 秒内仍未监听，请检查服务日志")
+			return
+		}
+	} else if !m.waitForPort(getMysql(m.db).Port) {
+		if probeTCP(hostPort("127.0.0.1", 3306)) {
+			core.OK(c, gin.H{"ok": true, "message": label + " 服务" + verb + "（实际监听端口 3306，请检查连接配置端口）"})
+			return
+		}
+		core.Err(c, 500, label+" 服务命令已执行，但端口 "+hostPort("127.0.0.1", getMysql(m.db).Port)+" 在 15 秒内仍未监听，请检查服务日志")
+		return
+	}
 	core.OK(c, gin.H{"ok": true, "message": label + " 服务" + verb})
 }
 
-func (m *Module) waitForPort(port int) {
+func (m *Module) waitForPort(port int) bool {
 	for i := 0; i < 15; i++ {
 		if probeTCP(fmt.Sprintf("127.0.0.1:%d", port)) {
-			return
+			return true
 		}
 		time.Sleep(1 * time.Second)
 	}
+	return false
 }
 
 func (m *Module) uninstall(c *gin.Context) {
@@ -329,22 +407,31 @@ func (m *Module) uninstall(c *gin.Context) {
 	switch req.Engine {
 	case "mysql", "mariadb":
 		if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-			script = "systemctl stop mysql mariadb 2>/dev/null; DEBIAN_FRONTEND=noninteractive apt-get purge -y 'mysql-*' 'mariadb-*' 'default-mysql-*' 2>/dev/null; apt-get autoremove -y -qq"
+			// 只按精确前缀收集当前实际存在的包，连同 -core 等依赖一起 purge 并 autoremove --purge，
+			// 不吞 stderr、不用末尾 autoremove 掩盖 purge 失败。
+			script = `systemctl stop mysql mariadb mysqld 2>/dev/null || true; ` +
+				`pkgs=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' 2>/dev/null | awk '$2 != "not-installed" && ($1 ~ /^mysql-/ || $1 ~ /^mariadb-/ || $1 ~ /^default-mysql-/) {print $1}' | tr '\n' ' '); ` +
+				`if [ -n "$pkgs" ]; then DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y $pkgs || exit 1; ` +
+				`DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 autoremove -y --purge || exit 1; fi; ` +
+				`rm -f /etc/apt/sources.list.d/mysql.list`
 		} else {
-			script = "systemctl stop mysqld mariadb 2>/dev/null; (dnf remove -y mysql-server mariadb-server || yum remove -y mysql-server mariadb-server) 2>/dev/null"
+			script = "systemctl stop mysqld mariadb mysql 2>/dev/null || true; dnf remove -y mysql-server mariadb-server 2>/dev/null || yum remove -y mysql-server mariadb-server"
 		}
 		rmData = "rm -rf /var/lib/mysql /etc/mysql /etc/my.cnf.d /var/log/mysql"
 	case "postgresql":
 		if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-			script = "systemctl stop postgresql 2>/dev/null; DEBIAN_FRONTEND=noninteractive apt-get purge -y 'postgresql-*' 2>/dev/null; apt-get autoremove -y -qq"
+			script = `systemctl stop postgresql 2>/dev/null || true; ` +
+				`pkgs=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' 2>/dev/null | awk '$2 != "not-installed" && ($1 ~ /^postgresql(-[0-9].*)?$/ || $1 ~ /^postgresql-common$/) {print $1}' | tr '\n' ' '); ` +
+				`if [ -n "$pkgs" ]; then DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -y $pkgs || exit 1; ` +
+				`DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 autoremove -y --purge || exit 1; fi`
 		} else {
-			script = "systemctl stop postgresql 2>/dev/null; (dnf remove -y postgresql-server || yum remove -y postgresql-server) 2>/dev/null"
+			script = "systemctl stop postgresql 2>/dev/null || true; dnf remove -y postgresql-server 2>/dev/null || yum remove -y postgresql-server"
 		}
 		rmData = "rm -rf /var/lib/postgresql /etc/postgresql /var/lib/pgsql"
 	}
-	out, code, err := execx.Run("db", 600*time.Second, "sh", "-c", script)
-	if err != nil {
-		core.Err(c, 500, fmt.Sprintf("卸载失败(exit %d): %s", code, tailMsg(out)))
+	out, code, err := execx.Run("db", 900*time.Second, "sh", "-c", script)
+	if err != nil || code != 0 {
+		core.Err(c, 500, installFailMsg("卸载", code, err, out))
 		return
 	}
 	if req.RemoveData {
@@ -364,13 +451,19 @@ func (m *Module) uninstall(c *gin.Context) {
 
 func (m *Module) mysqlRepair(c *gin.Context) {
 	cfg := getMysql(m.db)
+	if !probeTCP(hostPort(cfg.Host, cfg.Port)) && isLocalHost(cfg.Host) {
+		// 本机目标端口未监听时先尝试拉起已有 systemd 服务，再修复认证
+		execx.Run("db", 120*time.Second, "sh", "-c",
+			`for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; exit 1`)
+		m.waitForPort(cfg.Port)
+	}
 	if !probeTCP(hostPort(cfg.Host, cfg.Port)) {
-		core.Err(c, 400, "无法连接 MySQL/MariaDB 端口（未监听或连接超时），请先在终端检查数据库服务状态后再修复认证")
+		core.Err(c, 400, "无法连接 MySQL/MariaDB 端口（未监听或连接超时），请先启动数据库服务或检查端口配置后再修复认证")
 		return
 	}
-	msg := m.ConfigureMysqlRoot()
-	if strings.Contains(msg, "失败") || strings.Contains(msg, "未通过") {
-		core.Err(c, 500, msg)
+	msg, err := m.ConfigureMysqlRoot()
+	if err != nil {
+		core.Err(c, 500, err.Error())
 		return
 	}
 	slog.Info("MySQL root 认证修复完成", "msg", msg)
