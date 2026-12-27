@@ -882,6 +882,7 @@ GITEA_CONF_DIR='/etc/gitea'
 GITEA_CONF='/etc/gitea/app.ini'
 GITEA_MARK='/var/lib/hanyuxin-gitea.installed'
 GITEA_UNIT_NAME='gitea.service'
+GITEA_UNIT_DIR='/etc/systemd/system'
 
 # 修改 ini 中指定 section 的单个 key（section 传 "" 表示顶层），其余行原样保留
 gitea_ini_set() {
@@ -962,20 +963,74 @@ gitea_detect_ip() {
   printf '%s' "${ip:-localhost}"
 }
 
-gitea_port_in_use() { pm_port_in_use "$1"; }
+gitea_prepare_ports() {
+  # 反向代理环境可能分别设置对外展示端口和实际监听端口。
+  SSH_LISTEN_PORT=$(gitea_ini_get "$GITEA_CONF" server SSH_LISTEN_PORT)
+  case "$SSH_LISTEN_PORT" in ''|'%(SSH_PORT)s') SSH_LISTEN_PORT=$SSH_PORT ;; esac
+  [[ $SSH_LISTEN_PORT =~ ^[1-9][0-9]{0,4}$ && $SSH_LISTEN_PORT -le 65535 ]] || pm_die '请检查 app.ini 中的 SSH_LISTEN_PORT'
+  [ "$HTTP_PORT" != "$SSH_LISTEN_PORT" ] || pm_die 'HTTP 和内置 SSH 的监听端口不能相同'
+}
+
+gitea_main_pid() {
+  systemctl show -p MainPID "$GITEA_UNIT_NAME" 2>/dev/null | sed -n 's/^MainPID=\([1-9][0-9]*\)$/\1/p' || true
+}
 
 gitea_check_ports() {
-  local ports=${1:-"$HTTP_PORT"} p
-  for p in $ports; do
-    if [ "$p" = "$HTTP_PORT" ]; then
-      if gitea_port_in_use "$p"; then
-        pm_die "HTTP 端口 $p 已被其他进程监听，请先停用占用进程或换个端口再安装 Gitea"
-      fi
-    elif gitea_port_in_use "$p"; then
-      pm_warn "SSH 端口 $p 已被占用（系统 sshd 通常占 22）；Gitea 内置 SSH 服务可能起不来，建议换个未占用的 ssh_port"
-    fi
+  local pid p listener listeners kind
+  pid=$(gitea_main_pid)
+  for p in "$HTTP_PORT" "$SSH_LISTEN_PORT"; do
+    kind=HTTP
+    if [ "$p" = "$SSH_LISTEN_PORT" ]; then kind=SSH; fi
+    # 重跑时只放过本服务实际持有的 TCP 监听，不能按旧配置推断端口归属。
+    listeners=$(ss -H -ltnp "sport = :$p") || pm_die '无法检查 TCP 端口，请检查 ss 命令'
+    while IFS= read -r listener; do
+      [ -n "$listener" ] || continue
+      if [ -n "$pid" ] && [[ $listener == *"pid=$pid,"* ]]; then continue; fi
+      pm_die "$kind 端口 $p 已被其他进程监听，请更换端口后再安装 Gitea"
+    done <<< "$listeners"
   done
-  return 0
+}
+
+gitea_port_floor() {
+  local floor=''
+  if [[ -r /proc/sys/net/ipv4/ip_unprivileged_port_start ]]; then
+    read -r floor < /proc/sys/net/ipv4/ip_unprivileged_port_start || true
+  fi
+  [[ $floor =~ ^[0-9]+$ ]] || floor=1024
+  printf '%s' "$floor"
+}
+
+# 仅为确需监听特权端口的 gitea.service 授权。保留原 unit 和其他 drop-in，
+# 改回普通端口时只撤销本脚本写入的文件，避免给二进制或全系统永久放权。
+gitea_sync_bind_capability() {
+  local dir="$GITEA_UNIT_DIR/$GITEA_UNIT_NAME.d" file floor caps tmp
+  local content=$'# Managed by CluPanel Gitea\n[Service]\nAmbientCapabilities=CAP_NET_BIND_SERVICE'
+  file="$dir/20-clupanel-bind.conf"
+  floor=$(gitea_port_floor)
+  GITEA_BIND_CHANGED=0
+  [[ ! -L $dir && ! -L $file ]] || pm_die "Gitea 端口权限配置不得为软链接，检查 $file"
+  if [[ -e $file ]] && { [[ ! -f $file ]] || [[ $(cat "$file") != "$content" ]]; }; then
+    pm_die "检测到自定义配置，拒绝覆盖 $file"
+  fi
+  if (( HTTP_PORT < floor || SSH_LISTEN_PORT < floor )); then
+    if [[ ! -f $file ]]; then
+      if [[ ! -d $dir ]]; then install -d -m 0755 "$dir"; fi
+      tmp=$(mktemp "$dir/.clupanel-bind.XXXXXX")
+      printf '%s\n' "$content" > "$tmp"
+      chmod 0644 "$tmp"
+      mv -f -- "$tmp" "$file"
+      GITEA_BIND_CHANGED=1
+    fi
+    systemctl daemon-reload
+    caps=$(systemctl show -p AmbientCapabilities "$GITEA_UNIT_NAME" 2>/dev/null || true)
+    [[ ${caps,,} == *cap_net_bind_service* ]] || pm_die "systemd 未能授予 Gitea 低端口监听权限，请将 HTTP 和内置 SSH 端口均设为 $floor 或更高"
+    pm_info '已为 Gitea 服务启用低端口监听权限'
+  elif [[ -f $file ]]; then
+    rm -f -- "$file"
+    systemctl daemon-reload
+    GITEA_BIND_CHANGED=1
+    pm_info '已撤销 Gitea 服务的低端口监听权限'
+  fi
 }
 
 gitea_download() {
@@ -1020,9 +1075,8 @@ gitea_ensure_user() {
 }
 
 gitea_write_conf() {
-  local dir
-  GITEA_CONF_OLD_SHA=''
-  [[ -f $GITEA_CONF ]] && GITEA_CONF_OLD_SHA=$(sha256sum "$GITEA_CONF" | awk '{print $1}')
+  local dir next="$WORK/app.ini"
+  GITEA_CONF_CHANGED=0
   for dir in "$GITEA_ROOT" "$GITEA_HOME" "$GITEA_CONF_DIR"; do
     [[ ! -L $dir ]] || pm_die "$dir 不得为软链接"
   done
@@ -1031,7 +1085,7 @@ gitea_write_conf() {
     "$GITEA_HOME/data" "$GITEA_HOME/log" "$GITEA_CONF_DIR"
   install -d -m 0700 -o "$GITEA_USER" -g "$GITEA_GROUP" "$GITEA_HOME/.ssh"
   if [[ ! -f $GITEA_CONF ]]; then
-    cat > "$GITEA_CONF" <<EOF
+    cat > "$next" <<EOF
 ; 面板安装生成；重复安装会按参数改写 RUN_USER 与 [server] 端口/域名相关字段
 APP_NAME = Gitea: Git with a cup of tea
 RUN_USER = $GITEA_USER
@@ -1062,17 +1116,26 @@ INSTALL_LOCK = true
 ROOT_PATH = $GITEA_HOME/log
 EOF
   else
-    echo '==> 配置文件已存在，就地按参数更新端口/域名相关字段'
-    gitea_ini_set "$GITEA_CONF" '' RUN_USER "$GITEA_USER"
-    gitea_ini_set "$GITEA_CONF" server HTTP_PORT "$HTTP_PORT"
-    gitea_ini_set "$GITEA_CONF" server DOMAIN "$DOMAIN"
-    gitea_ini_set "$GITEA_CONF" server SSH_DOMAIN "$DOMAIN"
-    gitea_ini_set "$GITEA_CONF" server ROOT_URL "http://$DOMAIN:$HTTP_PORT/"
-    gitea_ini_set "$GITEA_CONF" server SSH_PORT "$SSH_PORT"
-    gitea_ini_set "$GITEA_CONF" server START_SSH_SERVER 'true'
+    # 在安装任务的私有目录中改写，避免运行中的服务读到被截断的配置。
+    cp -- "$GITEA_CONF" "$next"
+    gitea_ini_set "$next" '' RUN_USER "$GITEA_USER"
+    if [[ $(gitea_ini_get "$next" server DOMAIN) != "$DOMAIN" || $(gitea_ini_get "$next" server HTTP_PORT) != "$HTTP_PORT" ]]; then
+      gitea_ini_set "$next" server ROOT_URL "http://$DOMAIN:$HTTP_PORT/"
+    fi
+    if [[ $(gitea_ini_get "$next" server DOMAIN) != "$DOMAIN" ]]; then
+      gitea_ini_set "$next" server DOMAIN "$DOMAIN"
+      gitea_ini_set "$next" server SSH_DOMAIN "$DOMAIN"
+    fi
+    gitea_ini_set "$next" server HTTP_PORT "$HTTP_PORT"
+    gitea_ini_set "$next" server SSH_PORT "$SSH_PORT"
+    gitea_ini_set "$next" server START_SSH_SERVER 'true'
+    if [[ $(pm_sha256_file "$next") == "$(pm_sha256_file "$GITEA_CONF")" ]]; then return 0; fi
   fi
-  chown "$GITEA_USER:$GITEA_GROUP" "$GITEA_CONF"
-  chmod 0640 "$GITEA_CONF"
+  local staged
+  staged=$(mktemp "$GITEA_CONF_DIR/.app.ini.XXXXXX")
+  install -m 0600 -o "$GITEA_USER" -g "$GITEA_GROUP" -- "$next" "$staged"
+  mv -fT -- "$staged" "$GITEA_CONF"
+  GITEA_CONF_CHANGED=1
 }
 
 gitea_write_unit() {
@@ -1097,34 +1160,80 @@ LimitNOFILE=65535
 [Install]
 WantedBy=multi-user.target
 EOF
-  if [ -f /etc/systemd/system/$GITEA_UNIT_NAME ]; then
-    chmod 0644 "/etc/systemd/system/$GITEA_UNIT_NAME"
+  if [ -f "$GITEA_UNIT_DIR/$GITEA_UNIT_NAME" ]; then
+    chmod 0644 "$GITEA_UNIT_DIR/$GITEA_UNIT_NAME"
   fi
 }
 
 gitea_selinux_firewall() {
   pm_selinux_port http_port_t "$HTTP_PORT"
-  pm_selinux_port ssh_port_t "$SSH_PORT"
-  pm_open_ports "$HTTP_PORT,$SSH_PORT"
-  echo "==> 已检查本机防火墙/SELinux 放行（云安全组仍需自行放行 $HTTP_PORT,$SSH_PORT）"
+  pm_selinux_port ssh_port_t "$SSH_LISTEN_PORT"
+  pm_open_ports "$HTTP_PORT,$SSH_LISTEN_PORT"
+  echo "==> 已检查本机防火墙/SELinux 放行（云安全组仍需自行放行 $HTTP_PORT,$SSH_LISTEN_PORT）"
 }
 
 gitea_verify_service() {
+  local pid listeners row http=0 ssh=0
+  GITEA_INITIALIZING=0
+  GITEA_REASON='systemd 服务未运行'
   systemctl is-active --quiet "$GITEA_UNIT_NAME" || return 1
-  curl --noproxy '*' -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null
+  pid=$(gitea_main_pid)
+  [ -n "$pid" ] || return 1
+  GITEA_REASON='无法读取 TCP 监听状态'
+  listeners=$(ss -H -ltnp "( sport = :$HTTP_PORT or sport = :$SSH_LISTEN_PORT )") || return 1
+  if [[ -z $listeners ]]; then
+    GITEA_INITIALIZING=1
+    GITEA_REASON='进程运行中但仍未监听，请检查数据库初始化进度'
+    return 1
+  fi
+  while IFS= read -r row; do
+    [[ $row == *"pid=$pid,"* ]] || continue
+    if [[ $row == *":$SSH_LISTEN_PORT "* ]]; then ssh=1; fi
+    if [[ $row == *":$HTTP_PORT "* ]]; then http=1; fi
+  done <<< "$listeners"
+  GITEA_REASON='内置 SSH 尚未监听，请检查端口占用和低端口权限'
+  (( ssh )) || return 1
+  GITEA_REASON='HTTP 尚未监听'
+  (( http )) || return 1
+  GITEA_REASON='本机 HTTP 请求失败'
+  curl --noproxy '*' -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null || return 1
+  GITEA_REASON='验证时服务进程已退出或发生重启'
+  [[ $(gitea_main_pid) == "$pid" ]]
+}
+
+gitea_restart_count() {
+  systemctl show -p NRestarts "$GITEA_UNIT_NAME" 2>/dev/null | sed -n 's/^NRestarts=\([0-9]*\)$/\1/p' || true
 }
 
 gitea_wait_ready() {
-  local i
-  for i in $(seq 1 20); do
+  # 在慢盘上 SQLite 首次建表可能超过 5 分钟。只给运行中、尚未监听的进程
+  # 延长等待，端口不全或 HTTP 请求失败仍按短超时处理，崩溃循环提前终止。
+  local start=$SECONDS next_report=30 unhealthy_since=$SECONDS elapsed baseline restarts
+  baseline=$(gitea_restart_count)
+  while true; do
     if gitea_verify_service; then return 0; fi
+    restarts=$(gitea_restart_count)
+    if systemctl is-failed --quiet "$GITEA_UNIT_NAME" || (( restarts - baseline >= 2 )); then
+      GITEA_REASON='服务启动失败或反复重启，请检查监听端口、权限及数据库日志'
+      return 1
+    fi
+    elapsed=$((SECONDS - start))
+    if (( elapsed >= 600 )); then return 1; fi
+    if (( GITEA_INITIALIZING )); then
+      unhealthy_since=$SECONDS
+      if (( elapsed >= next_report )); then
+        pm_info "等待 Gitea 就绪，首次初始化数据库可能需要数分钟（已等待 ${elapsed} 秒）"
+        next_report=$((elapsed + 30))
+      fi
+    elif (( SECONDS - unhealthy_since >= 40 )); then
+      return 1
+    fi
     sleep 2
   done
-  gitea_verify_service
 }
 
 gitea_emit_info() {
-  pm_emit_info "http://$DOMAIN:$HTTP_PORT/" '' '' "$HTTP_PORT,$SSH_PORT" 'gitea' "$GITEA_HOME"
+  pm_emit_info "http://$DOMAIN:$HTTP_PORT/" '' '' "$HTTP_PORT,$SSH_LISTEN_PORT" 'gitea' "$GITEA_HOME"
   echo "==> 访问地址: http://$DOMAIN:$HTTP_PORT/"
 }
 
@@ -1146,51 +1255,50 @@ main() {
   pm_ensure_tools curl ca-certificates xz gzip tar sha256sum flock ss git useradd groupadd >/dev/null
   pm_has_systemd || pm_die '当前环境未运行 systemd，无法托管 gitea.service'
 
-  DOMAIN=${DOMAIN:-$(gitea_detect_ip)}
   gitea_lock_and_tmp
+  [[ ! -L $GITEA_CONF && ! -L $GITEA_CONF_DIR ]] || pm_die 'Gitea 配置不得为软链接'
+  if [[ -z $DOMAIN && -f $GITEA_CONF ]]; then
+    DOMAIN=$(gitea_ini_get "$GITEA_CONF" server DOMAIN)
+    [[ -z $DOMAIN || ( $DOMAIN =~ ^[A-Za-z0-9._:-]+$ && ${#DOMAIN} -le 253 ) ]] || pm_die '请指定有效的服务器 IP 或域名'
+  fi
+  DOMAIN=${DOMAIN:-$(gitea_detect_ip)}
+  gitea_prepare_ports
+  gitea_check_ports
   echo "==> 系统: $PM_OS_PRETTY ($PM_FAMILY) | 实例: ${PANEL_APP_NAME:-gitea} | Gitea $GITEA_VERSION | $ARCH | HTTP $HTTP_PORT / SSH $SSH_PORT | 域 $DOMAIN"
   GITEA_URL="https://github.com/go-gitea/gitea/releases/download/v${GITEA_VERSION}/gitea-${GITEA_VERSION}-linux-${ARCH}.xz"
 
   gitea_ensure_user
-  if [[ -f $GITEA_MARK && -x $GITEA_ROOT/gitea ]]; then
+  local fresh=0
+  if [[ -f $GITEA_MARK && -x $GITEA_ROOT/gitea && -f $GITEA_UNIT_DIR/$GITEA_UNIT_NAME ]]; then
     echo '==> Gitea 已安装过，按当前参数同步配置（幂等）'
-    local old_http old_ssh changed='' new_sha
-    old_http=$(gitea_ini_get "$GITEA_CONF" server HTTP_PORT)
-    old_ssh=$(gitea_ini_get "$GITEA_CONF" server SSH_PORT)
-    [ -n "$old_http" ] && [ "$old_http" != "$HTTP_PORT" ] && changed="$changed $HTTP_PORT"
-    [ -n "$old_ssh" ] && [ "$old_ssh" != "$SSH_PORT" ] && changed="$changed $SSH_PORT"
-    if [ -n "$changed" ]; then gitea_check_ports "$changed"; fi
-    gitea_write_conf
-    new_sha=$(sha256sum "$GITEA_CONF" | awk '{print $1}')
-    if [ "$GITEA_CONF_OLD_SHA" != "$new_sha" ]; then
-      pm_restart_unit "$GITEA_UNIT_NAME" || true
-    fi
-    gitea_selinux_firewall
-    pm_enable_now "$GITEA_UNIT_NAME"
-    gitea_wait_ready || pm_die 'Gitea 已安装但服务未就绪，请检查 systemctl status gitea'
-    gitea_emit_info
-    echo '==> 完成: Gitea 服务运行中'
-    return 0
+  else
+    fresh=1
+    gitea_download
+    echo '==> 解包并校验二进制版本'
+    gitea_extract
+  fi
+  gitea_write_conf
+  if (( fresh )); then
+    install -m 0755 -o root -g root -- "$WORK/gitea" "$GITEA_ROOT/gitea"
+    echo "==> 安装二进制到 $GITEA_ROOT/gitea"
+    gitea_write_unit
   fi
 
-  gitea_check_ports "$HTTP_PORT $SSH_PORT"
-  gitea_download
-  echo '==> 解包并校验二进制版本'
-  gitea_extract
-  gitea_write_conf
-  install -m 0755 -o root -g root -- "$WORK/gitea" "$GITEA_ROOT/gitea"
-  echo "==> 安装二进制到 $GITEA_ROOT/gitea"
-  gitea_write_unit
+  gitea_sync_bind_capability
   gitea_selinux_firewall
-  pm_enable_now "$GITEA_UNIT_NAME"
+  if (( fresh || GITEA_CONF_CHANGED || GITEA_BIND_CHANGED )); then
+    systemctl enable "$GITEA_UNIT_NAME" >/dev/null
+    pm_restart_unit "$GITEA_UNIT_NAME" || pm_die 'Gitea 启动失败，请检查 journalctl -u gitea'
+  else
+    pm_enable_now "$GITEA_UNIT_NAME" || pm_die 'Gitea 启动失败，请检查 journalctl -u gitea'
+  fi
 
-  echo '==> 验证服务（等待监听）'
-  gitea_wait_ready || pm_die 'Gitea 服务或本机 HTTP 验证失败；排查: systemctl status gitea 与 journalctl -u gitea'
-  printf 'version=%s\n' "$GITEA_VERSION" > "$GITEA_MARK"
+  echo '==> 验证 Gitea 进程、内置 SSH 和 HTTP 服务'
+  gitea_wait_ready || pm_die "Gitea 未就绪：$GITEA_REASON。请检查 journalctl -u gitea -n 40"
+  if (( fresh )); then printf 'version=%s\n' "$GITEA_VERSION" > "$GITEA_MARK"; fi
   gitea_emit_info
   echo "==> 完成: Gitea $GITEA_VERSION 已安装并启动（SQLite 数据在 $GITEA_HOME，配置 $GITEA_CONF）"
-  echo '==> 首次访问请在网页设置/注册首个账号（首个注册用户即管理员）'
-  echo "==> 彻底清理参考: systemctl disable --now $GITEA_UNIT_NAME; rm -rf $GITEA_ROOT $GITEA_HOME $GITEA_CONF_DIR /etc/systemd/system/$GITEA_UNIT_NAME $GITEA_MARK"
+  if (( fresh )); then echo '==> 首次使用请立即注册首个账号（首个注册用户即管理员）'; fi
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

@@ -65,7 +65,8 @@ def make_tree(tmp, scripts, catalog, omit_lib=False):
             f.write(FAKE_LIB)
     shutil.copy(GATE_SRC, os.path.join(root, ".ci", "gate.py"))
     for name, content in scripts.items():
-        with open(os.path.join(sdir, name), "w", encoding="utf-8") as f:
+        # 清单对 LF 字节计算摘要，Windows 写入测试脚本时也必须保持一致。
+        with open(os.path.join(sdir, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
     if catalog is not None:
         with open(os.path.join(root, "catalog.json"), "w", encoding="utf-8") as f:

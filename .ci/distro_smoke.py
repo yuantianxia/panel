@@ -354,7 +354,6 @@ exit 0
 
 
 PORT_CHECK_CASES = [
-    ("gitea.sh", "gitea_check_ports", "gitea_port_in_use", 'HTTP_PORT=3000 SSH_PORT=222', '"3000 222"'),
     ("gogs.sh", "gogs_check_ports", "pm_port_in_use", 'HTTP_PORT=3000 SSH_PORT=222', '"3000"'),
     ("forgejo.sh", "forgejo_check_ports", "pm_port_in_use", 'WEB_PORT=3000 SSH_PORT=222', '"3000" "222"'),
     ("iredmail.sh", "ired_check_ports", "pm_port_in_use", 'IREDMAIL_PORTS="25 80"', '""'),
@@ -403,6 +402,14 @@ def test_check_ports_set_e():
                 raise AssertionError("%s %s 期望 rc=%s 含 %s，实得 rc=%s out=%r err=%r" % (fname, label, want_rc_eff, want_sub_eff, rc, out, err))
 
 
+def test_gitea_service():
+    # Gitea 要按 TCP 监听进程区分自己的端口和冲突端口，单独跑完整脚本中的函数。
+    proc = subprocess.run(["bash", ".ci/gitea_smoke.sh"], cwd=ROOT, timeout=30,
+                          capture_output=True, text=True)
+    if proc.returncode:
+        raise AssertionError(proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     check("公共库无 PANEL_PARAM_ 字面量且 bash -n 通过", test_no_param_literal_and_syntax)
     for item in DISTROS:
@@ -410,7 +417,8 @@ if __name__ == "__main__":
     check("GitHub 下载区域分流（海外纯官方/国内可加速）", test_github_region)
     check("pm_emit_info JSON 字段与特殊字符转义", test_emit_info_and_json_escape)
     check("系统用户创建兼容已存在同名组（gitea/gogs/forgejo/gitbucket/onedev）", test_sysuser_group_conflict)
-    check("端口检查在 set -e 下端口空闲不误退（gitea/gogs/forgejo/iredmail/pmail）", test_check_ports_set_e)
+    check("端口检查在 set -e 下端口空闲不误退（gogs/forgejo/iredmail/pmail）", test_check_ports_set_e)
+    check("Gitea 低端口授权、回收、端口冲突与双监听验证", test_gitea_service)
     total = passed + len(failed)
     if failed:
         for name, err in failed:
