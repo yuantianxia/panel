@@ -21,7 +21,14 @@ done
 [ "$(id -u)" -ne 0 ] && { echo "请使用 root 运行"; exit 1; }
 
 systemctl disable --now clupanel 2>/dev/null || true
+systemctl disable --now clupanel-loopback.service 2>/dev/null || true
 rm -f /etc/systemd/system/clupanel.service
+rm -f /etc/systemd/system/clupanel-loopback.service
+rm -f /usr/local/sbin/clupanel-fix-loopback
+for unit in postgresql@ mysql mariadb mysqld; do
+  rm -f "/etc/systemd/system/${unit}.service.d/20-clupanel-loopback.conf"
+  rmdir "/etc/systemd/system/${unit}.service.d" 2>/dev/null || true
+done
 rm -f /etc/systemd/journald.conf.d/90-clupanel.conf
 rm -f /usr/local/bin/clupanel
 systemctl daemon-reload

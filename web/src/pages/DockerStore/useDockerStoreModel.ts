@@ -135,6 +135,7 @@ export function useDockerStoreModel() {
   const [tab, setTab] = useState('apps')
   const [loading, setLoading] = useState(false)
   const [docker, setDocker] = useState<any>({})
+  const [sourcePolicy, setSourcePolicy] = useState<any>(null)
   const [templates, setTemplates] = useState<any[]>([])
   const [apps, setApps] = useState<any[]>([])
   const [mirrorsList, setMirrorsList] = useState<any[]>([])
@@ -292,6 +293,9 @@ export function useDockerStoreModel() {
 
   const load = async () => {
     setLoading(true)
+    void api.get('/apps/source-policy', { silent: true })
+      .then(setSourcePolicy)
+      .catch(() => setSourcePolicy(null))
     try {
       setDocker(await api.get('/apps/docker/status'))
       setTemplates(((await api.get('/apps/templates')) as any[]).filter((t: any) => t.kind === 'compose'))
@@ -1115,7 +1119,7 @@ export function useDockerStoreModel() {
 
   return {
     // 顶部引擎条
-    docker, loading, installing, uninstalling, installDocker, uninstallDocker, refreshCurrent,
+    docker, sourcePolicy, loading, installing, uninstalling, installDocker, uninstallDocker, refreshCurrent,
     // Tab
     tab, onTab,
     // 应用商店

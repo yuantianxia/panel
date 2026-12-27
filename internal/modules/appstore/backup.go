@@ -360,10 +360,9 @@ func (m *Module) appBackup(c *gin.Context) {
 		if len(running) == 0 {
 			return
 		}
-		args := composeArgs(compose, "up", "-d")
-		args = append(args, running...)
-		if _, rerr := m.dataRun(15*time.Minute, "docker", args...); rerr != nil {
-			slog.Warn("备份已结束但恢复服务运行状态失败（备份安全，需手动启动）", "app", name, "err", rerr)
+		_, code, rerr, _ := m.composeUpWithAutoSource(name, running...)
+		if rerr != nil || code != 0 {
+			slog.Warn("备份已结束但恢复服务运行状态失败（备份安全，需手动启动）", "app", name, "err", rerr, "exit_code", code)
 		}
 	}
 	if _, err = m.stageAppBackup(ctx, name, root); err != nil {
@@ -436,7 +435,10 @@ func (m *Module) restoreAppBackup(ctx context.Context, name, src string) (string
 		return "", err
 	}
 	restart := func() error {
-		_, err := m.dataRun(15*time.Minute, "docker", composeArgs(compose, "up", "-d")...)
+		_, code, err, _ := m.composeUpWithAutoSource(name)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("docker compose up exited with code %d", code)
+		}
 		return err
 	}
 	rollbackRoot := filepath.Join(stage, "rollback")

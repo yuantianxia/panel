@@ -1,9 +1,7 @@
 package appstore
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +11,7 @@ import (
 
 	"cnb.cool/hanyuxin/panel/internal/aptrepo"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/region"
 )
 
 // compose/native 与 script 之外的应用形态全部依赖 Docker + Compose 插件。
@@ -25,57 +24,11 @@ const (
 	dockerComposeVer    = "v2.27.1"
 )
 
-var outboundRegionCache struct {
-	sync.Mutex
-	cn      bool
-	checked time.Time
-	valid   bool
-}
+var dockerEnsureMu sync.Mutex
 
 // outboundRegionCN 探测服务器公网出口是否在中国大陆（与 website.detectRegion 判据一致）。
 // 探测失败返回 false（官方源安全默认）。
-func outboundRegionCN() bool {
-	outboundRegionCache.Lock()
-	defer outboundRegionCache.Unlock()
-	if outboundRegionCache.valid && time.Since(outboundRegionCache.checked) < 30*time.Minute {
-		return outboundRegionCache.cn
-	}
-	cn, ok := probeOutboundCN()
-	if ok {
-		outboundRegionCache.cn = cn
-		outboundRegionCache.checked = time.Now()
-		outboundRegionCache.valid = true
-	}
-	return cn
-}
-
-func probeOutboundCN() (cn bool, ok bool) {
-	client := &http.Client{Timeout: 3 * time.Second}
-	if resp, err := client.Get("http://ip-api.com/json/?fields=countryCode"); err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			var v struct {
-				CountryCode string `json:"countryCode"`
-			}
-			if json.NewDecoder(resp.Body).Decode(&v) == nil && v.CountryCode != "" {
-				return strings.EqualFold(strings.TrimSpace(v.CountryCode), "cn"), true
-			}
-		}
-	}
-	if resp, err := client.Get("https://ipwho.is/"); err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			var w struct {
-				Success     bool   `json:"success"`
-				CountryCode string `json:"country_code"`
-			}
-			if json.NewDecoder(resp.Body).Decode(&w) == nil && w.Success && w.CountryCode != "" {
-				return strings.EqualFold(strings.TrimSpace(w.CountryCode), "cn"), true
-			}
-		}
-	}
-	return false, false
-}
+func outboundRegionCN() bool { return region.Detect().IsChina() }
 
 func dockerDaemonReady() bool {
 	if goruntime.GOOS != "linux" {
@@ -88,6 +41,8 @@ func dockerDaemonReady() bool {
 
 // ensureDockerInstalled 确保 docker 守护进程与 compose 插件就绪；返回安装阶段合并输出供排错。
 func ensureDockerInstalled() (string, error) {
+	dockerEnsureMu.Lock()
+	defer dockerEnsureMu.Unlock()
 	script := dockerEnsureScript(outboundRegionCN())
 	out, code, err := execx.RunShell("appstore:ensure-docker", 30*time.Minute, script)
 	if err != nil {
@@ -127,6 +82,11 @@ for i in 1 2 3 4 5; do if docker_ready; then exit 0; fi; sleep 1; done
 	if regionCN {
 		candidates = append([]string{"https://mirrors.aliyun.com/docker-ce/linux"}, candidates...)
 	}
+	dockerRepoBases := []string{"https://download.docker.com/linux"}
+	if regionCN {
+		dockerRepoBases = append([]string{"https://mirrors.aliyun.com/docker-ce/linux"}, dockerRepoBases...)
+	}
+	dockerRepoBaseList := `"` + strings.Join(dockerRepoBases, `" "`) + `"`
 	b.WriteString(`
 if command -v apt-get >/dev/null 2>&1; then
   echo "==> 配置 Docker apt 仓库" >&2
@@ -202,17 +162,24 @@ if command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
         set -e
         $YM -y install curl ca-certificates >/dev/null 2>&1 || true
         repo_file=/etc/yum.repos.d/docker-ce.repo
-        if [ "$OS_ID" = fedora ]; then
-          curl -fsSL --connect-timeout 15 --max-time 60 https://download.docker.com/linux/fedora/docker-ce.repo -o "$repo_file"
-        else
-          curl -fsSL --connect-timeout 15 --max-time 60 https://download.docker.com/linux/centos/docker-ce.repo -o "$repo_file"
-        fi
-        $YM makecache >/dev/null 2>&1 || true
-        if [ "$YM" = dnf ]; then
-          $YM -y --allowerasing install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-        else
-          $YM -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-        fi
+        repo_tmp="$repo_file.tmp"
+        repo_ok=
+        repo_family=centos
+        [ "$OS_ID" = fedora ] && repo_family=fedora
+        for repo_base in ` + dockerRepoBaseList + `; do
+          rm -f "$repo_tmp"
+          if curl -fsSL --connect-timeout 15 --max-time 60 "$repo_base/$repo_family/docker-ce.repo" -o "$repo_tmp" && grep -q '^\[docker-ce-stable\]' "$repo_tmp"; then
+            if mv -f "$repo_tmp" "$repo_file" && $YM makecache >/dev/null 2>&1; then
+              if [ "$YM" = dnf ]; then
+                $YM -y --allowerasing install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && { repo_ok=1; break; }
+              else
+                $YM -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && { repo_ok=1; break; }
+              fi
+            fi
+          fi
+        done
+        rm -f "$repo_tmp"
+        [ -n "$repo_ok" ] || rm -f "$repo_file"
       ) || true
     fi
     if ! command -v docker >/dev/null 2>&1; then

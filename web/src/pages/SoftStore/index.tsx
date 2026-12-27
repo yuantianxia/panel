@@ -223,6 +223,14 @@ export default function SoftStorePage() {
     <main className="relative flex min-w-0 flex-col gap-5">
       <PageHeader title="软件商店" description="浏览软件模板、安装多版本运行时，并在统一工作区管理已部署实例与下载来源。" />
 
+      {model.sourcePolicy ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-separator bg-surface px-4 py-2.5 text-xs text-muted">
+          <StatusPill label={`出口区域：${model.sourcePolicy.label}`} tone={model.sourcePolicy.region?.code === 'cn' ? 'ok' : model.sourcePolicy.region?.code === 'unknown' ? 'warn' : 'info'} />
+          {model.sourcePolicy.region?.public_ip ? <span className="font-mono">服务器公网 IP {model.sourcePolicy.region.public_ip}</span> : null}
+          <span>自动安装按出口 IP 选择下载源，中国大陆优先镜像站，海外优先官方源；检测失败时走官方源。</span>
+        </div>
+      ) : null}
+
       {/* 顶部命令栏：搜索 + 分类/来源过滤 + 全局动作 */}
       {model.storeTab !== 'disks' ? <Panel dense>
         <div className="flex flex-wrap items-center gap-3">

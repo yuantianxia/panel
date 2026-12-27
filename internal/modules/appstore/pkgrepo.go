@@ -82,17 +82,29 @@ func repoLinesVerifyShell(listFile string, lines []string, label string) string 
 	return b.String()
 }
 
-// mysqlRepoBases 按源选择 MySQL APT 仓库候选基址（TUNA 镜像同步较新，官方源兜底）。
+// mysqlRepoBases 按用户选择和服务器出口地域选择 MySQL APT 仓库。
 func mysqlRepoBases(srcID, osID string) []string {
 	if osID != "ubuntu" {
 		osID = "debian"
 	}
 	official := "https://repo.mysql.com/apt/" + osID
 	tuna := "https://mirrors.tuna.tsinghua.edu.cn/mysql/apt/" + osID
-	if srcID == "official" || srcID == "off" {
-		return []string{official, tuna}
+	switch srcID {
+	case "official", "off":
+		return []string{official}
+	case "", "auto":
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{tuna, official}
+	case "tuna":
+		return []string{tuna, official}
+	default:
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{tuna, official}
 	}
-	return []string{tuna, official}
 }
 
 // mysqlRepoPre 生成 MySQL 官方仓库配置脚本：装基础工具（隔离源）→ 下载并校验 2025 续期密钥
@@ -153,7 +165,7 @@ func mysqlSortKey(v string) string {
 	return v
 }
 
-// pgdgVersions 拉取 PGDG 仓库（阿里云/腾讯云镜像优先，官方兜底）当前发行版可用的大版本列表。
+// pgdgVersions 按出口地域候选顺序拉取当前发行版可用的 PGDG 大版本列表。
 var pgdgVerCache struct {
 	mu   sync.Mutex
 	vers []AppVersion
@@ -171,11 +183,7 @@ func pgdgVersions(codename string) []AppVersion {
 	}
 	arch := runtime.GOARCH
 	suffix := fmt.Sprintf("/dists/%s-pgdg/main/binary-%s/Packages.gz", codename, arch)
-	bases := []string{
-		"https://mirrors.aliyun.com/postgresql/repos/apt",
-		"https://mirrors.cloud.tencent.com/postgresql/repos/apt",
-		"https://apt.postgresql.org/pub/repos/apt",
-	}
+	bases := pgdgRepoCandidates("auto")
 	for _, base := range bases {
 		data, err := httpGet(base+suffix, 20*time.Second, 8<<20)
 		if err != nil {
@@ -234,27 +242,56 @@ func pgdgRepoCandidates(srcID string) []string {
 	)
 	switch srcID {
 	case "official", "off":
-		return []string{official, aliyun, tencent}
+		return []string{official}
 	case "tencent", "tencent-in":
 		return []string{tencent, aliyun, official}
-	default:
+	case "aliyun":
 		return []string{aliyun, tencent, official}
+	case "", "auto":
+		if regionCNForMirror() {
+			return []string{aliyun, tencent, official}
+		}
+		return []string{official}
+	default:
+		if regionCNForMirror() {
+			return []string{aliyun, tencent, official}
+		}
+		return []string{official}
 	}
 }
 
 // pgdgKeyPre PGDG 签名密钥下载：官方/镜像多候选回退（服务器 DNS 抖动时镜像仍可下载）。
 const pgdgKeyringPath = "/etc/apt/keyrings/postgresql-pgdg.gpg"
 
-func pgdgKeyPre() string {
-	return aptrepo.KeyDownloadShell(pgdgKeyringPath, "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
-		"https://mirrors.aliyun.com/postgresql/repos/apt/ACCC4CF8.asc",
-		"https://mirrors.cloud.tencent.com/postgresql/repos/apt/ACCC4CF8.asc",
-		"https://www.postgresql.org/media/keys/ACCC4CF8.asc",
-	)
+func pgdgKeyURLs(srcID string) []string {
+	urls := make([]string, 0, 3)
+	for _, base := range pgdgRepoCandidates(srcID) {
+		if base == "https://apt.postgresql.org/pub/repos/apt" {
+			urls = append(urls, "https://www.postgresql.org/media/keys/ACCC4CF8.asc")
+		} else {
+			urls = append(urls, strings.TrimRight(base, "/")+"/ACCC4CF8.asc")
+		}
+	}
+	return urls
 }
 
-// mariadbRepoCandidates 按源选择 MariaDB APT 仓库候选基址。
-func mariadbRepoCandidates(ver, srcID string) []string {
+func pgdgKeyPre(srcID string) string {
+	return aptrepo.KeyDownloadShell(pgdgKeyringPath, "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8", pgdgKeyURLs(srcID)...)
+}
+
+func pgdgYumRepoBase(srcID string) (string, string) {
+	const official = "https://download.postgresql.org/pub/repos/yum"
+	if srcID == "official" || srcID == "off" {
+		return official, "PGDG 官方源"
+	}
+	if source, ok := aptMirrorSource(srcID); ok && source.PgdgYum != "" {
+		return source.PgdgYum, "PGDG → " + source.Name
+	}
+	return official, "PGDG 官方源"
+}
+
+// mariadbRepoBases 按用户选择和出口地域返回 MariaDB APT 仓库根地址。
+func mariadbRepoBases(srcID string) []string {
 	const (
 		aliyun   = "https://mirrors.aliyun.com/mariadb/repo/"
 		tencent  = "https://mirrors.cloud.tencent.com/mariadb/repo/"
@@ -263,14 +300,34 @@ func mariadbRepoCandidates(ver, srcID string) []string {
 	)
 	switch srcID {
 	case "official", "off":
-		return []string{official + ver, aliyun + ver}
+		return []string{official}
 	case "tencent":
-		return []string{tencent + ver, aliyun + ver, official + ver}
+		return []string{tencent, aliyun, official}
 	case "tencent-in":
-		return []string{internal + ver, tencent + ver, aliyun + ver}
+		return []string{internal, tencent, aliyun, official}
+	case "aliyun":
+		return []string{aliyun, tencent, official}
+	case "", "auto":
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{aliyun, tencent, official}
 	default:
-		return []string{aliyun + ver, tencent + ver, official + ver}
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{aliyun, tencent, official}
 	}
+}
+
+func mariadbRepoCandidates(ver, srcID string) []string {
+	ver = strings.Trim(ver, "/")
+	bases := mariadbRepoBases(srcID)
+	out := make([]string, 0, len(bases))
+	for _, base := range bases {
+		out = append(out, strings.TrimRight(base, "/")+"/"+ver)
+	}
+	return out
 }
 
 // filterMariaDBVersionsForDistro 并发探测各版本目录是否存在当前发行版的 Release 文件，
@@ -307,12 +364,27 @@ func filterMariaDBVersionsForDistro(cands []string, base, osID, cn string) []str
 // mariadbVersionListNote 为 MariaDB 版本生成说明文案。
 func mariadbVersionListNote(v string) string {
 	if strings.Contains(v, "rolling") {
-		return "官方仓库 · 滚动分支（镜像站）"
+		return "官方仓库 · 滚动分支（下载源按地域选择）"
 	}
 	if strings.Count(v, ".") >= 2 {
-		return "官方仓库 · 指定小版本（镜像站）"
+		return "官方仓库 · 指定小版本（下载源按地域选择）"
 	}
-	return "官方仓库 · 稳定分支（镜像站）"
+	return "官方仓库 · 稳定分支（下载源按地域选择）"
+}
+
+func mariadbYumRepoBase(ver, srcID string) (string, string) {
+	const (
+		aliyun   = "https://mirrors.aliyun.com/mariadb/yum/"
+		official = "https://yum.mariadb.org/"
+	)
+	ver = strings.Trim(ver, "/")
+	if srcID == "official" || srcID == "off" {
+		return official + ver, "MariaDB 官方 yum 仓库"
+	}
+	if srcID == "aliyun" || (srcID == "" || srcID == "auto") && regionCNForMirror() {
+		return aliyun + ver, "MariaDB 阿里云 yum 镜像"
+	}
+	return official + ver, "MariaDB 官方 yum 仓库"
 }
 
 // nginxRepoCandidates Nginx 官方 apt 源候选（USTC 镜像已实测同密钥验签通过且国内更快）。
@@ -321,8 +393,20 @@ func nginxRepoCandidates(srcID string) []string {
 		official = "https://nginx.org/packages"
 		ustc     = "https://mirrors.ustc.edu.cn/nginx"
 	)
-	if srcID == "official" || srcID == "off" {
-		return []string{official, ustc}
+	switch srcID {
+	case "official", "off":
+		return []string{official}
+	case "ustc":
+		return []string{ustc, official}
+	case "", "auto":
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{ustc, official}
+	default:
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{ustc, official}
 	}
-	return []string{ustc, official}
 }

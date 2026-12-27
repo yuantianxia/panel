@@ -115,8 +115,8 @@ func (m *Module) dockerImagesPrune(c *gin.Context) {
 // dockerComposeGet 读取某实例的 docker-compose.yml（在线编辑用）。
 func (m *Module) dockerComposeGet(c *gin.Context) {
 	name := c.Query("name")
-	if name == "" {
-		core.Err(c, 400, "缺少实例名")
+	if !nameRe.MatchString(name) {
+		core.Err(c, 400, "实例名非法")
 		return
 	}
 	data, err := os.ReadFile(m.composeFile(name))
@@ -124,7 +124,7 @@ func (m *Module) dockerComposeGet(c *gin.Context) {
 		core.Err(c, 404, "compose 文件不存在（仅商店 Compose 应用支持）")
 		return
 	}
-	core.OK(c, gin.H{"name": name, "content": string(data)})
+	core.OK(c, gin.H{"name": name, "content": unproxyDockerMirrors(string(data))})
 }
 
 // dockerComposeSave 保存 docker-compose.yml 并 up -d 应用变更。
@@ -137,19 +137,79 @@ func (m *Module) dockerComposeSave(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	if strings.Contains(req.Name, "/") || strings.Contains(req.Name, "..") {
+	if !nameRe.MatchString(req.Name) {
 		core.Err(c, 400, "实例名非法")
 		return
 	}
-	if err := os.WriteFile(m.composeFile(req.Name), []byte(req.Content), 0o644); err != nil {
+	if len(req.Content) > 2<<20 {
+		core.Err(c, 413, "Compose 配置超过 2 MiB")
+		return
+	}
+	if err := ensureDockerForCompose(); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	if out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(m.composeFile(req.Name), "up", "-d")...); err != nil {
-		core.Err(c, 500, fmt.Sprintf("应用变更失败(exit %d): %s", code, strings.TrimSpace(out)))
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
+	mirror, sourceNote := resolveMirror("auto", "compose")
+	official := unproxyDockerMirrors(req.Content)
+	effective := official
+	if mirror.Docker != "" {
+		effective = applyDockerMirror(effective, mirror.Docker)
+	}
+	fallback, err := m.saveComposeAndUp(req.Name, effective, official, mirror.Docker != "")
+	if err != nil {
+		core.Err(c, 500, "应用变更失败："+err.Error())
 		return
 	}
-	core.OK(c, gin.H{"ok": true})
+	if fallback {
+		sourceNote = "官方源回退"
+	}
+	core.OK(c, gin.H{"ok": true, "source": mirror.ID, "source_note": sourceNote})
+}
+
+// composeUpWithAutoSource starts a saved Compose project with the source chosen
+// for the current server egress. The persisted file may contain a prior panel
+// mirror, so use a temporary normalized config and retry official refs on error.
+func (m *Module) composeUpWithAutoSource(name string, services ...string) (string, int, error, string) {
+	return m.composeUpFileWithAutoSource(m.composeFile(name), services...)
+}
+
+func (m *Module) composeUpFileWithAutoSource(file string, services ...string) (string, int, error, string) {
+	original, err := os.ReadFile(file)
+	if err != nil {
+		return "", 1, err, ""
+	}
+	official := unproxyDockerMirrors(string(original))
+	mirror, note := resolveMirror("auto", "compose")
+	effective := applyDockerMirror(official, mirror.Docker)
+	projectDir := filepath.Dir(file)
+	tmp, err := os.CreateTemp(projectDir, ".compose-start-*.yml")
+	if err != nil {
+		return "", 1, err, note
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", 1, err, note
+	}
+	defer os.Remove(tmpPath)
+	if err := os.WriteFile(tmpPath, []byte(effective), 0600); err != nil {
+		return "", 1, err, note
+	}
+	upArgs := append([]string{"up", "-d"}, services...)
+	args := composeProjectArgs(projectDir, tmpPath, upArgs...)
+	out, code, runErr := m.runComposeRaw(15*time.Minute, args...)
+	if (runErr != nil || code != 0) && effective != official {
+		if writeErr := os.WriteFile(tmpPath, []byte(official), 0600); writeErr != nil {
+			return out, code, fmt.Errorf("加速源启动失败，且官方源配置写入失败: %w", writeErr), note
+		}
+		out, code, runErr = m.runComposeRaw(15*time.Minute, args...)
+		if runErr == nil && code == 0 {
+			note = "官方源回退"
+		}
+	}
+	return out, code, runErr, note
 }
 
 // dockerContainerLogsDownload 容器日志导出：全量 docker logs 落临时文件流式下载。
@@ -200,9 +260,37 @@ func (m *Module) dockerComposeUpgrade(c *gin.Context) {
 	}
 	appDataMu.Lock()
 	defer appDataMu.Unlock()
-	pullOut, _, _ := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "pull")...)
-	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", composeArgs(file, "up", "-d")...)
+	original, err := os.ReadFile(file)
 	if err != nil {
+		core.Err(c, 500, "读取 Compose 配置失败: "+err.Error())
+		return
+	}
+	mirror, sourceNote := resolveMirror("auto", "compose")
+	official := unproxyDockerMirrors(string(original))
+	effective := applyDockerMirror(official, mirror.Docker)
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".compose-auto-*.yml")
+	if err != nil {
+		core.Err(c, 500, "创建临时 Compose 配置失败: "+err.Error())
+		return
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpPath)
+	if err := os.WriteFile(tmpPath, []byte(effective), 0600); err != nil {
+		core.Err(c, 500, "写入临时 Compose 配置失败: "+err.Error())
+		return
+	}
+	projectDir := filepath.Dir(file)
+	pullOut, fallback, pullErr := prePullCompose(m, projectDir, tmpPath, official, mirror.Docker != "", nil)
+	if pullErr != nil {
+		core.Err(c, 500, "镜像更新失败："+pullErr.Error())
+		return
+	}
+	if fallback {
+		sourceNote = "官方源回退"
+	}
+	out, code, err := m.runComposeRaw(15*time.Minute, composeProjectArgs(projectDir, tmpPath, "up", "-d")...)
+	if err != nil || code != 0 {
 		core.Err(c, 500, fmt.Sprintf("更新失败(exit %d): %s", code, strings.TrimSpace(out)))
 		return
 	}
@@ -212,7 +300,7 @@ func (m *Module) dockerComposeUpgrade(c *gin.Context) {
 	m.appendUpgradeHistory(name, changed, now)
 	slog.Info("Compose 应用已检查更新", "name", name, "changed", changed)
 	core.OK(c, gin.H{"ok": true, "changed": changed, "updated_at": now,
-		"output": strings.TrimSpace(pullOut + "\n" + out)})
+		"source_note": sourceNote, "output": strings.TrimSpace(pullOut + "\n" + out)})
 }
 
 // upgradeHistoryDir 更新历史存储目录。
@@ -234,6 +322,10 @@ func (m *Module) appendUpgradeHistory(name string, changed bool, at string) {
 // dockerUpgradeHistory GET /docker/compose/:name/history 更新历史（倒序最近 20 条）。
 func (m *Module) dockerUpgradeHistory(c *gin.Context) {
 	name := c.Param("name")
+	if !nameRe.MatchString(name) {
+		core.Err(c, 400, "实例名非法")
+		return
+	}
 	data, err := os.ReadFile(m.upgradeHistoryFile(name))
 	if err != nil {
 		core.OK(c, []gin.H{})
@@ -269,6 +361,10 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 		core.Err(c, 400, "实例名非法（小写字母数字短横线，3-40 位）")
 		return
 	}
+	if len(req.Content) > 2<<20 {
+		core.Err(c, 413, "Compose 配置超过 2 MiB")
+		return
+	}
 	if !strings.Contains(req.Content, "services:") {
 		core.Err(c, 400, "YAML 需包含 services: 段")
 		return
@@ -293,7 +389,13 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 	// 与模板安装共用暂存/预拉取/快照回滚：保留数据卸载后的目录在部署失败时也会完整恢复。
 	appDataMu.Lock()
 	defer appDataMu.Unlock()
-	if _, err := m.installComposeStaged(req.Name, req.Content, req.Content, false, nil); err != nil {
+	mirror, sourceNote := resolveMirror("auto", "compose")
+	official := unproxyDockerMirrors(req.Content)
+	effective := official
+	if mirror.Docker != "" {
+		effective = applyDockerMirror(effective, mirror.Docker)
+	}
+	if _, err := m.installComposeStaged(req.Name, effective, official, mirror.Docker != "", nil); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
@@ -306,7 +408,7 @@ func (m *Module) dockerComposeDeploy(c *gin.Context) {
 		return
 	}
 	slog.Info("自定义 Compose 应用已部署", "name", req.Name)
-	core.OK(c, gin.H{"app": appView(&row), "status": "容器已启动"})
+	core.OK(c, gin.H{"app": appView(&row), "status": "容器已启动", "source": mirror.ID, "source_note": sourceNote})
 }
 
 // dockerStats 容器资源统计（一次性快照）。
@@ -669,12 +771,21 @@ func dockerPull(c *gin.Context) {
 		core.Err(c, 400, "镜像名非法")
 		return
 	}
-	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", "pull", image)
+	mirror, note := resolveMirror("auto", "compose")
+	actual := image
+	if mirror.Docker != "" && dockerHubImage(image) {
+		actual = proxyImage(image, mirror.Docker)
+	}
+	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", "pull", actual)
+	if (err != nil || code != 0) && actual != image {
+		out, code, err = execx.Run("appstore", 15*time.Minute, "docker", "pull", image)
+		note = "官方源回退"
+	}
 	if err != nil || code != 0 {
 		core.Err(c, 500, explainComposeError(out, code).Error())
 		return
 	}
-	core.OK(c, gin.H{"ok": true, "output": tailOut(out)})
+	core.OK(c, gin.H{"ok": true, "output": tailOut(out), "source_note": note})
 }
 
 // dockerLogin 登录镜像仓库（凭据不落库，仅本机 docker credential store）。

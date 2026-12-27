@@ -659,6 +659,11 @@ export default function DockerStorePage() {
                   ? `模板 ${model.templates.length} 个 · 已部署编排 ${model.apps.length} 个`
                   : '安装 Docker 后即可部署模板、管理容器并编排服务。'}
               </p>
+              {model.sourcePolicy ? <p className="mt-1 text-xs text-muted">
+                自动源按服务器出口 IP 选择 · {model.sourcePolicy.label}
+                {model.sourcePolicy.region?.public_ip ? ` · ${model.sourcePolicy.region.public_ip}` : ''}
+                {model.sourcePolicy.region?.code === 'unknown' ? ' · 检测失败时使用官方源' : ''}
+              </p> : null}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">

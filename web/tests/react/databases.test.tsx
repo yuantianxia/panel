@@ -88,6 +88,41 @@ describe('useDatabasesModel', () => {
     expect(result.current.mysqlData.dbs).toEqual([])
   })
 
+  it('detects a reachable database connection through the first usable private IP', async () => {
+    mockBaseApi({ '/dbmgr/local-addresses': { addresses: ['10.20.30.4', 'fd00::10'] } })
+    apiMock.post.mockImplementation(async (url: string, body?: { engine?: string; config?: { host?: string } }) => {
+      if (url === '/dbmgr/test' && body?.config?.host === '10.20.30.4') throw { response: { data: { msg: 'connection refused' } } }
+      if (url === '/dbmgr/test' && body?.config?.host === 'fd00::10') return { ok: true, latency_ms: 2, version: '16' }
+      return {}
+    })
+    const { result } = renderHook(() => useDatabasesModel())
+    let detected: { host: string } | undefined
+    await act(async () => {
+      detected = await result.current.detectLocalHost('pg', { host: '127.0.0.1', port: 5432, user: 'postgres', password: 'test', ssl_mode: 'disable' })
+    })
+    expect(detected?.host).toBe('fd00::10')
+    expect(apiMock.post).toHaveBeenNthCalledWith(2, '/dbmgr/test', {
+      engine: 'pg',
+      config: { host: 'fd00::10', port: 5432, user: 'postgres', password: 'test', ssl_mode: 'disable' }
+    }, { silent: true })
+    expect(apiMock.post).not.toHaveBeenCalledWith('/dbmgr/pg-config', expect.anything())
+  })
+
+  it('does not attempt database authentication when the host has no private IP', async () => {
+    mockBaseApi({ '/dbmgr/local-addresses': { addresses: [] } })
+    const { result } = renderHook(() => useDatabasesModel())
+    let error = ''
+    await act(async () => {
+      try {
+        await result.current.detectLocalHost('mysql', { host: '127.0.0.1', port: 3306, user: 'root', password: 'test' })
+      } catch (err) {
+        error = (err as Error).message
+      }
+    })
+    expect(error).toBe('没有发现可用于数据库连接的本机私网地址')
+    expect(apiMock.post).not.toHaveBeenCalledWith('/dbmgr/test', expect.anything(), expect.anything())
+  })
+
   it('creates users with preset grants and protects user deletion confirmation', async () => {
     mockBaseApi()
     const { result } = renderHook(() => useDatabasesModel())

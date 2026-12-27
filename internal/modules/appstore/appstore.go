@@ -37,6 +37,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/dl"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/region"
 	"cnb.cool/hanyuxin/panel/internal/selfcert"
 )
 
@@ -1046,7 +1047,7 @@ volumes:
 				}
 				deb := "/tmp/clupanel-nginx-" + ver + ".deb"
 				// 先完整下载到临时 .part 再改名，全部候选失败时不触碰系统已装 nginx。
-				urls := nginxPoolBaseCandidates(distroPath, branch)
+				urls := nginxPoolBaseCandidates(distroPath, branch, srcID)
 				dl := "false"
 				for _, u := range urls {
 					dl += fmt.Sprintf(" || curl -fSL --retry 3 --connect-timeout 20 --max-time 300 -o %s.part %s", deb, u+fname)
@@ -1065,7 +1066,7 @@ volumes:
 				post = []string{"rm -f " + deb}
 				note = "nginx.org " + ver
 				if branch == "mainline" {
-					note = "nginx.org " + ver + "（主线，镜像站下载）"
+					note = "nginx.org " + ver + "（主线，下载源按地域选择）"
 				}
 				return pre, pkgs, post, unit, note, nil
 			}
@@ -1090,7 +1091,7 @@ volumes:
 			pre = []string{toolShell, keyShell, repoLinesVerifyShell(nginxListPath, lines, "nginx.org 仓库")}
 			pkgs = []string{"nginx"}
 			unit = "nginx"
-			note = "nginx.org 主线源（镜像优先自动回退）"
+			note = "nginx.org 主线源（下载源按地域选择并自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 	},
@@ -1124,14 +1125,14 @@ volumes:
 			}
 			pkgs = []string{"mysql-community-server=" + ver, "mysql-community-client=" + ver}
 			unit = "mysql"
-			note = "MySQL " + ver + "（官方仓库，镜像优先自动回退）"
+			note = "MySQL " + ver + "（官方仓库，下载源按地域选择并自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 		VersionList: func() ([]AppVersion, error) {
 			osID, _ := osRelease()
 			defaultNote := "系统默认（Ubuntu mysql-server）"
 			if osID == "debian" {
-				defaultNote = "默认安装 MySQL 8.4 LTS（官方仓库走国内镜像）"
+				defaultNote = "默认安装 MySQL 8.4 LTS（下载源按服务器出口地域选择）"
 			}
 			out := []AppVersion{{Version: "distro", Note: defaultNote}}
 			vers, _ := mysqlRepoVersions()
@@ -1141,7 +1142,7 @@ volumes:
 		},
 	},
 	{
-		Key: "mariadb", Name: "MariaDB", DefaultVersion: "distro", Desc: "关系型数据库（系统源或官方仓库多版本，走镜像站）", Kind: "package",
+		Key: "mariadb", Name: "MariaDB", DefaultVersion: "distro", Desc: "关系型数据库（系统源或官方仓库多版本，下载源按出口地域选择）", Kind: "package",
 		Params: []Param{},
 		VersionList: func() ([]AppVersion, error) {
 			out := []AppVersion{{Version: "distro", Note: "系统源默认 MariaDB"}}
@@ -1155,19 +1156,20 @@ volumes:
 		},
 		PkgInstallVer: func(ver, distro, srcID string) (pre []string, pkgs []string, post []string, unit string, note string, err error) {
 			if distro != "apt" {
-				// dnf：指定版本走阿里云 MariaDB yum 镜像（目录结构与官方 yum.mariadb.org 一致）
+				// dnf：自动模式按服务器出口地域选择 MariaDB yum 镜像或官方仓库。
+				yumBase, yumNote := mariadbYumRepoBase(ver, srcID)
 				pre = []string{
 					"cat > /etc/yum.repos.d/MariaDB.repo <<MARIADB_REPO_EOF\n" +
 						"[mariadb]\n" +
 						"name = MariaDB\n" +
-						"baseurl = https://mirrors.aliyun.com/mariadb/yum/" + ver + "/centos$(rpm -E %{rhel} 2>/dev/null || echo 9)-amd64\n" +
+						"baseurl = " + yumBase + "/centos$(rpm -E %{rhel} 2>/dev/null || echo 9)-amd64\n" +
 						"gpgkey = https://yum.mariadb.org/RPM-GPG-KEY-MariaDB\n" +
 						"gpgcheck = 1\n" +
 						"MARIADB_REPO_EOF",
 				}
 				pkgs = []string{"MariaDB-server", "MariaDB-client"}
 				unit = "mariadb"
-				note = "MariaDB " + ver + "（阿里云 yum 镜像）"
+				note = "MariaDB " + ver + "（" + yumNote + "）"
 				return pre, pkgs, post, unit, note, nil
 			}
 			osID, cn := osRelease()
@@ -1188,7 +1190,7 @@ volumes:
 			pre = []string{toolShell, keyShell, repoLinesVerifyShell(mariadbListPath, lines, "MariaDB 仓库")}
 			pkgs = []string{"mariadb-server", "mariadb-client"}
 			unit = "mariadb"
-			note = "MariaDB " + ver + "（镜像优先自动回退）"
+			note = "MariaDB " + ver + "（下载源按地域选择并自动回退）"
 			return pre, pkgs, post, unit, note, nil
 		},
 	},
@@ -1286,27 +1288,16 @@ volumes:
 				}
 				pre = []string{
 					baseOpt.InstallShell([]string{"curl", "ca-certificates", "gnupg"}, false),
-					pgdgKeyPre(),
+					pgdgKeyPre(srcID),
 					repoLinesVerifyShell(pgdgListPath, lines, "PGDG 仓库"),
 				}
 				pkgs = []string{"postgresql-" + ver}
 				unit = "postgresql@" + ver + "-main"
-				note = "PGDG 仓库（镜像优先自动回退）"
+				note = "PGDG 仓库（下载源按地域选择并自动回退）"
 				return pre, pkgs, post, unit, note, nil
 			}
-			// PGDG yum 仓库：阿里云/腾讯云镜像已收录 repos/yum（含 reporpms），默认走镜像
-			var yumBase string
-			var yumNote string
-			switch srcID {
-			case "official", "off":
-				yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
-			case "", "auto", "aliyun", "tencent":
-				yumBase, yumNote = "https://download.postgresql.org/pub/repos/yum", "PGDG 官方源"
-				if msrc, ok := aptMirrorSource(srcID); ok && msrc.PgdgYum != "" {
-					yumBase = msrc.PgdgYum
-					yumNote = "PGDG → " + msrc.Name
-				}
-			}
+			// PGDG yum 仓库只走明确提供 PgdgYum 地址的镜像，否则保留官方源。
+			yumBase, yumNote := pgdgYumRepoBase(srcID)
 			pre = []string{
 				"dnf -qy install " + yumBase + "/reporpms/EL-$(rpm -E %{rhel} 2>/dev/null || echo 9)-x86_64/pgdg-redhat-repo-latest.noarch.rpm || yum install -y " + yumBase + "/reporpms/EL-7-x86_64/pgdg-redhat-repo-latest.noarch.rpm",
 				"dnf -qy module disable postgresql 2>/dev/null || true",
@@ -1667,6 +1658,7 @@ func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	admin.POST("/apps/disks/mount", m.mountDisk)
 	g.GET("/versions", m.listVersions)
 	g.GET("/mirrors", listMirrors)
+	g.GET("/source-policy", m.sourcePolicy)
 	g.GET("/soft-sources", m.listSoftSourcesView)
 	g.GET("/github-accel", m.getGithubAccel)
 	g.GET("/docker/status", dockerStatus)
@@ -1958,13 +1950,18 @@ func dockerStatus(c *gin.Context) {
 }
 
 func installDocker(c *gin.Context) {
+	r := region.Detect()
 	// 统一跨发行版自举：apt/dnf/yum/zypper/pacman 包仓库 + 官方静态二进制兜底；
 	// 海外严格走官方源，国内走阿里云镜像优先。隔离 sourcelist 避免全局坏源拖垮安装。
 	if _, err := ensureDockerInstalled(); err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	core.OK(c, nil)
+	source := "Docker 官方源"
+	if r.IsChina() {
+		source = "阿里云 Docker 镜像优先，失败回退官方源"
+	}
+	core.OK(c, gin.H{"region": r, "source": source})
 }
 
 func uninstallDocker(c *gin.Context) {
@@ -2816,8 +2813,8 @@ func resolveArtifact(urls map[string]string, mirrorPaths map[string]map[string]s
 	return resolvedArtifact{Primary: primary, Raw: raw, Custom: ghAccel, Note: note}, nil
 }
 
-// downloadNativeArtifact 下载制品到 localPath：GitHub 直链按「官方直链 → CDN 加速
-// 直链」自动检测（dl.CurlFallback）；下载源提供旁车 .sha256 时校验
+// downloadNativeArtifact 下载制品到 localPath：按 resolveNativeURL 决定地域首选，
+// 失败时由 dl.CurlFallback 自动尝试受支持候选；下载源提供旁车 .sha256 时校验
 // （RUN-10：区分「已验证」与「仅下载成功」，无摘要如实记录未验证）。
 func downloadNativeArtifact(ra resolvedArtifact, localPath, tplKey, arch string) error {
 	if _, err := dl.CurlFallback("appstore", localPath, ra.Primary, ra.Raw, ra.Custom, 15*time.Minute); err != nil {
@@ -3220,6 +3217,7 @@ func (m *Module) start(c *gin.Context) {
 	var out string
 	var code int
 	var err error
+	var sourceNote string
 	if r.Kind == "package" {
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "start", r.Binary)
 	} else if r.Kind == "native" {
@@ -3232,10 +3230,16 @@ func (m *Module) start(c *gin.Context) {
 		}
 		out, code, err = execx.Run("appstore", 60*time.Second, "systemctl", "start", r.Unit)
 	} else {
-		out, code, err = execx.Run("appstore", 15*time.Minute, "docker", composeArgs(m.composeFile(r.Name), "up", "-d")...)
+		appDataMu.Lock()
+		defer appDataMu.Unlock()
+		out, code, err, sourceNote = m.composeUpWithAutoSource(r.Name)
 	}
-	if err != nil {
+	if err != nil || code != 0 {
 		core.Err(c, 500, fmt.Sprintf("启动失败(exit %d): %s", code, tailOf(out)))
+		return
+	}
+	if sourceNote != "" {
+		core.OK(c, gin.H{"source_note": sourceNote})
 		return
 	}
 	core.OK(c, nil)
@@ -3762,16 +3766,23 @@ var mariadbCache struct {
 	at   time.Time
 }
 
-// mariadbVersions 阿里云 MariaDB 仓库当前发行版实际可用的版本（按 dists/<codename>/Release 过滤，缓存 6 小时）。
+// mariadbVersions 按出口地域选择 MariaDB 仓库，过滤当前发行版实际可用版本（缓存 6 小时）。
 func mariadbVersions() []string {
 	mariadbCache.mu.Lock()
 	defer mariadbCache.mu.Unlock()
 	if mariadbCache.vers != nil && time.Since(mariadbCache.at) < 6*time.Hour {
 		return mariadbCache.vers
 	}
-	base := "https://mirrors.aliyun.com/mariadb/repo"
-	data, err := httpGet(base+"/", 20*time.Second, 4<<20)
-	if err != nil {
+	var base string
+	var data []byte
+	for _, candidate := range mariadbRepoBases("auto") {
+		candidate = strings.TrimRight(candidate, "/")
+		if body, err := httpGet(candidate+"/", 20*time.Second, 4<<20); err == nil {
+			base, data = candidate, body
+			break
+		}
+	}
+	if base == "" || len(data) == 0 {
 		return nil
 	}
 	raw := parseMariaDBRepoVersions(string(data))
@@ -3916,16 +3927,30 @@ var nginxPoolCache struct {
 
 const nginxPoolTTL = 6 * time.Hour
 
-// nginxPoolBaseCandidates 按分支返回 pool 目录基址候选：USTC 镜像优先（国内 0.5s），
-// 官方 nginx.org 回退。branch = stable | mainline（主线版本独立发布在 packages/mainline/）。
-func nginxPoolBaseCandidates(distroPath, branch string) []string {
+// nginxPoolBaseCandidates 按用户选择和出口地域返回 Nginx 包候选。
+// branch = stable | mainline（主线版本独立发布在 packages/mainline/）。
+func nginxPoolBaseCandidates(distroPath, branch, srcID string) []string {
 	main := ""
 	if branch == "mainline" {
 		main = "mainline/"
 	}
-	return []string{
-		"https://mirrors.ustc.edu.cn/nginx/" + main + distroPath + "/pool/nginx/n/nginx/",
-		"https://nginx.org/packages/" + main + distroPath + "/pool/nginx/n/nginx/",
+	official := "https://nginx.org/packages/" + main + distroPath + "/pool/nginx/n/nginx/"
+	ustc := "https://mirrors.ustc.edu.cn/nginx/" + main + distroPath + "/pool/nginx/n/nginx/"
+	switch srcID {
+	case "official", "off":
+		return []string{official}
+	case "ustc":
+		return []string{ustc, official}
+	case "", "auto":
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{ustc, official}
+	default:
+		if !regionCNForMirror() {
+			return []string{official}
+		}
+		return []string{ustc, official}
 	}
 }
 
@@ -3957,7 +3982,7 @@ func nginxPoolEntries() []nginxDeb {
 	newPools := map[string]string{}
 	for _, branch := range []string{"stable", "mainline"} {
 		// 版本列表以官方 nginx.org 为唯一数据源（全量、最新）；USTC 镜像仅用于 deb 下载加速（同步可能滞后）
-		for _, base := range nginxPoolBaseCandidates(distroPath, branch) {
+		for _, base := range nginxPoolBaseCandidates(distroPath, branch, "official") {
 			if !strings.Contains(base, "nginx.org") {
 				continue
 			}

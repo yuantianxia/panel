@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -156,6 +157,150 @@ func prePullCompose(m *Module, projectDir, file, officialContent string, mirrore
 		return "", false, fmt.Errorf("加速源拉取失败，回退官方直连仍失败：%w", explainComposeError(o2, c2))
 	}
 	return "", false, explainComposeError(out, code)
+}
+
+// saveComposeAndUp validates and pulls an edited Compose file before replacing
+// the saved configuration. Existing containers stay available until Compose
+// applies the update, and a failed update restores the prior file and project.
+func (m *Module) saveComposeAndUp(name, mirroredContent, officialContent string, mirrored bool) (bool, error) {
+	file := m.composeFile(name)
+	projectDir := filepath.Dir(file)
+	if err := os.MkdirAll(projectDir, 0755); err != nil {
+		return false, fmt.Errorf("创建 Compose 目录失败: %w", err)
+	}
+	oldExists := false
+	if info, err := os.Lstat(file); err == nil {
+		if !info.Mode().IsRegular() {
+			return false, errors.New("现有 Compose 配置不是普通文件，拒绝覆盖")
+		}
+		oldExists = true
+	} else if !os.IsNotExist(err) {
+		return false, fmt.Errorf("检查旧 Compose 配置失败: %w", err)
+	}
+
+	stage, err := os.CreateTemp(projectDir, ".compose-save-*.yml")
+	if err != nil {
+		return false, fmt.Errorf("创建 Compose 暂存文件失败: %w", err)
+	}
+	stagePath := stage.Name()
+	if _, err = stage.WriteString(mirroredContent); err != nil {
+		_ = stage.Close()
+		_ = os.Remove(stagePath)
+		return false, fmt.Errorf("写入 Compose 暂存文件失败: %w", err)
+	}
+	if err = stage.Close(); err != nil {
+		_ = os.Remove(stagePath)
+		return false, fmt.Errorf("关闭 Compose 暂存文件失败: %w", err)
+	}
+	defer os.Remove(stagePath)
+
+	configOut, configCode, configErr := m.runComposeRaw(time.Minute, composeProjectArgs(projectDir, stagePath, "config", "--format", "json")...)
+	if configErr != nil || configCode != 0 {
+		return false, fmt.Errorf("Compose 配置校验失败: %w", explainComposeError(configOut, configCode))
+	}
+	var cfg resolvedCompose
+	if err := json.Unmarshal([]byte(configOut), &cfg); err != nil || len(cfg.Services) == 0 {
+		if err == nil {
+			err = errors.New("Compose 配置没有有效服务")
+		}
+		return false, fmt.Errorf("解析 Compose 配置失败: %w", err)
+	}
+	if err := validateComposeBinds(projectDir, cfg); err != nil {
+		return false, err
+	}
+	_, fallback, err := prePullCompose(m, projectDir, stagePath, officialContent, mirrored, nil)
+	if err != nil {
+		return false, fmt.Errorf("镜像拉取失败，旧配置和容器未改动: %w", err)
+	}
+	persistContent := mirroredContent
+	if fallback {
+		persistContent = officialContent
+	}
+
+	persist, err := os.CreateTemp(projectDir, ".compose-commit-*.yml")
+	if err != nil {
+		return false, fmt.Errorf("创建 Compose 提交文件失败: %w", err)
+	}
+	persistPath := persist.Name()
+	if _, err = persist.WriteString(persistContent); err != nil {
+		_ = persist.Close()
+		_ = os.Remove(persistPath)
+		return false, fmt.Errorf("写入 Compose 提交文件失败: %w", err)
+	}
+	if err = persist.Close(); err != nil {
+		_ = os.Remove(persistPath)
+		return false, fmt.Errorf("关闭 Compose 提交文件失败: %w", err)
+	}
+	defer os.Remove(persistPath)
+
+	backupPath := ""
+	if oldExists {
+		backup, createErr := os.CreateTemp(projectDir, ".compose-rollback-*.yml")
+		if createErr != nil {
+			return false, fmt.Errorf("创建旧配置回滚文件失败: %w", createErr)
+		}
+		backupPath = backup.Name()
+		if closeErr := backup.Close(); closeErr != nil {
+			_ = os.Remove(backupPath)
+			return false, fmt.Errorf("关闭旧配置回滚文件失败: %w", closeErr)
+		}
+		if err := os.Remove(backupPath); err != nil {
+			return false, fmt.Errorf("准备旧配置回滚文件失败: %w", err)
+		}
+		if err := os.Rename(file, backupPath); err != nil {
+			return false, fmt.Errorf("暂存旧 Compose 配置失败: %w", err)
+		}
+	}
+
+	restore := func(cause error) (bool, error) {
+		if oldExists {
+			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+				return false, fmt.Errorf("更新失败: %v；清理新配置失败: %w；旧配置保留于 %s", cause, err, backupPath)
+			}
+			if err := os.Rename(backupPath, file); err != nil {
+				return false, fmt.Errorf("更新失败: %v；恢复旧配置失败: %w；旧配置保留于 %s", cause, err, backupPath)
+			}
+			out, code, err := m.runComposeRaw(15*time.Minute, composeProjectArgs(projectDir, file, "up", "-d")...)
+			if err != nil || code != 0 {
+				return false, fmt.Errorf("更新失败: %v；旧配置已恢复，但旧服务重启失败: %w", cause, explainComposeError(out, code))
+			}
+		} else {
+			out, code, err := m.runComposeRaw(5*time.Minute, composeProjectArgs(projectDir, file, "down")...)
+			if err != nil || code != 0 {
+				return false, fmt.Errorf("更新失败: %v；清理本次容器失败: %w；配置保留于 %s", cause, explainComposeError(out, code), file)
+			}
+			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+				return false, fmt.Errorf("更新失败: %v；清理新配置失败: %w", cause, err)
+			}
+		}
+		return false, fmt.Errorf("Compose 更新失败，已恢复旧配置: %w", cause)
+	}
+
+	if err := os.Rename(persistPath, file); err != nil {
+		if oldExists {
+			if restoreErr := os.Rename(backupPath, file); restoreErr != nil {
+				return false, fmt.Errorf("提交 Compose 配置失败: %v；恢复旧配置失败: %w", err, restoreErr)
+			}
+		}
+		return false, fmt.Errorf("提交 Compose 配置失败: %w", err)
+	}
+
+	upOut, upCode, upErr := m.runComposeRaw(15*time.Minute, composeProjectArgs(projectDir, file, "up", "-d")...)
+	if upErr != nil || upCode != 0 {
+		return restore(explainComposeError(upOut, upCode))
+	}
+	services := make([]string, 0, len(cfg.Services))
+	for service := range cfg.Services {
+		services = append(services, service)
+	}
+	sort.Strings(services)
+	if err := verifyComposeContainers(m, projectDir, file, services); err != nil {
+		return restore(err)
+	}
+	if backupPath != "" {
+		_ = os.Remove(backupPath)
+	}
+	return fallback, nil
 }
 
 type composePsEntry struct {

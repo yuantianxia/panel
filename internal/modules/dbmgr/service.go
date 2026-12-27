@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/aptrepo"
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/region"
 )
 
 // mysqlServerPkgRE 精确匹配已安装的 MySQL/MariaDB 服务端主包，
@@ -26,6 +29,63 @@ const mysqlServerPkgRE = `^ii[[:space:]]+(mariadb-server|mysql-server|mysql-comm
 const localMysqlEngineScript = `i=0; if command -v mysqld >/dev/null 2>&1 || command -v mariadbd >/dev/null 2>&1 || rpm -q mysql-server mysql-community-server mariadb-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '` + mysqlServerPkgRE + `'; then i=1; fi; echo "installed=$i"; st=inactive; for u in mysql mariadb mysqld; do s=$(systemctl is-active "$u" 2>/dev/null); if [ "$s" = active ]; then st=active; break; elif [ "$s" = failed ]; then st=failed; fi; done; echo "state=$st"`
 
 const localPgEngineScript = `i=0; if command -v postgres >/dev/null 2>&1 || ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 || rpm -q postgresql-server >/dev/null 2>&1 || dpkg -l 2>/dev/null | grep -qE '^ii[[:space:]]+postgresql(-[0-9]+)?(:[a-z0-9]+)?[[:space:]]'; then i=1; fi; echo "installed=$i"; st=$(systemctl is-active postgresql 2>/dev/null || true); [ "$st" = active ] || st="inactive"; echo "state=$st"`
+
+func databaseAptOptions(regionCode string) aptrepo.Options {
+	return aptrepo.BaseOptionsForRegion(regionCode)
+}
+
+func databaseInstallSource(r region.Result, pkgManager string) string {
+	if pkgManager != "apt" {
+		return "发行版配置的软件仓库"
+	}
+	if r.IsChina() {
+		return "阿里云 Debian/Ubuntu 镜像站"
+	}
+	return "Debian/Ubuntu 官方源"
+}
+
+// loopbackRepairShell protects package post-install hooks and explicit service
+// starts from hosts whose lo interface is up but missing its standard addresses.
+// The installed helper handles IPv6-disabled lo and reports detailed failures.
+// The inline fallback keeps direct/manual panel launches usable before the
+// system installer has placed that helper on disk.
+func loopbackRepairShell() string {
+	return `if [ -x /usr/local/sbin/clupanel-fix-loopback ]; then /usr/local/sbin/clupanel-fix-loopback; else
+  command -v ip >/dev/null 2>&1 || { echo "未找到 ip 命令，无法修复 lo" >&2; exit 1; }
+  ip link show dev lo >/dev/null 2>&1 || ip link add name lo type loopback || exit 1
+  ip link set dev lo up || exit 1
+  if command -v sysctl >/dev/null 2>&1 && [ "$(sysctl -n net.ipv6.conf.lo.disable_ipv6 2>/dev/null || true)" = 1 ]; then
+    sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null || exit 1
+  fi
+  if ! ip -o -4 address show dev lo 2>/dev/null | awk '$3 == "inet" && $4 ~ /^127\.0\.0\.1\// { found=1 } END { exit !found }'; then
+    ip -4 address add 127.0.0.1/8 dev lo || { echo "无法为 lo 添加 127.0.0.1" >&2; exit 1; }
+  fi
+  if ! ip -o -6 address show dev lo 2>/dev/null | awk '$3 == "inet6" && $4 ~ /^::1\// { found=1 } END { exit !found }'; then
+    ip -6 address add ::1/128 dev lo || { echo "无法为 lo 添加 ::1" >&2; exit 1; }
+  fi
+fi`
+}
+
+// postgresStartShell starts each Debian/Ubuntu cluster explicitly. The
+// postgresql.service unit is only a oneshot meta-unit on those systems, so
+// enabling it alone can succeed while every actual cluster remains stopped.
+func postgresStartShell(pkgManager string) string {
+	if pkgManager != "apt" {
+		return "systemctl enable --now postgresql"
+	}
+	return `if command -v pg_lsclusters >/dev/null 2>&1; then clusters=$(pg_lsclusters --no-header) || exit $?; [ -n "$clusters" ] || { echo "未找到 PostgreSQL 集群" >&2; exit 1; }; printf '%s' "$clusters" | awk '{print $1, $2}' | while read -r ver cluster; do systemctl enable --now "postgresql@${ver}-${cluster}" || exit 1; done; else systemctl enable --now postgresql; fi`
+}
+
+func mysqlRepoInstallBases(regionCode, osID string) []string {
+	if osID != "ubuntu" {
+		osID = "debian"
+	}
+	official := "https://repo.mysql.com/apt/" + osID
+	if regionCode == region.China {
+		return []string{"https://mirrors.tuna.tsinghua.edu.cn/mysql/apt/" + osID, official}
+	}
+	return []string{official}
+}
 
 func installFailMsg(action string, code int, err error, out string) string {
 	reason := tailOf(out)
@@ -51,19 +111,20 @@ func (m *Module) finishMysqlSetup(label, kind string) (string, error) {
 
 // installMariaDB 一键安装 MariaDB（备选；默认走 installMySQL）。
 func (m *Module) installMariaDB(c *gin.Context) {
+	regionInfo := region.Detect()
 	var out string
 	var code int
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
-		script := "( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && systemctl enable --now mariadb"
+		aptBase := databaseAptOptions(regionInfo.Code)
+		script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && systemctl enable --now mariadb"
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			"dnf install -y mariadb-server && systemctl enable --now mariadb")
+			loopbackRepairShell()+" && dnf install -y mariadb-server && systemctl enable --now mariadb")
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			"yum install -y mariadb-server && systemctl enable --now mariadb")
+			loopbackRepairShell()+" && yum install -y mariadb-server && systemctl enable --now mariadb")
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -78,7 +139,7 @@ func (m *Module) installMariaDB(c *gin.Context) {
 		return
 	}
 	slog.Info("MariaDB 安装完成")
-	core.OK(c, gin.H{"ok": true, "message": msg})
+	core.OK(c, gin.H{"ok": true, "message": msg, "region": regionInfo, "source": databaseInstallSource(regionInfo, detectDBPkgManager())})
 }
 
 // installMySQL 一键安装 MySQL：
@@ -86,6 +147,7 @@ func (m *Module) installMariaDB(c *gin.Context) {
 //   - Debian：apt 无 mysql 包，添加 MySQL 官方 APT 仓库后安装（失败时提示改用 MariaDB 备选）。
 //   - RHEL：dnf/yum 官方 mysql-server 包。
 func (m *Module) installMySQL(c *gin.Context) {
+	regionInfo := region.Detect()
 	var out string
 	var code int
 	var err error
@@ -97,13 +159,13 @@ func (m *Module) installMySQL(c *gin.Context) {
 		if isDebian {
 			// DATA-02：默认安装只面向确认无冲突实例的新环境——检测到已有
 			// MariaDB/MySQL 服务或非空数据目录时拒绝隐式转换，防止静默删库。
-			aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
+			aptBase := databaseAptOptions(regionInfo.Code)
 			keyShell := aptrepo.KeyDownloadShell("/usr/share/keyrings/mysql.gpg",
 				"BCA43417C3B485DD128EC6D4B7B3B788A8D3785C", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")
 			mysqlList := "/etc/apt/sources.list.d/mysql.list"
 			var repoSteps []string
 			repoSteps = append(repoSteps, "cn=$(. /etc/os-release && echo $VERSION_CODENAME); ok=0")
-			for _, base := range []string{"https://mirrors.tuna.tsinghua.edu.cn/mysql/apt/debian", "https://repo.mysql.com/apt/debian"} {
+			for _, base := range mysqlRepoInstallBases(regionInfo.Code, "debian") {
 				line := `deb [signed-by=/usr/share/keyrings/mysql.gpg] ` + base + ` $cn mysql-8.4-lts`
 				vo := aptrepo.Options{ExtraLists: []string{mysqlList}, SkipBaseOS: true}
 				repoSteps = append(repoSteps,
@@ -123,7 +185,7 @@ func (m *Module) installMySQL(c *gin.Context) {
 			for _, st := range steps {
 				wrapped = append(wrapped, "( "+st+" )")
 			}
-			script := `set -e; ` +
+			script := `set -e; ` + loopbackRepairShell() + `; ` +
 				`if dpkg -l 2>/dev/null | grep -qE '` + mysqlServerPkgRE + `'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
 				`if [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then echo DATA_DIR_NOT_EMPTY; exit 3; fi; ` +
 				`systemctl stop mariadb mysql mysqld 2>/dev/null || true; ` +
@@ -131,14 +193,14 @@ func (m *Module) installMySQL(c *gin.Context) {
 				strings.Join(wrapped, "\n") + "\nsystemctl enable --now mysql"
 			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		} else {
-			aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
-			script := "( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && systemctl enable --now mysql"
+			aptBase := databaseAptOptions(regionInfo.Code)
+			script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && systemctl enable --now mysql"
 			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		}
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
-		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", "dnf install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", loopbackRepairShell()+" && dnf install -y mysql-server && systemctl enable --now mysqld")
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
-		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", "yum install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", loopbackRepairShell()+" && yum install -y mysql-server && systemctl enable --now mysqld")
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -148,7 +210,7 @@ func (m *Module) installMySQL(c *gin.Context) {
 			// 本机已有 MySQL/MariaDB 服务端主包但连接失败：拉起已有服务并强制验证 TCP 认证，
 			// 拉起失败或认证仍不通时必须报错返回，不能回 200 假成功。
 			startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c",
-				`for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; echo "未找到可启动的数据库服务单元" >&2; exit 1`)
+				"set -e; "+loopbackRepairShell()+`; for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; echo "未找到可启动的数据库服务单元" >&2; exit 1`)
 			m.waitForPort(getMysql(m.db).Port)
 			msg, cfgErr := m.ConfigureMysqlRoot()
 			if cfgErr != nil {
@@ -159,7 +221,10 @@ func (m *Module) installMySQL(c *gin.Context) {
 				core.Err(c, 500, "本机已有数据库服务端主包，但自动拉起/连接验证未通过"+startInfo+"："+cfgErr.Error())
 				return
 			}
-			core.OK(c, gin.H{"ok": true, "message": "检测到本机已安装 MySQL/MariaDB，服务已启动并完成连接验证。" + msg})
+			core.OK(c, gin.H{
+				"ok": true, "message": "检测到本机已安装 MySQL/MariaDB，服务已启动并完成连接验证。" + msg,
+				"region": regionInfo, "source": databaseInstallSource(regionInfo, detectDBPkgManager()),
+			})
 			return
 		}
 		if strings.Contains(out, "DATA_DIR_NOT_EMPTY") {
@@ -176,24 +241,25 @@ func (m *Module) installMySQL(c *gin.Context) {
 		return
 	}
 	slog.Info("MySQL 安装完成")
-	core.OK(c, gin.H{"ok": true, "message": msg})
+	core.OK(c, gin.H{"ok": true, "message": msg, "region": regionInfo, "source": databaseInstallSource(regionInfo, detectDBPkgManager())})
 }
 
 // installPostgres 一键安装 PostgreSQL（Debian/Ubuntu 用发行版默认包，RHEL 用 AppStream 模块）。
 func (m *Module) installPostgres(c *gin.Context) {
+	regionInfo := region.Detect()
 	var out string
 	var code int
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
-		aptBase := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror}
-		script := "( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && systemctl enable --now postgresql"
+		aptBase := databaseAptOptions(regionInfo.Code)
+		script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && " + postgresStartShell("apt")
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			"dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && systemctl enable --now postgresql")
+			loopbackRepairShell()+" && dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && "+postgresStartShell("dnf"))
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			"yum install -y postgresql-server postgresql-contrib && (postgresql-setup initdb || true) && systemctl enable --now postgresql")
+			loopbackRepairShell()+" && yum install -y postgresql-server postgresql-contrib && (postgresql-setup initdb || true) && "+postgresStartShell("yum"))
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -209,7 +275,20 @@ func (m *Module) installPostgres(c *gin.Context) {
 		return
 	}
 	slog.Info("PostgreSQL 安装完成")
-	core.OK(c, gin.H{"ok": true, "message": "PostgreSQL 已安装并启动。" + msg})
+	core.OK(c, gin.H{"ok": true, "message": "PostgreSQL 已安装并启动。" + msg, "region": regionInfo, "source": databaseInstallSource(regionInfo, detectDBPkgManager())})
+}
+
+func detectDBPkgManager() string {
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		return "apt"
+	}
+	if _, err := exec.LookPath("dnf"); err == nil {
+		return "dnf"
+	}
+	if _, err := exec.LookPath("yum"); err == nil {
+		return "yum"
+	}
+	return ""
 }
 
 func pingPgCfg(cfg PgCfg) error {
@@ -307,9 +386,38 @@ func (m *Module) ConfigureMysqlRoot() (string, error) {
 }
 
 func isLocalHost(host string) bool {
+	host = strings.Trim(strings.TrimSpace(host), "[]")
 	switch strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")) {
 	case "", "127.0.0.1", "localhost", "::1", "0.0.0.0":
 		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range interfaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var local net.IP
+			switch value := addr.(type) {
+			case *net.IPNet:
+				local = value.IP
+			case *net.IPAddr:
+				local = value.IP
+			default:
+				continue
+			}
+			if local != nil && local.Equal(ip) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -352,7 +460,7 @@ func (m *Module) serviceControl(c *gin.Context) {
 	if req.Engine == "postgresql" {
 		units = "postgresql"
 	}
-	script := `action=` + req.Action + `; for u in ` + units + `; do
+	script := `set -e; ` + loopbackRepairShell() + `; action=` + req.Action + `; for u in ` + units + `; do
   if systemctl cat "$u.service" >/dev/null 2>&1; then
     systemctl "$action" "$u" && exit 0
     exit 1
@@ -454,7 +562,7 @@ func (m *Module) mysqlRepair(c *gin.Context) {
 	if !probeTCP(hostPort(cfg.Host, cfg.Port)) && isLocalHost(cfg.Host) {
 		// 本机目标端口未监听时先尝试拉起已有 systemd 服务，再修复认证
 		execx.Run("db", 120*time.Second, "sh", "-c",
-			`for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; exit 1`)
+			`set -e; `+loopbackRepairShell()+`; for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; exit 1`)
 		m.waitForPort(cfg.Port)
 	}
 	if !probeTCP(hostPort(cfg.Host, cfg.Port)) {

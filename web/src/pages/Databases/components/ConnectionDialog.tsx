@@ -11,6 +11,7 @@ interface Props {
   onClose: () => void
   onSave: (engine: DbEngine, cfg: DBConfig) => Promise<void>
   onTest: (engine: DbEngine, cfg: DBConfig) => Promise<{ ok: boolean; latency_ms: number; version?: string }>
+  onDetectLocalHost: (engine: DbEngine, cfg: DBConfig) => Promise<DBConfig>
   onRepair: () => Promise<DBConfig>
   onUninstall: (engine: DbEngine) => void
 }
@@ -23,7 +24,7 @@ export function ConnectionDialog(props: Props) {
   )
 }
 
-function ConnForm({ engine, initial, repairing, onClose, onSave, onTest, onRepair, onUninstall }: Props) {
+function ConnForm({ engine, initial, repairing, onClose, onSave, onTest, onDetectLocalHost, onRepair, onUninstall }: Props) {
   const [form, setForm] = useState<DBConfig>({ ...initial })
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -40,6 +41,17 @@ function ConnForm({ engine, initial, repairing, onClose, onSave, onTest, onRepai
       setResult({ ok: true, text: `连接成功 · 延迟 ${res.latency_ms} ms${res.version ? ` · 版本 ${res.version}` : ''}` })
     } catch (err) {
       setResult({ ok: false, text: (err as Error).message || '连接失败' })
+    } finally { setTesting(false) }
+  }
+
+  const handleDetectLocalHost = async () => {
+    setTesting(true)
+    try {
+      const cfg = await onDetectLocalHost(engine, form)
+      setForm(cfg)
+      setResult({ ok: true, text: '本机内网 IP ' + cfg.host + ' 连接成功，配置尚未保存' })
+    } catch (err) {
+      setResult({ ok: false, text: (err as Error).message || '内网 IP 检测失败' })
     } finally { setTesting(false) }
   }
 
@@ -61,7 +73,7 @@ function ConnForm({ engine, initial, repairing, onClose, onSave, onTest, onRepai
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-xs leading-5 text-muted">面板使用此账号连接并管理数据库；「测试连接」仅验证当前填写内容，不会写入配置。</p>
+      <p className="text-xs leading-5 text-muted">面板使用此账号连接并管理数据库。「测试连接」验证当前填写内容；「检测本机内网 IP」会依次尝试服务器启用的私网网卡。数据库需监听对应地址并允许该账号通过 TCP 登录。检测成功后回填表单，保存后生效。</p>
       <div className="grid gap-3 sm:grid-cols-3">
         <FormField label="主机" required><Input value={form.host} onChange={(v) => update('host', v)} placeholder="127.0.0.1" /></FormField>
         <FormField label="端口" required><NumberField value={form.port} min={1} max={65535} onChange={(v) => update('port', v)} /></FormField>
@@ -86,6 +98,7 @@ function ConnForm({ engine, initial, repairing, onClose, onSave, onTest, onRepai
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-separator pt-3">
         <Button type="text" onClick={onClose}>取消</Button>
+        <Button loading={testing} onClick={() => void handleDetectLocalHost()}>检测本机内网 IP</Button>
         <Button loading={testing} onClick={() => void handleTest()}>测试连接</Button>
         <Button type="primary" loading={saving} onClick={() => void handleSave()}>保存并生效</Button>
       </div>

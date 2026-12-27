@@ -445,6 +445,27 @@ func TestProxyImage(t *testing.T) {
 			t.Errorf("proxyImage(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
+	if got := proxyImage("docker.m.daocloud.io/library/mysql:8", "docker.m.daocloud.io"); got != "docker.m.daocloud.io/library/mysql:8" {
+		t.Errorf("proxyImage should be idempotent, got %q", got)
+	}
+}
+
+func TestDockerHubImage(t *testing.T) {
+	for _, tc := range []struct {
+		image string
+		want  bool
+	}{
+		{"mysql:8", true},
+		{"team/api:1", true},
+		{"docker.io/library/mysql:8", true},
+		{"ghcr.io/team/api:1", false},
+		{"registry.example.com/team/api:1", false},
+		{"localhost:5000/team/api:1", false},
+	} {
+		if got := dockerHubImage(tc.image); got != tc.want {
+			t.Errorf("dockerHubImage(%q) = %v, want %v", tc.image, got, tc.want)
+		}
+	}
 }
 
 func TestApplyDockerMirror(t *testing.T) {
@@ -466,6 +487,53 @@ func TestApplyDockerMirror(t *testing.T) {
 `
 	if got := applyDockerMirror(yaml, "docker.m.daocloud.io"); got != want {
 		t.Errorf("applyDockerMirror mismatch:\n got=%s\nwant=%s", got, want)
+	}
+}
+
+func TestApplyDockerMirrorPreservesCustomRegistriesAndQuotedImages(t *testing.T) {
+	input := "services:\n" +
+		"  app:\n" +
+		"    image: \"mysql:8\" # primary\n" +
+		"  private:\n" +
+		"    image: ghcr.io/team/api:1\n" +
+		"  local:\n" +
+		"    image: localhost:5000/team/api:1\n" +
+		"  variable:\n" +
+		"    image: ${REGISTRY}/team/api:${TAG}\n"
+	want := "services:\n" +
+		"  app:\n" +
+		"    image: \"docker.m.daocloud.io/library/mysql:8\" # primary\n" +
+		"  private:\n" +
+		"    image: ghcr.io/team/api:1\n" +
+		"  local:\n" +
+		"    image: localhost:5000/team/api:1\n" +
+		"  variable:\n" +
+		"    image: ${REGISTRY}/team/api:${TAG}\n"
+	if got := applyDockerMirror(input, "docker.m.daocloud.io"); got != want {
+		t.Fatalf("custom registry or quoted image handling mismatch:\n got=%s\nwant=%s", got, want)
+	}
+	if got := proxyImage("index.docker.io/library/mysql:8", "docker.m.daocloud.io"); got != "docker.m.daocloud.io/library/mysql:8" {
+		t.Fatalf("index.docker.io alias = %q", got)
+	}
+}
+
+func TestUnproxyDockerMirrorsRestoresDockerHubReferences(t *testing.T) {
+	input := "services:\n" +
+		"  app:\n" +
+		"    image: \"docker.m.daocloud.io/library/mysql:8\" # keep\n" +
+		"  cache:\n" +
+		"    image: docker.1ms.run/library/redis:7\n" +
+		"  private:\n" +
+		"    image: ghcr.io/team/api:1\n"
+	want := "services:\n" +
+		"  app:\n" +
+		"    image: \"library/mysql:8\" # keep\n" +
+		"  cache:\n" +
+		"    image: library/redis:7\n" +
+		"  private:\n" +
+		"    image: ghcr.io/team/api:1\n"
+	if got := unproxyDockerMirrors(input); got != want {
+		t.Fatalf("unproxyDockerMirrors mismatch:\n got=%s\nwant=%s", got, want)
 	}
 }
 
@@ -605,6 +673,9 @@ func TestResolveMirror(t *testing.T) {
 }
 
 func TestResolveNativeURL(t *testing.T) {
+	origRegion := regionCNForMirror
+	t.Cleanup(func() { regionCNForMirror = origRegion })
+	regionCNForMirror = func() bool { return true }
 	urls := map[string]string{
 		"amd64": "https://github.com/x/y/releases/download/v1/y-v1-linux-amd64.tar.gz",
 	}
@@ -614,10 +685,19 @@ func TestResolveNativeURL(t *testing.T) {
 	p := map[string]string{}
 	const myAccel = "https://my-gh-accel.example"
 
-	// auto + GitHub → 返回原始官方直链（下载时自动检测 CDN 加速）
+	// 国内 auto + GitHub → 首选国内加速源
 	u, note, raw, err := resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, "")
-	if err != nil || u != urls["amd64"] || raw != urls["amd64"] || note == "" {
+	if err != nil || !strings.HasPrefix(u, "https://ghfast.top/https://github.com/") || raw != urls["amd64"] || note == "" {
 		t.Errorf("auto github: u=%q raw=%q note=%q err=%v", u, raw, note, err)
+	}
+	u, _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, myAccel)
+	if err != nil || !strings.HasPrefix(u, myAccel+"/https://github.com/") {
+		t.Errorf("auto custom github: u=%q err=%v", u, err)
+	}
+	regionCNForMirror = func() bool { return false }
+	u, _, _, err = resolveNativeURL(urls, mirrorPaths, "amd64", "auto", p, "")
+	if err != nil || u != urls["amd64"] {
+		t.Errorf("overseas auto github: u=%q err=%v", u, err)
 	}
 	// official
 	u, _, raw, err = resolveNativeURL(urls, mirrorPaths, "amd64", "official", p, "")
@@ -639,6 +719,16 @@ func TestResolveNativeURL(t *testing.T) {
 	}
 	// 镜像站命中（注意 node 的 x64 命名由 MirrorPaths 值本身承载）
 	nodeURLs := map[string]string{"amd64": "https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-x64.tar.gz"}
+	regionCNForMirror = func() bool { return true }
+	autoNode, _, _, err := resolveNativeURL(nodeURLs, mirrorPaths, "amd64", "auto", p, "")
+	if err != nil || !strings.Contains(autoNode, "mirrors.aliyun.com/nodejs-release") {
+		t.Errorf("domestic auto non-GitHub should use a listed mirror: %q, %v", autoNode, err)
+	}
+	regionCNForMirror = func() bool { return false }
+	autoNode, _, _, err = resolveNativeURL(nodeURLs, mirrorPaths, "amd64", "auto", p, "")
+	if err != nil || autoNode != nodeURLs["amd64"] {
+		t.Errorf("overseas auto non-GitHub should use official source: %q, %v", autoNode, err)
+	}
 	u, note, _, err = resolveNativeURL(nodeURLs, mirrorPaths, "amd64", "aliyun", p, "")
 	if err != nil || u != "https://mirrors.aliyun.com/nodejs-release/v20.18.1/node-v20.18.1-linux-x64.tar.gz" {
 		t.Errorf("aliyun: u=%q err=%v", u, err)

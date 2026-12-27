@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"cnb.cool/hanyuxin/panel/internal/region"
 )
 
 const (
@@ -37,6 +39,16 @@ type Options struct {
 	PinRelease   string   // 非空时写入临时 preferences（如 "o=MySQL"，Pin-Priority 1001）
 	LockTimeout  int      // DPkg::Lock::Timeout 秒数，默认 600
 	SkipBaseOS   bool     // true 时临时 sourcelist 只含 ExtraLines/ExtraLists（用于第三方源快速预检）
+}
+
+// BaseOptionsForRegion chooses the default isolated APT repositories from the
+// detected server egress region. Unknown regions intentionally use official
+// repositories.
+func BaseOptionsForRegion(regionCode string) Options {
+	if regionCode == region.China {
+		return Options{DebianMirror: DefaultDebianMirror, UbuntuMirror: DefaultUbuntuMirror}
+	}
+	return Options{}
 }
 
 // GuardedSystemShell 返回带 unattended-upgrades 存在性保护的 stop/start 包装 shell。

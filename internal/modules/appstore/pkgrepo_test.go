@@ -51,6 +51,68 @@ func TestMysqlHelpers(t *testing.T) {
 	}
 }
 
+func TestThirdPartyRepositoriesFollowEgressRegion(t *testing.T) {
+	original := regionCNForMirror
+	t.Cleanup(func() { regionCNForMirror = original })
+
+	regionCNForMirror = func() bool { return true }
+	if got := mysqlRepoBases("auto", "debian"); len(got) != 2 || !strings.Contains(got[0], "mirrors.tuna.tsinghua.edu.cn") || !strings.Contains(got[1], "repo.mysql.com") {
+		t.Fatalf("domestic MySQL candidates = %v", got)
+	}
+	if got := pgdgRepoCandidates("auto"); len(got) != 3 || !strings.Contains(got[0], "mirrors.aliyun.com") || !strings.Contains(got[2], "apt.postgresql.org") {
+		t.Fatalf("domestic PGDG candidates = %v", got)
+	}
+	if got := pgdgKeyURLs("auto"); len(got) != 3 || !strings.Contains(got[0], "mirrors.aliyun.com") || !strings.Contains(got[2], "postgresql.org/media/keys") {
+		t.Fatalf("domestic PGDG key candidates = %v", got)
+	}
+	if got, note := pgdgYumRepoBase("auto"); !strings.Contains(got, "mirrors.aliyun.com/postgresql/repos/yum") || !strings.Contains(note, "阿里云") {
+		t.Fatalf("domestic PGDG yum source = %q (%s)", got, note)
+	}
+	if got, _ := pgdgYumRepoBase("tuna"); !strings.Contains(got, "download.postgresql.org") {
+		t.Fatalf("unsupported explicit PGDG yum mirror should use official source: %q", got)
+	}
+	if got := mariadbRepoBases("auto"); len(got) != 3 || !strings.Contains(got[0], "mirrors.aliyun.com") || !strings.Contains(got[2], "deb.mariadb.org") {
+		t.Fatalf("domestic MariaDB candidates = %v", got)
+	}
+	if got := nginxRepoCandidates("auto"); len(got) != 2 || !strings.Contains(got[0], "mirrors.ustc.edu.cn") || !strings.Contains(got[1], "nginx.org") {
+		t.Fatalf("domestic Nginx candidates = %v", got)
+	}
+	if got := nginxPoolBaseCandidates("debian", "stable", "auto"); len(got) != 2 || !strings.Contains(got[0], "mirrors.ustc.edu.cn") || !strings.Contains(got[1], "nginx.org") {
+		t.Fatalf("domestic Nginx package candidates = %v", got)
+	}
+	if got, note := mariadbYumRepoBase("11.8", "auto"); !strings.Contains(got, "mirrors.aliyun.com") || !strings.Contains(note, "阿里云") {
+		t.Fatalf("domestic MariaDB yum source = %q (%s)", got, note)
+	}
+
+	regionCNForMirror = func() bool { return false }
+	for _, tc := range []struct {
+		name string
+		got  []string
+	}{
+		{"MySQL", mysqlRepoBases("auto", "debian")},
+		{"PGDG", pgdgRepoCandidates("auto")},
+		{"MariaDB", mariadbRepoBases("auto")},
+		{"Nginx", nginxRepoCandidates("auto")},
+		{"Nginx package", nginxPoolBaseCandidates("debian", "stable", "auto")},
+	} {
+		if len(tc.got) != 1 || !strings.Contains(tc.got[0], "https://") {
+			t.Errorf("overseas %s candidates = %v, want one official HTTPS source", tc.name, tc.got)
+		}
+		if strings.Contains(strings.Join(tc.got, " "), "mirrors.") {
+			t.Errorf("overseas %s candidates include a mirror: %v", tc.name, tc.got)
+		}
+	}
+	if got, note := mariadbYumRepoBase("11.8", "auto"); !strings.Contains(got, "yum.mariadb.org") || !strings.Contains(note, "官方") {
+		t.Fatalf("overseas MariaDB yum source = %q (%s)", got, note)
+	}
+	if got, note := pgdgYumRepoBase("auto"); !strings.Contains(got, "download.postgresql.org") || !strings.Contains(note, "官方") {
+		t.Fatalf("overseas PGDG yum source = %q (%s)", got, note)
+	}
+	if got := pgdgKeyURLs("official"); len(got) != 1 || !strings.Contains(got[0], "www.postgresql.org/media/keys") {
+		t.Fatalf("explicit official PGDG key source = %v", got)
+	}
+}
+
 func TestParsePGDGMajorVersions(t *testing.T) {
 	raw := "Package: postgresql-12\nVersion: 12.20\n\nPackage: postgresql-17\nVersion: 17.6\n\nPackage: postgresql-17\nVersion: 17.5\n\nPackage: postgresql-18\nVersion: 18.0\n\nPackage: postgresql-19\nVersion: 19.0\n\nPackage: postgresql-client-17\nVersion: 17.6\n"
 	var gzB bytes.Buffer
@@ -140,6 +202,15 @@ func TestOfficialReposLiveTrixie(t *testing.T) {
 		t.Logf(">>> %s: err=%v, tail=%s", label, err, tailRepoStr(string(out), 500))
 		return string(out), err
 	}
+	requireSelectedCandidate := func(label, contents string, candidates []string) {
+		t.Helper()
+		for _, candidate := range candidates {
+			if candidate != "" && strings.Contains(contents, candidate) {
+				return
+			}
+		}
+		t.Fatalf("%s 未使用自动策略允许的仓库候选之一: candidates=%v contents=%s", label, candidates, contents)
+	}
 
 	osRel, _ := os.ReadFile("/etc/os-release")
 	if !strings.Contains(string(osRel), "trixie") {
@@ -186,10 +257,12 @@ if [ ! -f /usr/sbin/policy-rc.d ]; then printf '#!/bin/sh\nexit 101\n' > /usr/sb
 	mdOpt := pkgBaseOptions("auto")
 	mdOpt.ExtraLists = pkgThirdPartyLists("mariadb")
 	mdOpt.PinRelease = "o=MariaDB"
-	outMDList := run("检查 MariaDB 源停在阿里云镜像", "cat "+mariadbListPath)
-	if !strings.Contains(outMDList, "mirrors.aliyun.com") {
-		t.Fatalf("MariaDB 源未停在阿里云镜像: %s", outMDList)
+	outMDList := run("检查 MariaDB 源符合出口地域策略", "cat "+mariadbListPath)
+	mdAllowed := make([]string, 0, 3)
+	for _, base := range mariadbRepoCandidates("11.8", "auto") {
+		mdAllowed = append(mdAllowed, strings.TrimRight(base, "/")+"/debian")
 	}
+	requireSelectedCandidate("MariaDB", outMDList, mdAllowed)
 	run("MariaDB 11.8 隔离安装", mdOpt.InstallShell(pk, true))
 	run("验证 mariadb 版本", "mariadb --version")
 	run("清理 MariaDB 以便安装 MySQL", "DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- purge -y 'mariadb-*' && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- autoremove -y && rm -rf /var/lib/mysql /etc/mysql /etc/apt/sources.list.d/mariadb-org.list")
@@ -257,29 +330,38 @@ if [ ! -f /usr/sbin/policy-rc.d ]; then printf '#!/bin/sh\nexit 101\n' > /usr/sb
 	runTemplateInstall("Nginx", "nginx-pkg", ngVer)
 	run("验证 nginx 版本", "nginx -v 2>&1")
 
-	// 5b. PHP Sury 与 Docker 官方源预检（验证 PHP/Docker 在 Debian 13 源可用且停在首个可用镜像）
+	// 5b. Sury 与 Docker 按服务器出口地域选择候选，并在首个可用源停止。
+	suryBases := []string{"https://packages.sury.org/php"}
+	suryKeyURLs := []string{"https://packages.sury.org/php/apt.gpg"}
+	if regionCNForMirror() {
+		suryBases = append([]string{"https://mirrors.ustc.edu.cn/sury/php"}, suryBases...)
+		suryKeyURLs = append([]string{"https://mirrors.ustc.edu.cn/sury/php/apt.gpg"}, suryKeyURLs...)
+	}
+	suryLines := make([]string, 0, len(suryBases))
+	for _, base := range suryBases {
+		suryLines = append(suryLines, "deb [signed-by=/usr/share/keyrings/sury-php.gpg] "+base+" trixie main")
+	}
 	run("PHP Sury 密钥与源配置预检",
-		aptrepo.KeyDownloadShell("/usr/share/keyrings/sury-php.gpg", "15058500A0235D97F5D10063B188E2B695BD4743",
-			"https://mirrors.ustc.edu.cn/sury/php/apt.gpg", "https://packages.sury.org/php/apt.gpg")+
-			"; "+repoLinesVerifyShell("/etc/apt/sources.list.d/sury-php.list", []string{
-			"deb [signed-by=/usr/share/keyrings/sury-php.gpg] https://mirrors.ustc.edu.cn/sury/php trixie main",
-			"deb [signed-by=/usr/share/keyrings/sury-php.gpg] https://packages.sury.org/php trixie main",
-		}, "Sury PHP 仓库"))
-	outSury := run("检查 Sury 停在 USTC 镜像", "cat /etc/apt/sources.list.d/sury-php.list")
-	if !strings.Contains(outSury, "mirrors.ustc.edu.cn/sury/php") {
-		t.Fatalf("Sury 未停在首个可用镜像: %s", outSury)
+		aptrepo.KeyDownloadShell("/usr/share/keyrings/sury-php.gpg", "15058500A0235D97F5D10063B188E2B695BD4743", suryKeyURLs...)+
+			"; "+repoLinesVerifyShell("/etc/apt/sources.list.d/sury-php.list", suryLines, "Sury PHP 仓库"))
+	outSury := run("检查 Sury 源符合出口地域策略", "cat /etc/apt/sources.list.d/sury-php.list")
+	requireSelectedCandidate("Sury PHP", outSury, suryBases)
+
+	dockerBases := []string{"https://download.docker.com/linux/debian"}
+	dockerKeyURLs := []string{"https://download.docker.com/linux/debian/gpg"}
+	if regionCNForMirror() {
+		dockerBases = append([]string{"https://mirrors.aliyun.com/docker-ce/linux/debian"}, dockerBases...)
+		dockerKeyURLs = append([]string{"https://mirrors.aliyun.com/docker-ce/linux/debian/gpg"}, dockerKeyURLs...)
+	}
+	dockerLines := make([]string, 0, len(dockerBases))
+	for _, base := range dockerBases {
+		dockerLines = append(dockerLines, "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] "+base+" trixie stable")
 	}
 	run("Docker 密钥与源配置预检",
-		aptrepo.KeyDownloadShell("/etc/apt/keyrings/docker.gpg", "",
-			"https://mirrors.aliyun.com/docker-ce/linux/debian/gpg", "https://download.docker.com/linux/debian/gpg")+
-			"; "+repoLinesVerifyShell("/etc/apt/sources.list.d/docker.list", []string{
-			"deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://mirrors.aliyun.com/docker-ce/linux/debian trixie stable",
-			"deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian trixie stable",
-		}, "Docker 仓库"))
-	outDocker := run("检查 Docker 源停在阿里云镜像", "cat /etc/apt/sources.list.d/docker.list")
-	if !strings.Contains(outDocker, "mirrors.aliyun.com/docker-ce") {
-		t.Fatalf("Docker 源未停在阿里云镜像: %s", outDocker)
-	}
+		aptrepo.KeyDownloadShell("/etc/apt/keyrings/docker.gpg", "", dockerKeyURLs...)+
+			"; "+repoLinesVerifyShell("/etc/apt/sources.list.d/docker.list", dockerLines, "Docker 仓库"))
+	outDocker := run("检查 Docker 源符合出口地域策略", "cat /etc/apt/sources.list.d/docker.list")
+	requireSelectedCandidate("Docker", outDocker, dockerBases)
 
 	// 5. MySQL：默认版本（8.4 LTS）经官方仓库安装，且全局过期坏源仍在
 	myTpl := testTemplateByKey(t, "mysql")
@@ -293,10 +375,8 @@ if [ ! -f /usr/sbin/policy-rc.d ]; then printf '#!/bin/sh\nexit 101\n' > /usr/sb
 		t.Fatalf("默认 MySQL 版本非 8.4 LTS: %q (list=%+v)", dv, myVers)
 	}
 	runTemplateInstall("MySQL 默认 8.4 LTS", "mysql", dv)
-	outMyList := run("检查 MySQL 源停在 TUNA 镜像", "cat "+mysqlListPath)
-	if !strings.Contains(outMyList, "mirrors.tuna.tsinghua.edu.cn") {
-		t.Fatalf("MySQL 源未停在 TUNA 镜像: %s", outMyList)
-	}
+	outMyList := run("检查 MySQL 源符合出口地域策略", "cat "+mysqlListPath)
+	requireSelectedCandidate("MySQL", outMyList, mysqlRepoBases("auto", "debian"))
 	run("验证 mysqld 版本与 keyring 指纹", `mysqld --version; gpg --batch --show-keys --with-colons /usr/share/keyrings/mysql.gpg | awk -F: '$1=="fpr"{print $10}'`)
 	if _, err := os.Stat("/etc/apt/sources.list.d/mysql.list"); !os.IsNotExist(err) {
 		t.Fatalf("旧 mysql.list 未清理: err=%v", err)

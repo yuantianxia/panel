@@ -535,6 +535,86 @@ func TestComposeFreshInstallFailureMessageAndPullPreflight(t *testing.T) {
 	}
 }
 
+func TestComposeSaveUpdatesExistingAndRestoresOnFailure(t *testing.T) {
+	content := "services:\n  app:\n    image: mysql:8\n"
+	config := `{"name":"demo","services":{"app":{}},"volumes":{}}`
+
+	m, d := newOfflineDocker(t, false)
+	d.config = config
+	fallback, err := m.saveComposeAndUp("demo", content, content, false)
+	if err != nil || fallback {
+		t.Fatalf("save existing Compose failed, fallback=%v err=%v", fallback, err)
+	}
+	if got := dataTestRead(t, m.composeFile("demo")); got != content {
+		t.Fatalf("saved Compose = %q, want %q", got, content)
+	}
+
+	m, d = newOfflineDocker(t, false)
+	d.config = config
+	d.failUp = true
+	_, err = m.saveComposeAndUp("demo", content, content, false)
+	if err == nil || !strings.Contains(err.Error(), "已恢复旧配置") {
+		t.Fatalf("failed update should report rollback, got %v", err)
+	}
+	if got := dataTestRead(t, m.composeFile("demo")); got != "old-compose" {
+		t.Fatalf("failed update replaced prior Compose file: %q", got)
+	}
+	if !strings.Contains(strings.Join(d.calls, "\n"), "compose --project-directory") {
+		t.Fatalf("expected Compose update and rollback calls, got %v", d.calls)
+	}
+}
+
+func TestComposeSaveMirrorFallbackPersistsOfficialConfig(t *testing.T) {
+	m, d := newOfflineDocker(t, false)
+	d.config = `{"name":"demo","services":{"app":{}},"volumes":{}}`
+	d.mirrorPullFails = true
+	official := "services:\n  app:\n    image: mysql:8\n"
+	mirrored := applyDockerMirror(official, "proxy.mirror")
+	fallback, err := m.saveComposeAndUp("demo", mirrored, official, true)
+	if err != nil || !fallback {
+		t.Fatalf("expected official fallback, fallback=%v err=%v", fallback, err)
+	}
+	if got := dataTestRead(t, m.composeFile("demo")); got != official {
+		t.Fatalf("official fallback should persist official image references, got %q", got)
+	}
+}
+
+func TestComposeStartUsesCurrentEgressForPreviouslyMirroredConfig(t *testing.T) {
+	oldRegionCheck := regionCNForMirror
+	regionCNForMirror = func() bool { return false }
+	t.Cleanup(func() { regionCNForMirror = oldRegionCheck })
+
+	m, d := newOfflineDocker(t, false)
+	dataTestWrite(t, m.composeFile("demo"), "services:\n  app:\n    image: docker.m.daocloud.io/library/mysql:8\n")
+	var observedConfig string
+	run := m.dataCommand
+	m.dataCommand = func(task string, timeout time.Duration, cmd string, args ...string) (string, int, error) {
+		for _, arg := range args {
+			if arg == "up" {
+				for j := 0; j+1 < len(args); j++ {
+					if args[j] == "-f" {
+						observedConfig = dataTestRead(t, args[j+1])
+						break
+					}
+				}
+				break
+			}
+		}
+		return run(task, timeout, cmd, args...)
+	}
+
+	_, code, err, sourceNote := m.composeUpWithAutoSource("demo")
+	if err != nil || code != 0 {
+		t.Fatalf("start failed: code=%d err=%v calls=%v", code, err, d.calls)
+	}
+	if strings.Contains(observedConfig, "docker.m.daocloud.io") || !strings.Contains(observedConfig, "image: library/mysql:8") {
+		t.Fatalf("overseas start did not normalize the prior mirror: %q", observedConfig)
+	}
+	if !strings.Contains(sourceNote, "海外") && !strings.Contains(sourceNote, "官方") {
+		t.Fatalf("unexpected source note: %q", sourceNote)
+	}
+}
+
 func TestComposeMirrorPullFallbackToOfficial(t *testing.T) {
 	m, d := newOfflineDocker(t, false)
 	d.mirrorPullFails = true

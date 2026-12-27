@@ -1438,8 +1438,8 @@ func (m *Module) restartTunnelInst(inst *tunnelInst) (string, error) {
 		inst.Status = "restarted"
 	case "compose":
 		// 预设 compose：up -d 重建容器确保 command/挂载一致；其余按编排重启
-		out, code, err := execx.Run("appstore", 10*time.Minute, "docker", composeArgs(inst.Service, "up", "-d")...)
-		if err != nil {
+		out, code, err, _ := m.composeUpFileWithAutoSource(inst.Service)
+		if err != nil || code != 0 {
 			return tailOf(out), fmt.Errorf("docker compose 失败(exit %d)", code)
 		}
 		inst.Status = "已执行 compose 重启"

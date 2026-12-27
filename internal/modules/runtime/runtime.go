@@ -30,6 +30,7 @@ import (
 	"cnb.cool/hanyuxin/panel/internal/core"
 	"cnb.cool/hanyuxin/panel/internal/dl"
 	"cnb.cool/hanyuxin/panel/internal/execx"
+	"cnb.cool/hanyuxin/panel/internal/region"
 )
 
 const httpLimit = 64 << 20
@@ -135,7 +136,8 @@ func parseHrefs(html string) []string {
 // ---- 语言定义 ----
 
 var nodeSources = []sourceDef{
-	{ID: "aliyun", Name: "阿里云镜像站（默认）", Base: "https://mirrors.aliyun.com/nodejs-release"},
+	{ID: "auto", Name: "自动（按出口 IP 选源）"},
+	{ID: "aliyun", Name: "阿里云镜像站", Base: "https://mirrors.aliyun.com/nodejs-release"},
 	{ID: "tencent", Name: "腾讯云镜像站（公网）", Base: "https://mirrors.cloud.tencent.com/nodejs-release"},
 	{ID: "tencent-in", Name: "腾讯云内网 · 仅腾讯云服务器", Base: "https://mirrors.tencentyun.com/nodejs-release", Scope: "internal"},
 	{ID: "official", Name: "官方 nodejs.org", Base: "https://nodejs.org/dist"},
@@ -144,7 +146,8 @@ var nodeSources = []sourceDef{
 }
 
 var goSources = []sourceDef{
-	{ID: "aliyun", Name: "阿里云镜像站（默认）", Base: "https://mirrors.aliyun.com/golang"},
+	{ID: "auto", Name: "自动（按出口 IP 选源）"},
+	{ID: "aliyun", Name: "阿里云镜像站", Base: "https://mirrors.aliyun.com/golang"},
 	{ID: "official", Name: "官方 go.dev"},
 	{ID: "goproxy", Name: "七牛 Goproxy 中国", Base: "https://goproxy.cn"},
 	{ID: "tencent", Name: "腾讯云镜像站", Base: "https://mirrors.cloud.tencent.com/golang"},
@@ -152,7 +155,8 @@ var goSources = []sourceDef{
 }
 
 var pythonSources = []sourceDef{
-	{ID: "npmmirror", Name: "npmmirror 镜像（推荐）", Base: "https://registry.npmmirror.com/-/binary/python-build-standalone"},
+	{ID: "auto", Name: "自动（按出口 IP 选源）"},
+	{ID: "npmmirror", Name: "npmmirror 镜像", Base: "https://registry.npmmirror.com/-/binary/python-build-standalone"},
 	{ID: "official", Name: "官方 GitHub（自动检测 CDN 加速）", Base: "https://github.com/astral-sh/python-build-standalone"},
 }
 
@@ -164,8 +168,66 @@ type jdkSourceDef struct {
 }
 
 var jdkSources = []jdkSourceDef{
+	{ID: "official", Name: "Eclipse Temurin 官方源", Distro: "adoptium-api"},
 	{ID: "tuna-adoptium", Name: "清华大学 · Temurin", Base: "https://mirrors.tuna.tsinghua.edu.cn", Distro: "adoptium"},
 	{ID: "huawei-openjdk", Name: "华为云 · OpenJDK", Base: "https://mirrors.huaweicloud.com", Distro: "openjdk"},
+}
+
+func runtimeSourceForRegion(lang, source, regionCode string) string {
+	if source != "" && source != "auto" {
+		return source
+	}
+	if lang == "php" {
+		return "repo"
+	}
+	if regionCode != region.China {
+		return "official"
+	}
+	switch lang {
+	case "nodejs", "golang":
+		return "aliyun"
+	case "python":
+		return "npmmirror"
+	case "openjdk":
+		return "tuna-adoptium"
+	default:
+		return source
+	}
+}
+
+func runtimeSourceForHost(lang, source string) string {
+	if source != "" && source != "auto" {
+		return source
+	}
+	return runtimeSourceForRegion(lang, source, region.Detect().Code)
+}
+
+func runtimeAptOptions(regionCode string) aptrepo.Options {
+	return aptrepo.BaseOptionsForRegion(regionCode)
+}
+
+func phpRepoBases(regionCode string) []string {
+	official := "https://packages.sury.org/php"
+	if regionCode == region.China {
+		return []string{"https://mirrors.ustc.edu.cn/sury/php", official}
+	}
+	return []string{official}
+}
+
+func phpKeyURLs(regionCode string) []string {
+	urls := []string{}
+	if regionCode == region.China {
+		urls = append(urls, "https://mirrors.ustc.edu.cn/sury/php/apt.gpg")
+	}
+	return append(urls, "https://packages.sury.org/php/apt.gpg")
+}
+
+func remiReleaseInstallCommand(regionCode, el string) string {
+	urls := []string{"https://rpms.remirepo.net/enterprise/remi-release-" + el + ".rpm"}
+	if regionCode == region.China {
+		urls = append([]string{"https://mirrors.tuna.tsinghua.edu.cn/remi/enterprise/remi-release-" + el + ".rpm"}, urls...)
+	}
+	return "dnf install -y epel-release || exit 1; ok=0; for remi_url in " + strings.Join(urls, " ") + `; do dnf install -y "$remi_url" && { ok=1; break; }; done; [ "$ok" = 1 ]`
 }
 
 func findJdkSource(id string) *jdkSourceDef {
@@ -178,6 +240,7 @@ func findJdkSource(id string) *jdkSourceDef {
 }
 
 func nodeSourceBase(source string) (string, error) {
+	source = runtimeSourceForHost("nodejs", source)
 	for _, s := range nodeSources {
 		if s.ID == source {
 			return s.Base, nil
@@ -251,6 +314,7 @@ func resolveNode(version, source, goarch, vendor string) (string, error) {
 
 // listGo 镜像站走目录列表解析；官方走 JSON API。
 func listGo(source, goarch, vendor string) ([]runtimeVersion, error) {
+	source = runtimeSourceForHost("golang", source)
 	out := []runtimeVersion{}
 	switch source {
 	case "goproxy":
@@ -312,6 +376,7 @@ func listGo(source, goarch, vendor string) ([]runtimeVersion, error) {
 }
 
 func resolveGo(version, source, goarch, vendor string) (string, error) {
+	source = runtimeSourceForHost("golang", source)
 	switch source {
 	case "goproxy":
 		// Go 1.21+ 工具链以 golang.org/toolchain 模块发布（zip 格式）
@@ -334,6 +399,7 @@ func resolveGo(version, source, goarch, vendor string) (string, error) {
 // listPython 走 python-build-standalone GitHub Releases：官方 API 优先，
 // 国内不可达时自动回退 npmmirror 镜像清单（下载同样自动检测加速）。
 func listPython(source, goarch, vendor string) ([]runtimeVersion, error) {
+	source = runtimeSourceForHost("python", source)
 	if source == "npmmirror" {
 		return listPythonNpmmirror(vendor)
 	}
@@ -379,6 +445,7 @@ func listPython(source, goarch, vendor string) ([]runtimeVersion, error) {
 }
 
 func resolvePython(version, source, goarch, vendor string) (string, error) {
+	source = runtimeSourceForHost("python", source)
 	ver, tag, _ := strings.Cut(version, "+")
 	if tag == "" {
 		return "", fmt.Errorf("Python 版本需带构建标签，如 3.12.7+20241016")
@@ -396,12 +463,16 @@ func resolvePython(version, source, goarch, vendor string) (string, error) {
 
 // listOpenJDK 从清华/中科大 Adoptium 目录解析：先列主版本，再列各主版本文件。
 func listOpenJDK(source, goarch, vendor string) ([]runtimeVersion, error) {
+	source = runtimeSourceForHost("openjdk", source)
 	def := findJdkSource(source)
 	if source == "tuna" {
 		def = findJdkSource("tuna-adoptium") // 兼容旧源 ID
 	}
 	if def == nil {
 		return nil, fmt.Errorf("未知 OpenJDK 下载源: %s", source)
+	}
+	if def.Distro == "adoptium-api" {
+		return listAdoptiumOfficial(goarch, vendor)
 	}
 	if def.Distro == "openjdk" {
 		return listHuaweiOpenJDK(def.Base, goarch, vendor)
@@ -458,12 +529,16 @@ func listOpenJDK(source, goarch, vendor string) ([]runtimeVersion, error) {
 }
 
 func resolveOpenJDK(version, source, goarch, vendor string) (string, error) {
+	source = runtimeSourceForHost("openjdk", source)
 	def := findJdkSource(source)
 	if source == "tuna" {
 		def = findJdkSource("tuna-adoptium")
 	}
 	if def == nil {
 		return "", fmt.Errorf("未知 OpenJDK 下载源: %s", source)
+	}
+	if def.Distro == "adoptium-api" {
+		return fmt.Sprintf("https://api.adoptium.net/v3/binary/version/jdk-%s/linux/%s/jdk/hotspot/normal/eclipse", version, vendor), nil
 	}
 	major := strings.Split(version, ".")[0]
 	if def.Distro == "openjdk" {
@@ -520,13 +595,14 @@ func init() {
 		Resolve:    resolvePython,
 	}
 	jdkSrcs := []sourceDef{}
+	jdkSrcs = append(jdkSrcs, sourceDef{ID: "auto", Name: "自动（按出口 IP 选源）"})
 	for _, js := range jdkSources {
 		jdkSrcs = append(jdkSrcs, sourceDef{ID: js.ID, Name: js.Name})
 	}
 	langs["php"] = &langDef{
 		Key: "php", Name: "PHP",
 		Desc:    "多版本 PHP-FPM；Debian/Ubuntu 经 ondrej/sury 仓库，RHEL 经 Remi 仓库安装，各版本独立 systemd 服务",
-		Sources: []sourceDef{{ID: "repo", Name: "发行版仓库 (ondrej/Remi)"}},
+		Sources: []sourceDef{{ID: "auto", Name: "自动（按出口 IP 选源）"}, {ID: "repo", Name: "发行版仓库 (ondrej/Remi)"}},
 		Bins:    []binLink{},
 		List:    listPHP,
 		InstallOverride: func(m *Module, version, source string) ([]string, error) {
@@ -630,7 +706,7 @@ func (m *Module) versions(c *gin.Context) {
 		core.Err(c, 404, "未知语言: "+lang)
 		return
 	}
-	source := c.DefaultQuery("source", l.Sources[0].ID)
+	source := runtimeSourceForHost(lang, c.DefaultQuery("source", "auto"))
 	vendor := vendorArchOf(lang, goruntime.GOARCH)
 	list, err := l.List(source, goruntime.GOARCH, vendor)
 	if err != nil {
@@ -677,12 +753,13 @@ func (m *Module) install(c *gin.Context) {
 		return
 	}
 	defer m.rtBusy.Delete(lang)
-	links, err := m.installRuntime(lang, req.Version, req.Source)
+	source := runtimeSourceForHost(lang, req.Source)
+	links, err := m.installRuntime(lang, req.Version, source)
 	if err != nil {
 		core.Err(c, 500, err.Error())
 		return
 	}
-	core.OK(c, gin.H{"links": links})
+	core.OK(c, gin.H{"links": links, "source": source, "region": region.Detect()})
 }
 
 // setDefault 设默认版本（3.4 重写：验证 → 临时链接原子替换 → 事务更新 →
@@ -884,6 +961,7 @@ func versionNums(v string) [3]int {
 // installRuntime 下载→解压→软链→入库，返回软链路径列表。
 func (m *Module) installRuntime(lang, version, source string) ([]string, error) {
 	l := langs[lang]
+	source = runtimeSourceForHost(lang, source)
 	if l.InstallOverride != nil {
 		return l.InstallOverride(m, version, source)
 	}
@@ -1328,6 +1406,58 @@ func listHuaweiOpenJDK(base, goarch, vendor string) ([]runtimeVersion, error) {
 	return out, nil
 }
 
+func listAdoptiumOfficial(goarch, vendor string) ([]runtimeVersion, error) {
+	const apiBase = "https://api.adoptium.net/v3"
+	infoData, err := httpGet(apiBase+"/info/available_releases", 30*time.Second, 2<<20)
+	if err != nil {
+		return nil, err
+	}
+	var info struct {
+		AvailableLTS []int `json:"available_lts_releases"`
+	}
+	if err := json.Unmarshal(infoData, &info); err != nil {
+		return nil, fmt.Errorf("解析 Temurin 官方版本清单失败: %w", err)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(info.AvailableLTS)))
+	if len(info.AvailableLTS) > 5 {
+		info.AvailableLTS = info.AvailableLTS[:5]
+	}
+	out := []runtimeVersion{}
+	for _, feature := range info.AvailableLTS {
+		apiURL := fmt.Sprintf("%s/assets/feature_releases/%d/ga?architecture=%s&heap_size=normal&image_type=jdk&jvm_impl=hotspot&os=linux&page_size=20&page=0&project=jdk&vendor=eclipse", apiBase, feature, vendor)
+		data, err := httpGet(apiURL, 30*time.Second, 8<<20)
+		if err != nil {
+			continue
+		}
+		var releases []struct {
+			ReleaseName string `json:"release_name"`
+			Timestamp   string `json:"timestamp"`
+			Binaries    []struct {
+				Architecture string `json:"architecture"`
+				OS           string `json:"os"`
+				ImageType    string `json:"image_type"`
+				Package      struct {
+					Link string `json:"link"`
+				} `json:"package"`
+			} `json:"binaries"`
+		}
+		if err := json.Unmarshal(data, &releases); err != nil {
+			continue
+		}
+		for _, release := range releases {
+			for _, binary := range release.Binaries {
+				if binary.Architecture != vendor || binary.OS != "linux" || binary.ImageType != "jdk" || binary.Package.Link == "" {
+					continue
+				}
+				version := strings.TrimPrefix(release.ReleaseName, "jdk-")
+				out = append(out, runtimeVersion{Version: version, URL: binary.Package.Link, Date: strings.Split(release.Timestamp, "T")[0]})
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // phpBranches 已知的 PHP 稳定/EOL 分支（安装按分支装发行版包）。
 // phpSourceDirs 提供 PHP 全历史版本(tar.gz)的镜像站目录。
 var phpSourceDirs = []sourceDef{
@@ -1490,7 +1620,8 @@ func (m *Module) installPHP(version string) ([]string, error) {
 	var pkgs []string
 	var aptExtraLists []string
 	var aptPinRelease string
-	baseOpt := aptrepo.Options{DebianMirror: aptrepo.DefaultDebianMirror, UbuntuMirror: aptrepo.DefaultUbuntuMirror, LockTimeout: 600}
+	baseOpt := runtimeAptOptions(region.Detect().Code)
+	baseOpt.LockTimeout = 600
 	switch osID {
 	case "ubuntu":
 		// 直接写 signed-by 源并隔离预检：避免 add-apt-repository 生成 deb822 .sources 或触发全局 apt update
@@ -1526,7 +1657,7 @@ func (m *Module) installPHP(version string) ([]string, error) {
 		suryList := "/etc/apt/sources.list.d/sury-php.list"
 		var verifyParts []string
 		verifyParts = append(verifyParts, `ok=0`)
-		for _, base := range []string{"https://mirrors.ustc.edu.cn/sury/php", "https://packages.sury.org/php"} {
+		for _, base := range phpRepoBases(region.Detect().Code) {
 			line := `deb [signed-by=/usr/share/keyrings/sury-php.gpg] ` + base + ` ` + codename + ` main`
 			vo := aptrepo.Options{ExtraLines: []string{line}, SkipBaseOS: true}
 			verifyParts = append(verifyParts,
@@ -1536,9 +1667,7 @@ func (m *Module) installPHP(version string) ([]string, error) {
 			`if [ $ok -ne 1 ]; then rm -f `+suryList+`; echo "Sury PHP 镜像与官方源均更新失败" >&2; exit 1; fi`)
 		cmds = append(cmds,
 			baseOpt.InstallShell([]string{"gnupg", "curl", "ca-certificates"}, false),
-			aptrepo.KeyDownloadShell("/usr/share/keyrings/sury-php.gpg", "15058500A0235D97F5D10063B188E2B695BD4743",
-				"https://mirrors.ustc.edu.cn/sury/php/apt.gpg",
-				"https://packages.sury.org/php/apt.gpg"),
+			aptrepo.KeyDownloadShell("/usr/share/keyrings/sury-php.gpg", "15058500A0235D97F5D10063B188E2B695BD4743", phpKeyURLs(region.Detect().Code)...),
 			strings.Join(verifyParts, "\n"),
 		)
 		aptExtraLists = []string{suryList}
@@ -1551,7 +1680,7 @@ func (m *Module) installPHP(version string) ([]string, error) {
 			el = el[:i]
 		}
 		cmds = append(cmds,
-			"dnf install -y epel-release https://mirrors.tuna.tsinghua.edu.cn/remi/enterprise/remi-release-"+el+".rpm",
+			remiReleaseInstallCommand(region.Detect().Code, el),
 			"dnf module reset php -y",
 			"dnf module enable php:remi-"+version+" -y",
 		)
@@ -1693,9 +1822,9 @@ func ensureComposer() error {
 	if err := os.MkdirAll(filepath.Dir(composerPhar()), 0o755); err != nil {
 		return err
 	}
-	urls := []string{
-		"https://mirrors.aliyun.com/composer/composer.phar",
-		"https://getcomposer.org/composer-stable.phar",
+	urls := []string{"https://getcomposer.org/composer-stable.phar"}
+	if region.Detect().IsChina() {
+		urls = append([]string{"https://mirrors.aliyun.com/composer/composer.phar"}, urls...)
 	}
 	var lastErr error
 	for _, u := range urls {

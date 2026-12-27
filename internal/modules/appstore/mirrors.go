@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
+	"cnb.cool/hanyuxin/panel/internal/region"
 )
 
 // MirrorDef 一个镜像源定义：Docker 代理主机与 GitHub 加速前缀可同时提供。
@@ -24,7 +25,7 @@ type MirrorDef struct {
 }
 
 var mirrors = []MirrorDef{
-	{ID: "auto", Name: "自动（优先加速源）", Desc: "按应用类型自动选择第一个可用加速源"},
+	{ID: "auto", Name: "自动（按出口 IP 选源）", Desc: "中国大陆优先国内镜像，海外优先官方源"},
 	{ID: "off", Name: "官方直连", Desc: "不使用任何加速，直连官方源"},
 	{ID: "daocloud", Name: "DaoCloud", Docker: "docker.m.daocloud.io", Desc: "Docker Hub 镜像加速"},
 	{ID: "1ms", Name: "毫秒镜像", Docker: "docker.1ms.run", Desc: "Docker Hub 镜像加速"},
@@ -91,10 +92,10 @@ func resolveMirror(id, kind string) (MirrorDef, string) {
 		}
 		for _, m := range mirrors {
 			if kind == "compose" && m.Docker != "" {
-				return m, "自动 → " + m.Name
+				return m, "中国大陆出口自动 → " + m.Name
 			}
 			if kind == "native" && m.GitHub != "" {
-				return m, "自动 → " + m.Name
+				return m, "中国大陆出口自动 → " + m.Name
 			}
 		}
 		return MirrorDef{}, "官方直连（无可用加速源）"
@@ -113,9 +114,9 @@ func resolveMirror(id, kind string) (MirrorDef, string) {
 }
 
 // 注意：全部用 [ \t] 而非 \s，避免跨行吞掉换行破坏 YAML 结构。
-var imageLineRe = regexp.MustCompile(`(?m)^([ \t]*-?[ \t]*image:[ \t]*)(\S+)[ \t]*$`)
+var imageLineRe = regexp.MustCompile(`(?m)^([ \t]*-?[ \t]*image:[ \t]*)(?:"([^"]+)"|'([^']+)'|([^# \t]+))([ \t]*(?:#.*)?)$`)
 
-// applyDockerMirror 将 compose YAML 中所有 image 行改写为经代理仓库拉取。
+// applyDockerMirror 将 Docker Hub image 行改写为经代理拉取，并保留其他仓库引用。
 func applyDockerMirror(content, proxy string) string {
 	proxy = strings.Trim(strings.TrimSpace(proxy), "/")
 	if proxy == "" {
@@ -123,10 +124,48 @@ func applyDockerMirror(content, proxy string) string {
 	}
 	return imageLineRe.ReplaceAllStringFunc(content, func(line string) string {
 		m := imageLineRe.FindStringSubmatch(line)
-		if m == nil || strings.Contains(m[2], "{{") {
+		if m == nil {
 			return line
 		}
-		return m[1] + proxyImage(m[2], proxy)
+		image, quote := m[4], ""
+		if m[2] != "" {
+			image, quote = m[2], `"`
+		} else if m[3] != "" {
+			image, quote = m[3], "'"
+		}
+		if strings.ContainsAny(image, "${") || strings.Contains(image, "{{") || !dockerHubImage(image) {
+			return line
+		}
+		return m[1] + quote + proxyImage(image, proxy) + quote + m[5]
+	})
+}
+
+// unproxyDockerMirrors removes only the mirror hosts managed by this panel.
+// Saved Compose files can outlive a server's egress region, so normalize those
+// references before applying the source selected for the current request.
+func unproxyDockerMirrors(content string) string {
+	return imageLineRe.ReplaceAllStringFunc(content, func(line string) string {
+		m := imageLineRe.FindStringSubmatch(line)
+		if m == nil {
+			return line
+		}
+		image, quote := m[4], ""
+		if m[2] != "" {
+			image, quote = m[2], `"`
+		} else if m[3] != "" {
+			image, quote = m[3], "'"
+		}
+		for _, mirror := range mirrors {
+			if mirror.Docker == "" {
+				continue
+			}
+			prefix := strings.Trim(mirror.Docker, "/") + "/"
+			if strings.HasPrefix(image, prefix) {
+				image = strings.TrimPrefix(image, prefix)
+				return m[1] + quote + image + quote + m[5]
+			}
+		}
+		return line
 	})
 }
 
@@ -136,7 +175,12 @@ func applyDockerMirror(content, proxy string) string {
 //   - ghcr.io/x/y:2      → <proxy>/ghcr.io/x/y:2
 //   - localhost:5000/a   → <proxy>/localhost:5000/a
 func proxyImage(img, proxy string) string {
+	proxy = strings.Trim(proxy, "/")
+	if strings.HasPrefix(img, proxy+"/") {
+		return img
+	}
 	img = strings.TrimPrefix(img, "docker.io/")
+	img = strings.TrimPrefix(img, "index.docker.io/")
 	// registry 判定只看第一段路径（避免把 tag 的冒号误判为 registry 端口）
 	first := ""
 	if i := strings.Index(img, "/"); i >= 0 {
@@ -156,6 +200,17 @@ func proxyImage(img, proxy string) string {
 	return proxy + "/" + name
 }
 
+func dockerHubImage(img string) bool {
+	img = strings.TrimSpace(img)
+	img = strings.TrimPrefix(img, "docker.io/")
+	img = strings.TrimPrefix(img, "index.docker.io/")
+	first, _, hasPath := strings.Cut(img, "/")
+	if !hasPath || first == "" {
+		return true
+	}
+	return !strings.Contains(first, ".") && !strings.Contains(first, ":") && first != "localhost"
+}
+
 // applyGitHubMirror 对 GitHub 下载地址追加加速前缀（ghproxy 风格）。
 func applyGitHubMirror(rawURL, ghProxy string) string {
 	ghProxy = strings.TrimRight(strings.TrimSpace(ghProxy), "/")
@@ -169,6 +224,22 @@ func applyGitHubMirror(rawURL, ghProxy string) string {
 
 func listMirrors(c *gin.Context) {
 	core.OK(c, mirrors)
+}
+
+// sourcePolicy reports the same egress-IP-based source decision used by each
+// installer. Detection failures deliberately select official sources.
+func (m *Module) sourcePolicy(c *gin.Context) {
+	r := region.Detect()
+	native, docker, apt := "official", "official", "official"
+	if r.IsChina() {
+		native, docker, apt = "ghfast", "daocloud", "aliyun"
+	}
+	core.OK(c, gin.H{
+		"region":                r,
+		"label":                 r.Label(),
+		"recommended":           gin.H{"native": native, "docker": docker, "apt": apt, "runtime": "auto"},
+		"unknown_uses_official": r.Code == region.Unknown,
+	})
 }
 
 // ---- 软件商店源（原生二进制下载通道）----
@@ -193,7 +264,7 @@ type SoftwareSource struct {
 }
 
 var softwareSources = []SoftwareSource{
-	{ID: "auto", Name: "自动（GitHub 加速优先）", Desc: "GitHub 发布走加速，其余官方直连"},
+	{ID: "auto", Name: "自动（按出口 IP 选源）", Desc: "中国大陆优先镜像站，海外优先官方源"},
 	{ID: "official", Name: "官方直连", Desc: "不经任何加速"},
 	{ID: "ghfast", Name: "GitHub 加速 ghfast", GitHub: "https://ghfast.top", Desc: "GitHub Release 下载加速"},
 	{ID: "ghproxy", Name: "GitHub 加速 gh-proxy", GitHub: "https://gh-proxy.com", Desc: "GitHub Release 下载加速"},
@@ -285,11 +356,9 @@ func effectiveSoftSources(ghAccel string) []SoftwareSource {
 	return out
 }
 
-// resolveNativeURL 按软件源解析原生应用下载地址。GitHub 直链一律返回原始官方
-// URL（primary=raw），实际下载由 dl.CurlFallback 自动检测：官方直链优先、失败
-// 依次切自定义/内置 CDN 加速直链；显式指定 ghfast/ghproxy/github 加速时把该前
-// 缀直链作为 primary 首选，回退链仍然生效。
-//   - auto：GitHub 发布官方直链优先+CDN 自动加速，其余官方直连/镜像命中
+// resolveNativeURL 按软件源解析原生应用下载地址。auto 根据服务器出口 IP
+// 决定首选源，下载器在失败时尝试受支持的回退候选；显式指定源时尊重用户选择。
+//   - auto：按出口地域选择国内镜像或官方源
 //   - official：官方直连（GitHub 下载失败时自动切 CDN）
 //   - github：用户自定义 GitHub 加速前缀直链首选（未配置或非 GitHub 发布报错）
 //   - ghfast/ghproxy：内置 GitHub 加速前缀直链首选（非 GitHub 发布报错）
@@ -306,21 +375,33 @@ func resolveNativeURL(urls map[string]string, mirrorPaths map[string]map[string]
 	switch srcID {
 	case "", "auto":
 		if isGh {
-			return raw, "官方直连优先 → CDN 自动加速", raw, nil
-		}
-		for _, s := range softwareSources {
-			if s.Base == "" {
-				continue
-			}
-			if path, ok := mirrorPaths[s.ID][arch]; ok && path != "" {
-				path = substitute(path, p)
-				if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
-					path = strings.TrimRight(s.Base, "/") + "/" + strings.TrimLeft(path, "/")
+			if regionCNForMirror() {
+				if custom := strings.TrimSpace(ghAccel); custom != "" {
+					return applyGitHubMirror(raw, custom), "国内出口自动 → GitHub 自定义镜像", raw, nil
 				}
-				return path, "自动 → " + s.Name, raw, nil
+				for _, source := range softwareSources {
+					if source.GitHub != "" {
+						return applyGitHubMirror(raw, source.GitHub), "国内出口自动 → " + source.Name, raw, nil
+					}
+				}
+			}
+			return raw, "海外或探测失败 → GitHub 官方源优先", raw, nil
+		}
+		if regionCNForMirror() {
+			for _, s := range softwareSources {
+				if s.Base == "" {
+					continue
+				}
+				if path, ok := mirrorPaths[s.ID][arch]; ok && path != "" {
+					path = substitute(path, p)
+					if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
+						path = strings.TrimRight(s.Base, "/") + "/" + strings.TrimLeft(path, "/")
+					}
+					return path, "国内出口自动 → " + s.Name, raw, nil
+				}
 			}
 		}
-		return raw, "官方直连", raw, nil
+		return raw, "海外或未收录镜像 → 官方源", raw, nil
 	case "official":
 		if isGh {
 			return raw, ghNote, raw, nil

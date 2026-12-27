@@ -128,6 +128,45 @@ func TestHostPort(t *testing.T) {
 	}
 }
 
+func TestLocalPrivateDBAddress(t *testing.T) {
+	tests := []struct {
+		name  string
+		iface string
+		flags net.Flags
+		ip    string
+		want  string
+		ok    bool
+	}{
+		{"private IPv4 host NIC", "ens18", net.FlagUp, "10.20.30.4", "10.20.30.4", true},
+		{"private IPv6 host NIC", "enp1s0", net.FlagUp, "fd00::10", "fd00::10", true},
+		{"public address", "ens18", net.FlagUp, "45.138.70.82", "", false},
+		{"container bridge", "docker0", net.FlagUp, "172.17.0.1", "", false},
+		{"down NIC", "ens18", 0, "192.168.1.8", "", false},
+		{"loopback", "lo", net.FlagUp | net.FlagLoopback, "127.0.0.1", "", false},
+		{"link local", "ens18", net.FlagUp, "169.254.1.2", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := localPrivateDBAddress(tc.iface, tc.flags, net.ParseIP(tc.ip))
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("localPrivateDBAddress(%q, %v, %q) = (%q, %v), want (%q, %v)",
+					tc.iface, tc.flags, tc.ip, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestIsLocalHostIncludesAssignedPrivateAddress(t *testing.T) {
+	for _, host := range localPrivateIPs() {
+		if !isLocalHost(host) {
+			t.Errorf("discovered private host address %q was not classified local", host)
+		}
+	}
+	if isLocalHost("203.0.113.254") {
+		t.Fatal("unassigned public address was classified local")
+	}
+}
+
 func TestLocalEngineScriptsSyntaxAndPkgBoundary(t *testing.T) {
 	for _, script := range []string{localMysqlEngineScript, localPgEngineScript} {
 		if strings.Contains(script, "))") {

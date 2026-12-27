@@ -254,6 +254,7 @@ export function useSoftStoreModel() {
   // ---- 安装/实例管理（沿用安装引擎）----
   const [apps, setApps] = useState<AppInstanceRow[]>([])
   const [sources, setSources] = useState<any[]>([])
+  const [sourcePolicy, setSourcePolicy] = useState<any>(null)
   const [ghAccel, ghAccelRef, setGhAccel] = useRefState('')
   const [ghSaving, setGhSaving] = useState(false)
   const [loginDlg, setLoginDlg] = useState(false)
@@ -448,6 +449,11 @@ export function useSoftStoreModel() {
     } catch { /* 回读失败保持空 */ }
   }
 
+  const loadSourcePolicy = async () => {
+    try { setSourcePolicy(await api.get('/apps/source-policy', { silent: true })) }
+    catch { setSourcePolicy(null) }
+  }
+
   const loadScripts = async () => {
     try {
       setCustomScripts((await api.get('/apps/scripts')) as any)
@@ -475,6 +481,7 @@ export function useSoftStoreModel() {
   const loadAll = async () => {
     void load()
     void loadGhAccel()
+    void loadSourcePolicy()
     void loadScripts()
     void loadSourcesList()
     void loadRuntimes()
@@ -1262,7 +1269,7 @@ export function useSoftStoreModel() {
     delScript, viewScriptLog, scriptLogDlg, setScriptLogDlg, scriptLogName, scriptLogContent,
     appSources, srcDlg, setSrcDlg, srcEditing, srcSaving, srcForm, updateSrcForm, openSrcDlg, saveSource,
     toggleSource, refreshSource, refreshAllSources, delSource, refreshingId, refreshing,
-    apps, sources, ghAccel, setGhAccel, ghSaving, saveGhAccel, loginDlg, setLoginDlg, loginRow, showLogin, copyLogin,
+    apps, sources, sourcePolicy, ghAccel, setGhAccel, ghSaving, saveGhAccel, loginDlg, setLoginDlg, loginRow, showLogin, copyLogin,
     dlg, setDlg, changeInstallOpen, deploying, installProgress, cur, instName, setInstName, instSource, setInstSource, instVer, setInstVer,
     instParams, setInstParam, openFw, setOpenFw, sourceHelp, versionHelp, curVersionOptions, downloadSourceOptions,
     visibleParams, openInstall, deploy,

@@ -191,6 +191,14 @@ export default function DatabasesPage() {
         actions={<Segmented options={[{ label: 'MySQL', value: 'mysql' }, { label: 'PostgreSQL', value: 'pg' }, { label: '备份中心', value: 'backup' }]} value={model.tab} onChange={(v) => model.changeTab(v as 'mysql' | 'pg' | 'backup')} />}
       />
 
+      {model.tab !== 'backup' && isLocalTarget && model.sourcePolicy ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-separator bg-surface px-4 py-2.5 text-xs text-muted">
+          <StatusPill label={`安装区域：${model.sourcePolicy.label}`} tone={model.sourcePolicy.region?.code === 'cn' ? 'ok' : model.sourcePolicy.region?.code === 'unknown' ? 'warn' : 'info'} />
+          {model.sourcePolicy.region?.public_ip ? <span className="font-mono">服务器公网 IP {model.sourcePolicy.region.public_ip}</span> : null}
+          <span>APT 在中国大陆优先使用镜像站，海外使用官方源；DNF/YUM 沿用发行版配置的仓库。</span>
+        </div>
+      ) : null}
+
       {model.tab !== 'backup' ? (
         <>
           <Panel flush>
@@ -401,6 +409,7 @@ export default function DatabasesPage() {
         onClose={() => model.setConnOpen(false)}
         onSave={model.saveConfig}
         onTest={model.testConnection}
+        onDetectLocalHost={model.detectLocalHost}
         onRepair={() => model.repairMysql().then((cfg) => cfg || (model.connEngine === 'mysql' ? model.mysql : model.pg))}
         onUninstall={model.openUninstall}
       />

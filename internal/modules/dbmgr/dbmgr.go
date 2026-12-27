@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -147,6 +148,7 @@ func New(db *gorm.DB, dataDir string) *Module { return &Module{db: db, dataDir: 
 func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/dbmgr")
 	g.GET("/config", m.getConfig)
+	g.GET("/local-addresses", m.localAddresses)
 	g.GET("/status", m.dbStatus)
 	g.GET("/overview", m.overview)
 	g.POST("/install-mariadb", m.installMariaDB)
@@ -230,6 +232,70 @@ func probeTCP(addr string) bool {
 func (m *Module) getConfig(c *gin.Context) {
 	// 面板管理员等同 root，返回真实密码供连接配置页查看
 	core.OK(c, gin.H{"mysql": getMysql(m.db), "pg": getPg(m.db)})
+}
+
+func (m *Module) localAddresses(c *gin.Context) {
+	core.OK(c, gin.H{"addresses": localPrivateIPs()})
+}
+
+func isContainerDBInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range []string{
+		"docker", "br-", "veth", "cni", "podman", "virbr", "lxcbr", "lxdbr",
+		"flannel", "cali", "cilium", "kube", "vmnet", "vboxnet",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func localPrivateDBAddress(iface string, flags net.Flags, ip net.IP) (string, bool) {
+	if flags&net.FlagUp == 0 || flags&net.FlagLoopback != 0 || isContainerDBInterface(iface) ||
+		ip == nil || !ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+// localPrivateIPs returns private addresses on active host interfaces. Container
+// bridges are omitted because they are transient and are not the server's LAN.
+func localPrivateIPs() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, iface := range interfaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch value := addr.(type) {
+			case *net.IPNet:
+				ip = value.IP
+			case *net.IPAddr:
+				ip = value.IP
+			default:
+				continue
+			}
+			host, ok := localPrivateDBAddress(iface.Name, iface.Flags, ip)
+			if !ok {
+				continue
+			}
+			if _, ok := seen[host]; ok {
+				continue
+			}
+			seen[host] = struct{}{}
+			out = append(out, host)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (m *Module) saveMysql(c *gin.Context) {

@@ -58,6 +58,7 @@ export function useDatabasesModel() {
   const mysqlRef = useRef({ mysql, pg })
   mysqlRef.current = { mysql, pg }
   const [overview, setOverview] = useState<Partial<Record<DbEngine, EngineOverview>>>({})
+  const [sourcePolicy, setSourcePolicy] = useState<any>(null)
   const [mysqlData, setMySQLData] = useState<{ dbs: MysqlDBInfo[]; users: MysqlUser[] }>({ dbs: [], users: [] })
   const [pgData, setPGData] = useState<{ dbs: PgDBInfo[]; users: PgUser[] }>({ dbs: [], users: [] })
   const [dataLoading, setDataLoading] = useState<Record<DbEngine, boolean>>({ mysql: false, pg: false })
@@ -101,6 +102,11 @@ export function useDatabasesModel() {
     setMySQL(mergedMysql)
     setPG(mergedPg)
     return { mysql: mergedMysql, pg: mergedPg }
+  }, [])
+
+  const loadSourcePolicy = useCallback(async () => {
+    try { setSourcePolicy(await api.get('/apps/source-policy', { silent: true })) }
+    catch { setSourcePolicy(null) }
   }, [])
 
   const refreshEngine = useCallback(async (engine: DbEngine, withConfig = false) => {
@@ -171,12 +177,13 @@ export function useDatabasesModel() {
     const timer = window.setTimeout(() => {
       void refreshEngine('mysql', true)
       void refreshEngine('pg')
+      void loadSourcePolicy()
       void loadBackups()
       void loadSchedules()
       void loadExportFiles()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [refreshEngine, loadBackups, loadSchedules, loadExportFiles])
+  }, [refreshEngine, loadBackups, loadSchedules, loadExportFiles, loadSourcePolicy])
 
   const changeTab = (next: PageTab) => {
     setTab(next)
@@ -211,6 +218,22 @@ export function useDatabasesModel() {
     } catch (err) {
       throw new Error(errMsg(err, '连接失败'))
     }
+  }
+
+  const detectLocalHost = async (engine: DbEngine, cfg: DBConfig): Promise<DBConfig> => {
+    const response = await api.get('/dbmgr/local-addresses', { silent: true }) as { addresses?: string[] }
+    const addresses = Array.isArray(response?.addresses) ? response.addresses : []
+    if (!addresses.length) throw new Error('没有发现可用于数据库连接的本机私网地址')
+    let lastError = ''
+    for (const host of addresses) {
+      try {
+        await testConnection(engine, { ...cfg, host })
+        return { ...cfg, host }
+      } catch (err) {
+        lastError = errMsg(err, '连接失败')
+      }
+    }
+    throw new Error('已检测 ' + addresses.length + ' 个本机私网地址，均未通过数据库连接认证' + (lastError ? '：' + lastError : ''))
   }
 
   const repairMysql = async () => {
@@ -508,8 +531,8 @@ export function useDatabasesModel() {
   return {
     tab, changeTab, subTab, setSubTab, activeEngine, activeOverview, overview,
     mysql, pg, dataLoading,
-    mysqlData, pgData, refreshEngine, saveConfig, testConnection,
-    installing, installDb, controlService, uninstallDb, uninstallOpen, setUninstallOpen, openUninstall: (engine: DbEngine) => { setUninstallEngine(engine); setUninstallOpen(true) }, uninstallEngine,
+    mysqlData, pgData, refreshEngine, saveConfig, testConnection, detectLocalHost,
+    sourcePolicy, installing, installDb, controlService, uninstallDb, uninstallOpen, setUninstallOpen, openUninstall: (engine: DbEngine) => { setUninstallEngine(engine); setUninstallOpen(true) }, uninstallEngine,
     repairing, repairMysql,
     connOpen, setConnOpen, connEngine, openConnection: (engine: DbEngine) => { setConnEngine(engine); setConnOpen(true) },
     dbDialogOpen, setDbDialogOpen, createDb,
