@@ -1,14 +1,14 @@
 [Unit]
 Description=云枢面板 (CluPanel) Linux Web Panel
 Documentation=https://cnb.cool/hanyuxin/panel
-Requires=clupanel-loopback.service
+Wants=clupanel-loopback.service
 After=network.target clupanel-loopback.service
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/clupanel
 ExecStart=/opt/clupanel/clupanel -c /opt/clupanel/config.yaml
-ExecStartPre=/usr/local/sbin/clupanel-fix-loopback
+ExecStartPre=-/bin/sh /usr/local/sbin/clupanel-fix-loopback
 Restart=on-failure
 # REL-07：与 install.sh 生成的单元保持一致（GC/内存环境单一事实对齐）
 Environment=GOGC=50

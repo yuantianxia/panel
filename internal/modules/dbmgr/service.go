@@ -44,26 +44,61 @@ func databaseInstallSource(r region.Result, pkgManager string) string {
 	return "Debian/Ubuntu 官方源"
 }
 
-// loopbackRepairShell protects package post-install hooks and explicit service
-// starts from hosts whose lo interface is up but missing its standard addresses.
-// The installed helper handles IPv6-disabled lo and reports detailed failures.
-// The inline fallback keeps direct/manual panel launches usable before the
-// system installer has placed that helper on disk.
+// loopbackRepairShell best-effort repairs lo directly inline (never depending on
+// /usr/local/sbin/clupanel-fix-loopback, which may be missing, zero-byte or non-executable).
+// IPv6 is optional on hosts booted with IPv6 disabled; loopback repair must never
+// block a database package postinst or service start.
 func loopbackRepairShell() string {
-	return `if [ -x /usr/local/sbin/clupanel-fix-loopback ]; then /usr/local/sbin/clupanel-fix-loopback; else
-  command -v ip >/dev/null 2>&1 || { echo "未找到 ip 命令，无法修复 lo" >&2; exit 1; }
-  ip link show dev lo >/dev/null 2>&1 || ip link add name lo type loopback || exit 1
-  ip link set dev lo up || exit 1
-  if command -v sysctl >/dev/null 2>&1 && [ "$(sysctl -n net.ipv6.conf.lo.disable_ipv6 2>/dev/null || true)" = 1 ]; then
-    sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null || exit 1
+	return `( if command -v ip >/dev/null 2>&1; then
+    ip link show dev lo >/dev/null 2>&1 || ip link add name lo type loopback >/dev/null 2>&1 || true
+    ip link set dev lo up >/dev/null 2>&1 || true
+    if ! ip -o -4 address show dev lo 2>/dev/null | awk '$3 == "inet" && $4 ~ /^127\.0\.0\.1\// { found=1 } END { exit !found }'; then
+      ip -4 address add 127.0.0.1/8 dev lo >/dev/null 2>&1 || true
+    fi
+    if ! ip -o -6 address show dev lo 2>/dev/null | awk '$3 == "inet6" && $4 ~ /^::1\// { found=1 } END { exit !found }'; then
+      sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null 2>&1 || true
+      ip -6 address add ::1/128 dev lo >/dev/null 2>&1 || true
+    fi
+  fi ) || true`
+}
+
+// legacyLoopbackDropInsCleanupShell removes only the panel's own DB drop-ins
+// (verified by marker). Older installers wrote Requires=clupanel-loopback.service
+// plus an ExecStartPre into these drop-ins; a failed/empty helper then blocks
+// mysql/mariadb/postgresql from ever starting.
+func legacyLoopbackDropInsCleanupShell() string {
+	return `clu_cleaned=0; for f in /etc/systemd/system/postgresql@.service.d/20-clupanel-loopback.conf /etc/systemd/system/mysql.service.d/20-clupanel-loopback.conf /etc/systemd/system/mariadb.service.d/20-clupanel-loopback.conf /etc/systemd/system/mysqld.service.d/20-clupanel-loopback.conf; do
+  if [ -f "$f" ] && grep -q 'clupanel-loopback\.service' "$f" 2>/dev/null; then rm -f "$f"; clu_cleaned=1; fi
+done
+if [ "$clu_cleaned" = 1 ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi`
+}
+
+// dbPreInstallPrepShell runs before package installation so postinst-triggered
+// service starts are not blocked by legacy drop-ins or missing loopback addresses.
+func dbPreInstallPrepShell() string {
+	return loopbackRepairShell() + "; " + legacyLoopbackDropInsCleanupShell()
+}
+
+// mysqlServiceStartShell starts an installed MySQL/MariaDB unit (resetting failed
+// state first). On failure it appends the unit status and tail of mysqld's own
+// error log so the API error shows the real cause rather than only socket errors.
+func mysqlServiceStartShell() string {
+	return `set +e; ` + dbPreInstallPrepShell() + `; found=0; failed=""; for u in mysql mariadb mysqld; do
+  if systemctl cat "$u.service" >/dev/null 2>&1; then
+    found=1
+    systemctl reset-failed "$u.service" >/dev/null 2>&1 || true
+    systemctl enable "$u.service" >/dev/null 2>&1 || true
+    if systemctl restart "$u.service"; then exit 0; fi
+    failed="$failed $u.service"
   fi
-  if ! ip -o -4 address show dev lo 2>/dev/null | awk '$3 == "inet" && $4 ~ /^127\.0\.0\.1\// { found=1 } END { exit !found }'; then
-    ip -4 address add 127.0.0.1/8 dev lo || { echo "无法为 lo 添加 127.0.0.1" >&2; exit 1; }
-  fi
-  if ! ip -o -6 address show dev lo 2>/dev/null | awk '$3 == "inet6" && $4 ~ /^::1\// { found=1 } END { exit !found }'; then
-    ip -6 address add ::1/128 dev lo || { echo "无法为 lo 添加 ::1" >&2; exit 1; }
-  fi
-fi`
+done
+if [ "$found" -eq 0 ]; then echo "未找到可启动的数据库服务单元（mysql/mariadb/mysqld）" >&2; exit 1; fi
+echo "数据库服务单元启动失败:$failed" >&2
+systemctl status $failed --no-pager -l 2>&1 | tail -n 15
+for log in /var/log/mysql/error.log /var/log/mysqld.log; do
+  if [ -f "$log" ]; then echo "--- $log ---" >&2; tail -n 20 "$log" >&2; break; fi
+done
+exit 1`
 }
 
 // postgresStartShell starts each Debian/Ubuntu cluster explicitly. The
@@ -117,14 +152,14 @@ func (m *Module) installMariaDB(c *gin.Context) {
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
 		aptBase := databaseAptOptions(regionInfo.Code)
-		script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && systemctl enable --now mariadb"
+		script := dbPreInstallPrepShell() + " && ( " + aptBase.InstallShell([]string{"mariadb-server"}, false) + " ) && " + mysqlServiceStartShell()
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			loopbackRepairShell()+" && dnf install -y mariadb-server && systemctl enable --now mariadb")
+			dbPreInstallPrepShell()+" && dnf install -y mariadb-server && "+mysqlServiceStartShell())
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			loopbackRepairShell()+" && yum install -y mariadb-server && systemctl enable --now mariadb")
+			dbPreInstallPrepShell()+" && yum install -y mariadb-server && "+mysqlServiceStartShell())
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -185,22 +220,22 @@ func (m *Module) installMySQL(c *gin.Context) {
 			for _, st := range steps {
 				wrapped = append(wrapped, "( "+st+" )")
 			}
-			script := `set -e; ` + loopbackRepairShell() + `; ` +
+			script := `set -e; ` + dbPreInstallPrepShell() + `; ` +
 				`if dpkg -l 2>/dev/null | grep -qE '` + mysqlServerPkgRE + `'; then echo ALREADY_INSTALLED; exit 3; fi; ` +
 				`if [ -d /var/lib/mysql ] && [ -n "$(ls -A /var/lib/mysql 2>/dev/null)" ]; then echo DATA_DIR_NOT_EMPTY; exit 3; fi; ` +
 				`systemctl stop mariadb mysql mysqld 2>/dev/null || true; ` +
 				`rm -rf /var/lib/mysql; ` + "\n" +
-				strings.Join(wrapped, "\n") + "\nsystemctl enable --now mysql"
+				strings.Join(wrapped, "\n") + "\n" + mysqlServiceStartShell()
 			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		} else {
 			aptBase := databaseAptOptions(regionInfo.Code)
-			script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && systemctl enable --now mysql"
+			script := dbPreInstallPrepShell() + " && ( " + aptBase.InstallShell([]string{"mysql-server"}, false) + " ) && " + mysqlServiceStartShell()
 			out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 		}
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
-		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", loopbackRepairShell()+" && dnf install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", dbPreInstallPrepShell()+" && dnf install -y mysql-server && "+mysqlServiceStartShell())
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
-		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", loopbackRepairShell()+" && yum install -y mysql-server && systemctl enable --now mysqld")
+		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", dbPreInstallPrepShell()+" && yum install -y mysql-server && "+mysqlServiceStartShell())
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -209,16 +244,15 @@ func (m *Module) installMySQL(c *gin.Context) {
 		if strings.Contains(out, "ALREADY_INSTALLED") {
 			// 本机已有 MySQL/MariaDB 服务端主包但连接失败：拉起已有服务并强制验证 TCP 认证，
 			// 拉起失败或认证仍不通时必须报错返回，不能回 200 假成功。
-			startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c",
-				"set -e; "+loopbackRepairShell()+`; for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; echo "未找到可启动的数据库服务单元" >&2; exit 1`)
+			startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c", mysqlServiceStartShell())
+			if startErr != nil || startCode != 0 {
+				core.Err(c, 500, "本机已有数据库服务端主包，但服务启动失败："+tailOf(startOut))
+				return
+			}
 			m.waitForPort(getMysql(m.db).Port)
 			msg, cfgErr := m.ConfigureMysqlRoot()
 			if cfgErr != nil {
-				startInfo := ""
-				if startErr != nil || startCode != 0 {
-					startInfo = "（服务启动失败: " + tailMsg(startOut) + "）"
-				}
-				core.Err(c, 500, "本机已有数据库服务端主包，但自动拉起/连接验证未通过"+startInfo+"："+cfgErr.Error())
+				core.Err(c, 500, "本机已有数据库服务端主包，服务已拉起但连接验证未通过："+cfgErr.Error())
 				return
 			}
 			core.OK(c, gin.H{
@@ -252,14 +286,14 @@ func (m *Module) installPostgres(c *gin.Context) {
 	var err error
 	if _, _, e := execx.Run("db", 5*time.Second, "apt-get", "--version"); e == nil {
 		aptBase := databaseAptOptions(regionInfo.Code)
-		script := loopbackRepairShell() + " && ( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && " + postgresStartShell("apt")
+		script := dbPreInstallPrepShell() + " && ( " + aptBase.InstallShell([]string{"postgresql", "postgresql-contrib"}, false) + " ) && " + postgresStartShell("apt")
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c", script)
 	} else if _, _, e := execx.Run("db", 5*time.Second, "dnf", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			loopbackRepairShell()+" && dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && "+postgresStartShell("dnf"))
+			dbPreInstallPrepShell()+" && dnf install -y postgresql-server postgresql-contrib && (postgresql-setup --initdb || true) && "+postgresStartShell("dnf"))
 	} else if _, _, e := execx.Run("db", 5*time.Second, "yum", "--version"); e == nil {
 		out, code, err = execx.Run("db", 1200*time.Second, "sh", "-c",
-			loopbackRepairShell()+" && yum install -y postgresql-server postgresql-contrib && (postgresql-setup initdb || true) && "+postgresStartShell("yum"))
+			dbPreInstallPrepShell()+" && yum install -y postgresql-server postgresql-contrib && (postgresql-setup initdb || true) && "+postgresStartShell("yum"))
 	} else {
 		core.Err(c, 400, "未识别的包管理器（仅支持 apt/dnf/yum）")
 		return
@@ -442,6 +476,25 @@ func localEngineStatus(engine string) (bool, string) {
 	return installed, state
 }
 
+func serviceControlShell(action, units string, isPG bool) string {
+	findUnit := `if [ -z "$unit" ]; then echo "未找到数据库 systemd 服务单元（服务可能未安装）" >&2; exit 1; fi`
+	if isPG {
+		findUnit = `if [ -z "$unit" ]; then unit=$(systemctl list-unit-files 'postgresql@*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); fi
+if [ -z "$unit" ]; then echo "未找到 PostgreSQL systemd 服务单元（服务可能未安装）" >&2; exit 1; fi`
+	}
+	return `set +e; ` + dbPreInstallPrepShell() + `; action=` + action + `; unit=""; for u in ` + units + `; do
+  if systemctl cat "$u.service" >/dev/null 2>&1; then unit="$u.service"; break; fi
+done
+` + findUnit + `
+systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+systemctl "$action" "$unit" && exit 0
+systemctl status "$unit" --no-pager -l 2>&1 | tail -n 12
+for log in /var/log/mysql/error.log /var/log/mysqld.log /var/log/postgresql/postgresql-*-main.log; do
+  if [ -f "$log" ]; then echo "--- $log ---" >&2; tail -n 15 "$log" >&2; break; fi
+done
+exit 1`
+}
+
 // serviceControl 启动或重启本机数据库 systemd 服务（用于已安装但端口超时/未监听时自救）。
 func (m *Module) serviceControl(c *gin.Context) {
 	var req struct {
@@ -460,17 +513,11 @@ func (m *Module) serviceControl(c *gin.Context) {
 	if req.Engine == "postgresql" {
 		units = "postgresql"
 	}
-	script := `set -e; ` + loopbackRepairShell() + `; action=` + req.Action + `; for u in ` + units + `; do
-  if systemctl cat "$u.service" >/dev/null 2>&1; then
-    systemctl "$action" "$u" && exit 0
-    exit 1
-  fi
-done
-` + map[bool]string{false: `echo "未找到数据库 systemd 服务单元（服务可能未安装）" >&2; exit 1`, true: `u=$(systemctl list-unit-files 'postgresql@*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); if [ -n "$u" ]; then systemctl "$action" "$u" && exit 0; exit 1; fi; echo "未找到 PostgreSQL systemd 服务单元（服务可能未安装）" >&2; exit 1`}[req.Engine == "postgresql"]
+	script := serviceControlShell(req.Action, units, req.Engine == "postgresql")
 
 	out, code, err := execx.Run("db", 120*time.Second, "sh", "-c", script)
 	if err != nil || code != 0 {
-		core.Err(c, 500, "操作服务失败（exit "+strconv.Itoa(code)+"）: "+tailMsg(out))
+		core.Err(c, 500, "操作服务失败（exit "+strconv.Itoa(code)+"）: "+tailOf(out))
 		return
 	}
 	label := map[string]string{"mysql": "MySQL", "mariadb": "MariaDB", "postgresql": "PostgreSQL"}[req.Engine]
@@ -561,8 +608,11 @@ func (m *Module) mysqlRepair(c *gin.Context) {
 	cfg := getMysql(m.db)
 	if !probeTCP(hostPort(cfg.Host, cfg.Port)) && isLocalHost(cfg.Host) {
 		// 本机目标端口未监听时先尝试拉起已有 systemd 服务，再修复认证
-		execx.Run("db", 120*time.Second, "sh", "-c",
-			`set -e; `+loopbackRepairShell()+`; for u in mysql mariadb mysqld; do if systemctl cat "$u.service" >/dev/null 2>&1; then systemctl enable --now "$u" && exit 0; fi; done; exit 1`)
+		startOut, startCode, startErr := execx.Run("db", 120*time.Second, "sh", "-c", mysqlServiceStartShell())
+		if startErr != nil || startCode != 0 {
+			core.Err(c, 500, "数据库服务启动失败："+tailOf(startOut))
+			return
+		}
 		m.waitForPort(cfg.Port)
 	}
 	if !probeTCP(hostPort(cfg.Host, cfg.Port)) {

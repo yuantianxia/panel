@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -11,18 +11,22 @@ const bash = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' 
 const posix = (value) => value.replaceAll('\\', '/').replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase())
 const readText = (path) => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
 
-test('installer embeds the standalone loopback repair script byte-for-byte', () => {
+test('installer embeds the standalone loopback repair script atomically', () => {
   const installer = readText('scripts/install.sh')
   const marker = "<<'FIX_SCRIPT'\n"
   const start = installer.indexOf(marker)
   const end = installer.indexOf('\nFIX_SCRIPT', start + marker.length)
   assert.ok(start >= 0 && end > start, 'installer is missing the loopback helper')
   assert.equal(installer.slice(start + marker.length, end) + '\n', readText('scripts/fix-loopback.sh'))
-  assert.match(installer, /if \[\[ ! -s "\$LOOPBACK_FIX" \]\] \|\| ! \/bin\/sh -n "\$LOOPBACK_FIX"; then/)
+  assert.ok(installer.includes('LOOPBACK_FIX_TMP="${LOOPBACK_FIX}.tmp.$$"'))
+  assert.ok(installer.includes('cat > "$LOOPBACK_FIX_TMP"'))
+  assert.ok(installer.includes('mv -f "$LOOPBACK_FIX_TMP" "$LOOPBACK_FIX"'))
+  assert.match(installer, /if \[\[ ! -s "\$LOOPBACK_FIX_TMP" \]\] \|\| ! \/bin\/sh -n "\$LOOPBACK_FIX_TMP"; then/)
   assert.match(installer, /die "回环修复脚本写入失败或语法无效"/)
+  assert.ok(!installer.includes('cat > "$LOOPBACK_FIX" <<'), 'helper must never be truncated in place')
 })
 
-test('installer and deploy unit keep the same boot ordering', () => {
+test('loopback unit uses explicit shell and DB units never hard-require it', () => {
   const installer = readText('scripts/install.sh')
   const marker = "clupanel-loopback.service <<'UNIT'\n"
   const start = installer.indexOf(marker)
@@ -30,14 +34,11 @@ test('installer and deploy unit keep the same boot ordering', () => {
   assert.ok(start >= 0 && end > start, 'installer is missing the loopback systemd unit')
   const unit = installer.slice(start + marker.length, end)
   assert.equal(unit + '\n', readText('deploy/clupanel-loopback.service'))
-  assert.ok(unit.includes('After=network.target'))
-  assert.ok(unit.includes('Before=') && unit.includes('postgresql.service'))
-  assert.ok(unit.includes('ExecStart=/usr/local/sbin/clupanel-fix-loopback'))
-  const dbDropIn = readText('deploy/database-loopback.conf')
-  assert.ok(dbDropIn.includes('Requires=clupanel-loopback.service'))
-  assert.ok(dbDropIn.includes('After=clupanel-loopback.service'))
-  assert.ok(dbDropIn.includes('ExecStartPre=/usr/local/sbin/clupanel-fix-loopback'))
-  assert.match(installer, /20-clupanel-loopback\.conf" <<'DB_UNIT'[\s\S]*?ExecStartPre=\/usr\/local\/sbin\/clupanel-fix-loopback/)
+  assert.ok(unit.includes('ExecStart=/bin/sh /usr/local/sbin/clupanel-fix-loopback'))
+  assert.ok(!unit.includes('Before=mysql'), 'DB units must not be ordered before a repair unit they do not require')
+  assert.equal(existsSync(join(root, 'deploy/database-loopback.conf')), false)
+  assert.ok(!installer.includes('<<\'DB_UNIT\''), 'installer must not create DB loopback drop-ins')
+  assert.ok(installer.includes('rm -f "$dropin"'))
   assert.ok(installer.includes('postgresql@ mysql mariadb mysqld'))
 })
 
@@ -48,7 +49,7 @@ test('loopback helper and installer shell parse cleanly', () => {
   }
 })
 
-test('repair adds missing IPv4 and IPv6 loopback addresses and stays idempotent', () => {
+test('repair adds missing loopback addresses, stays idempotent and tolerates IPv6 failure', () => {
   const dir = mkdtempSync(join(tmpdir(), 'clupanel-loopback-'))
   try {
     const ipPath = join(dir, 'ip')
@@ -64,7 +65,7 @@ test('repair adds missing IPv4 and IPv6 loopback addresses and stays idempotent'
       '  "-o -4 address show dev lo") cat "$STATE4"; exit 0 ;;',
       '  "-o -6 address show dev lo") cat "$STATE6"; exit 0 ;;',
       '  "-4 address add 127.0.0.1/8 dev lo") printf "1: lo inet 127.0.0.1/8 scope host lo\\n" >> "$STATE4"; exit 0 ;;',
-      '  "-6 address add ::1/128 dev lo") printf "1: lo inet6 ::1/128 scope host\\n" >> "$STATE6"; exit 0 ;;',
+      '  "-6 address add ::1/128 dev lo") if [ "$FAIL_V6" = "1" ]; then exit 2; fi; printf "1: lo inet6 ::1/128 scope host\\n" >> "$STATE6"; exit 0 ;;',
       '  *) exit 2 ;;',
       'esac',
       ''
@@ -85,8 +86,13 @@ test('repair adds missing IPv4 and IPv6 loopback addresses and stays idempotent'
       SCRIPT: posix(join(root, 'scripts/fix-loopback.sh')),
       CLUPANEL_IP_BIN: posix(ipPath),
       SYSCTL_VALUE: '0',
+      FAIL_V6: '1',
       TRACE: trace, STATE4: state4, STATE6: state6
     }
+    const first = spawnSync(bash, ['-c', 'PATH="$MOCK_BIN:$PATH"; export PATH; bash "$SCRIPT"'], { env, encoding: 'utf8' })
+    assert.equal(first.status, 0, first.stderr)
+    assert.match(first.stdout, /127\.0\.0\.1/)
+    env.FAIL_V6 = '0'
     for (let n = 0; n < 2; n += 1) {
       const result = spawnSync(bash, ['-c', 'PATH="$MOCK_BIN:$PATH"; export PATH; bash "$SCRIPT"'], { env, encoding: 'utf8' })
       assert.equal(result.status, 0, result.stderr)
@@ -95,15 +101,19 @@ test('repair adds missing IPv4 and IPv6 loopback addresses and stays idempotent'
     assert.equal(readFileSync(state6, 'utf8').trim().split('\n').length, 1)
     const calls = readFileSync(trace, 'utf8')
     assert.equal(calls.split('\n').filter((line) => line === '-4 address add 127.0.0.1/8 dev lo').length, 1)
-    assert.equal(calls.split('\n').filter((line) => line === '-6 address add ::1/128 dev lo').length, 1)
+    assert.equal(calls.split('\n').filter((line) => line === '-6 address add ::1/128 dev lo').length, 2)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('panel service requires the repair and uninstall removes only its helper', () => {
+test('panel service uses weak dependency and uninstall removes helper and legacy drop-ins', () => {
   const service = readText('deploy/clupanel.service')
+  const installer = readText('scripts/install.sh')
   const uninstall = readText('scripts/uninstall.sh')
-  assert.ok(service.includes('Requires=clupanel-loopback.service'))
-  assert.ok(service.includes('ExecStartPre=/usr/local/sbin/clupanel-fix-loopback'))
+  for (const text of [service, installer]) {
+    assert.ok(!/^Requires=clupanel-loopback\.service$/m.test(text))
+    assert.ok(text.includes('Wants=clupanel-loopback.service'))
+    assert.ok(text.includes('ExecStartPre=-/bin/sh /usr/local/sbin/clupanel-fix-loopback'))
+  }
   assert.ok(uninstall.includes('clupanel-loopback.service'))
   assert.ok(uninstall.includes('/usr/local/sbin/clupanel-fix-loopback'))
   assert.ok(uninstall.includes('20-clupanel-loopback.conf'))

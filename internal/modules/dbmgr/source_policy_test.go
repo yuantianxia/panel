@@ -79,3 +79,40 @@ func TestPostgresStartShellStartsDebianClusters(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopbackAndMysqlStartShellsAreSelfContained(t *testing.T) {
+	lb := loopbackRepairShell()
+	if strings.Contains(lb, "clupanel-fix-loopback") {
+		t.Fatalf("inline loopback repair must not depend on external helper: %s", lb)
+	}
+	cleanup := legacyLoopbackDropInsCleanupShell()
+	for _, want := range []string{"20-clupanel-loopback.conf", "clupanel-loopback\\.service", "daemon-reload"} {
+		if !strings.Contains(cleanup, want) {
+			t.Errorf("drop-in cleanup script missing %q: %s", want, cleanup)
+		}
+	}
+	start := mysqlServiceStartShell()
+	for _, want := range []string{"reset-failed", "systemctl restart", "未找到可启动的数据库服务单元", "/var/log/mysql/error.log", "tail -n 20"} {
+		if !strings.Contains(start, want) {
+			t.Errorf("mysql start script missing %q: %s", want, start)
+		}
+	}
+	for name, script := range map[string]string{"loopback": lb, "cleanup": cleanup, "start": start, "prep": dbPreInstallPrepShell()} {
+		cmd := exec.Command("sh", "-n", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s script does not parse: %v\n%s", name, err, out)
+		}
+	}
+}
+
+func TestServiceControlShellParses(t *testing.T) {
+	for name, script := range map[string]string{
+		"mysql-restart": serviceControlShell("restart", "mysql mariadb mysqld", false),
+		"pg-start":      serviceControlShell("start", "postgresql", true),
+	} {
+		cmd := exec.Command("sh", "-n", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s script does not parse: %v\n%s", name, err, out)
+		}
+	}
+}

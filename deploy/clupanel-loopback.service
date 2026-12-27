@@ -1,11 +1,11 @@
 [Unit]
 Description=Repair CluPanel local loopback addresses
 After=network.target
-Before=clupanel.service postgresql.service mysql.service mariadb.service mysqld.service docker.service
+Before=clupanel.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/clupanel-fix-loopback
+ExecStart=/bin/sh /usr/local/sbin/clupanel-fix-loopback
 
 [Install]
 WantedBy=multi-user.target

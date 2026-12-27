@@ -58,31 +58,18 @@ ensure_address() {
   fi
 }
 
-# Enable IPv6 only on lo if it was explicitly disabled there. The persistent
-# systemd repair unit reapplies this after boot-time sysctl configuration.
-ipv6_disabled=""
-if command -v sysctl >/dev/null 2>&1; then
-  ipv6_disabled=$(sysctl -n net.ipv6.conf.lo.disable_ipv6 2>/dev/null || true)
-elif [ -r /proc/sys/net/ipv6/conf/lo/disable_ipv6 ]; then
-  ipv6_disabled=$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6 2>/dev/null || true)
+ensure_address 4 127.0.0.1/8
+
+# IPv6 is optional (kernels booted with ipv6.disable=1 cannot add ::1).
+if [ "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6 2>/dev/null || echo 0)" = "1" ] && command -v sysctl >/dev/null 2>&1; then
+  sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null 2>&1 || true
 fi
-if [ "$ipv6_disabled" = "1" ]; then
-  if command -v sysctl >/dev/null 2>&1; then
-    sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null || {
-      echo "无法为 lo 启用 IPv6" >&2
-      exit 1
-    }
-  elif [ -w /proc/sys/net/ipv6/conf/lo/disable_ipv6 ]; then
-    printf '0\n' > /proc/sys/net/ipv6/conf/lo/disable_ipv6 || {
-      echo "无法为 lo 启用 IPv6" >&2
-      exit 1
-    }
-  else
-    echo "IPv6 在 lo 上被禁用且无法启用" >&2
-    exit 1
-  fi
+if ! has_address 6 ::1; then
+  "$IP_BIN" -6 address add ::1/128 dev lo >/dev/null 2>&1 || true
 fi
 
-ensure_address 4 127.0.0.1/8
-ensure_address 6 ::1/128
-echo "lo 已具备 127.0.0.1 和 ::1"
+if has_address 6 ::1; then
+  echo "lo 已具备 127.0.0.1 和 ::1"
+else
+  echo "lo 已具备 127.0.0.1（IPv6 ::1 不可用，已跳过）"
+fi

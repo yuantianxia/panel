@@ -288,7 +288,8 @@ fi
 
 # ---- 4.9 本机回环地址修复（数据库 TCP 与面板本地探测依赖）----
 LOOPBACK_FIX=/usr/local/sbin/clupanel-fix-loopback
-cat > "$LOOPBACK_FIX" <<'FIX_SCRIPT'
+LOOPBACK_FIX_TMP="${LOOPBACK_FIX}.tmp.$$"
+cat > "$LOOPBACK_FIX_TMP" <<'FIX_SCRIPT'
 #!/bin/sh
 # Restore Linux loopback addresses required by local database TCP clients.
 set -eu
@@ -349,77 +350,65 @@ ensure_address() {
   fi
 }
 
-# Enable IPv6 only on lo if it was explicitly disabled there. The persistent
-# systemd repair unit reapplies this after boot-time sysctl configuration.
-ipv6_disabled=""
-if command -v sysctl >/dev/null 2>&1; then
-  ipv6_disabled=$(sysctl -n net.ipv6.conf.lo.disable_ipv6 2>/dev/null || true)
-elif [ -r /proc/sys/net/ipv6/conf/lo/disable_ipv6 ]; then
-  ipv6_disabled=$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6 2>/dev/null || true)
+ensure_address 4 127.0.0.1/8
+
+# IPv6 is optional (kernels booted with ipv6.disable=1 cannot add ::1).
+if [ "$(cat /proc/sys/net/ipv6/conf/lo/disable_ipv6 2>/dev/null || echo 0)" = "1" ] && command -v sysctl >/dev/null 2>&1; then
+  sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null 2>&1 || true
 fi
-if [ "$ipv6_disabled" = "1" ]; then
-  if command -v sysctl >/dev/null 2>&1; then
-    sysctl -w net.ipv6.conf.lo.disable_ipv6=0 >/dev/null || {
-      echo "无法为 lo 启用 IPv6" >&2
-      exit 1
-    }
-  elif [ -w /proc/sys/net/ipv6/conf/lo/disable_ipv6 ]; then
-    printf '0\n' > /proc/sys/net/ipv6/conf/lo/disable_ipv6 || {
-      echo "无法为 lo 启用 IPv6" >&2
-      exit 1
-    }
-  else
-    echo "IPv6 在 lo 上被禁用且无法启用" >&2
-    exit 1
-  fi
+if ! has_address 6 ::1; then
+  "$IP_BIN" -6 address add ::1/128 dev lo >/dev/null 2>&1 || true
 fi
 
-ensure_address 4 127.0.0.1/8
-ensure_address 6 ::1/128
-echo "lo 已具备 127.0.0.1 和 ::1"
+if has_address 6 ::1; then
+  echo "lo 已具备 127.0.0.1 和 ::1"
+else
+  echo "lo 已具备 127.0.0.1（IPv6 ::1 不可用，已跳过）"
+fi
 FIX_SCRIPT
-chmod 0755 "$LOOPBACK_FIX"
-if [[ ! -s "$LOOPBACK_FIX" ]] || ! /bin/sh -n "$LOOPBACK_FIX"; then
+chmod 0755 "$LOOPBACK_FIX_TMP"
+if [[ ! -s "$LOOPBACK_FIX_TMP" ]] || ! /bin/sh -n "$LOOPBACK_FIX_TMP"; then
+  rm -f "$LOOPBACK_FIX_TMP"
   die "回环修复脚本写入失败或语法无效"
 fi
+mv -f "$LOOPBACK_FIX_TMP" "$LOOPBACK_FIX"
 
 cat > /etc/systemd/system/clupanel-loopback.service <<'UNIT'
 [Unit]
 Description=Repair CluPanel local loopback addresses
 After=network.target
-Before=clupanel.service postgresql.service mysql.service mariadb.service mysqld.service docker.service
+Before=clupanel.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/clupanel-fix-loopback
+ExecStart=/bin/sh /usr/local/sbin/clupanel-fix-loopback
 
 [Install]
 WantedBy=multi-user.target
 UNIT
 
+# 清理旧版本写入的数据库 drop-in：旧文件含 Requires=clupanel-loopback.service 与
+# ExecStartPre=，一旦 helper 为空/失败会连带阻断数据库服务启动。数据库服务不再依赖该 helper。
 for unit in postgresql@ mysql mariadb mysqld; do
-  mkdir -p "/etc/systemd/system/${unit}.service.d"
-  cat > "/etc/systemd/system/${unit}.service.d/20-clupanel-loopback.conf" <<'DB_UNIT'
-[Unit]
-Requires=clupanel-loopback.service
-After=clupanel-loopback.service
-
-[Service]
-ExecStartPre=/usr/local/sbin/clupanel-fix-loopback
-DB_UNIT
+  dropin="/etc/systemd/system/${unit}.service.d/20-clupanel-loopback.conf"
+  if [ -f "$dropin" ] && grep -q "clupanel-loopback\.service" "$dropin" 2>/dev/null; then
+    rm -f "$dropin"
+  fi
+  rmdir "/etc/systemd/system/${unit}.service.d" 2>/dev/null || true
 done
+systemctl reset-failed clupanel-loopback.service 2>/dev/null || true
 
 # ---- 5. systemd 服务 ----
 cat > "/etc/systemd/system/${SERVICE}.service" <<EOF
 [Unit]
 Description=云枢面板 (CluPanel) Linux Web Panel
-Requires=clupanel-loopback.service
+Wants=clupanel-loopback.service
 After=network.target clupanel-loopback.service
 
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR
-ExecStartPre=/usr/local/sbin/clupanel-fix-loopback
+ExecStartPre=-/bin/sh /usr/local/sbin/clupanel-fix-loopback
 ExecStart=$INSTALL_DIR/clupanel -c $INSTALL_DIR/config.yaml
 Restart=on-failure
 Environment=GOGC=50
@@ -432,7 +421,8 @@ User=root
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now clupanel-loopback.service
+systemctl enable clupanel-loopback.service >/dev/null 2>&1 || true
+systemctl start clupanel-loopback.service 2>/dev/null || true
 systemctl enable "$SERVICE" >/dev/null 2>&1 || true
 systemctl restart "$SERVICE"
 
