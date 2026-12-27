@@ -402,9 +402,8 @@ def test_check_ports_set_e():
                 raise AssertionError("%s %s 期望 rc=%s 含 %s，实得 rc=%s out=%r err=%r" % (fname, label, want_rc_eff, want_sub_eff, rc, out, err))
 
 
-def test_gitea_service():
-    # Gitea 要按 TCP 监听进程区分自己的端口和冲突端口，单独跑完整脚本中的函数。
-    proc = subprocess.run(["bash", ".ci/gitea_smoke.sh"], cwd=ROOT, timeout=30,
+def test_gitea(script):
+    proc = subprocess.run(["bash", ".ci/" + script], cwd=ROOT, timeout=30,
                           capture_output=True, text=True)
     if proc.returncode:
         raise AssertionError(proc.stdout + proc.stderr)
@@ -418,7 +417,8 @@ if __name__ == "__main__":
     check("pm_emit_info JSON 字段与特殊字符转义", test_emit_info_and_json_escape)
     check("系统用户创建兼容已存在同名组（gitea/gogs/forgejo/gitbucket/onedev）", test_sysuser_group_conflict)
     check("端口检查在 set -e 下端口空闲不误退（gogs/forgejo/iredmail/pmail）", test_check_ports_set_e)
-    check("Gitea 低端口授权、回收、端口冲突与双监听验证", test_gitea_service)
+    check("Gitea 低端口授权、回收、端口冲突与双监听验证", lambda: test_gitea("gitea_smoke.sh"))
+    check("Gitea 空库初始化、登录信息、重复安装与已有账户保护", lambda: test_gitea("gitea_admin_smoke.sh"))
     total = passed + len(failed)
     if failed:
         for name, err in failed:

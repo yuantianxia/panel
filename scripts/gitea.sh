@@ -881,6 +881,7 @@ GITEA_HOME='/var/lib/gitea'
 GITEA_CONF_DIR='/etc/gitea'
 GITEA_CONF='/etc/gitea/app.ini'
 GITEA_MARK='/var/lib/hanyuxin-gitea.installed'
+GITEA_INITIAL_FILE='/root/.clupanel-gitea-initial'
 GITEA_UNIT_NAME='gitea.service'
 GITEA_UNIT_DIR='/etc/systemd/system'
 
@@ -1232,8 +1233,110 @@ gitea_wait_ready() {
   done
 }
 
+# CLI 和只读查询都以服务用户运行，不能让数据库文件变成 root 所有。
+gitea_as_user() (
+  cd "$GITEA_HOME" || exit 1
+  local -a cmd=(env "HOME=$GITEA_HOME" "USER=$GITEA_USER" "GITEA_WORK_DIR=$GITEA_HOME" "$@")
+  if pm_has runuser; then
+    runuser -u "$GITEA_USER" -- "${cmd[@]}" 9>&-
+  else
+    local quoted
+    printf -v quoted '%q ' "${cmd[@]}"
+    su -s /bin/bash "$GITEA_USER" -c "$quoted" 9>&-
+  fi
+)
+
+gitea_cli() {
+  gitea_as_user "$GITEA_ROOT/gitea" --config "$GITEA_CONF" "$@"
+}
+
+# 只读面板生成的 SQLite 库，不读密码散列。查库失败绝不能当成空库。
+gitea_account_state() {
+  local db="$GITEA_HOME/data/gitea.db"
+  [[ ! -L $db ]] || return 1
+  if [[ ! -s $db ]]; then printf 'new\n'; return; fi
+  gitea_as_user python3 -I - "$db" <<'PYEOF'
+import sqlite3, sys
+from pathlib import Path
+db = sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True, timeout=15)
+if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user'").fetchone():
+    print('new')
+elif not db.execute('SELECT 1 FROM user LIMIT 1').fetchone():
+    print('occupied' if db.execute('SELECT 1 FROM repository LIMIT 1').fetchone() else 'empty')
+else:
+    admin = db.execute("""SELECT id, created_unix, name, must_change_password FROM user
+        WHERE is_admin=1 AND is_active=1 ORDER BY name='gitadmin' DESC, id LIMIT 1""").fetchone()
+    if admin and admin[2] == 'gitadmin' and admin[3]:
+        print('initial:%d:%d' % admin[:2])
+    else:
+        print('admin:' + admin[2] if admin else 'occupied')
+PYEOF
+}
+
+gitea_prepare_admin() {
+  set +x
+  GITEA_LOGIN_USER='' GITEA_LOGIN_PASS=''
+  local state line tmp pattern="^generated random password is '(.{36})'$"
+  local -a saved=()
+  if [[ $(gitea_ini_get "$GITEA_CONF" database DB_TYPE) != sqlite3 ||
+        $(gitea_ini_get "$GITEA_CONF" database PATH) != "$GITEA_HOME/data/gitea.db" ]]; then
+    pm_info '已配置自定义数据库，保留原有用户和口令'
+    return 0
+  fi
+  state=$(gitea_account_state) || pm_die '读取 Gitea 用户状态失败，请检查数据库及其权限'
+  # 旧版空实例可能已在公网监听。先停服再复查，避免与首个注册用户竞争。
+  if [[ $state == new || $state == empty ]] && pm_unit_active "$GITEA_UNIT_NAME"; then
+    pm_stop_unit "$GITEA_UNIT_NAME" || pm_die '无法暂停空实例，已取消管理员初始化'
+    state=$(gitea_account_state) || pm_die '停服后复查 Gitea 用户状态失败'
+  fi
+  if [[ $state == new ]]; then
+    pm_info '首次初始化 Gitea 数据库，慢盘可能需要数分钟'
+    gitea_cli migrate >"$WORK/migrate.log" 2>&1 || pm_die 'Gitea 初始化数据库失败，请检查 app.ini、磁盘空间和数据目录权限'
+    state=$(gitea_account_state) || pm_die '初始化后读取 Gitea 用户状态失败'
+  fi
+  case "$state" in
+    empty)
+      [[ ! -L $GITEA_INITIAL_FILE && ( ! -e $GITEA_INITIAL_FILE || -f $GITEA_INITIAL_FILE ) ]] || pm_die 'Gitea 初始凭据文件路径异常'
+      tmp=$(mktemp "$GITEA_INITIAL_FILE.XXXXXX") || pm_die '无法创建 Gitea 私有凭据文件'
+      # 由 CLI 内部生成密码，既不放进 argv，也不把 CLI 输出写到普通日志。
+      if ! gitea_cli admin user create --username gitadmin --email gitadmin@example.invalid --admin \
+          --random-password --random-password-length 36 --must-change-password=true >"$tmp" 2>&1; then
+        rm -f -- "$tmp"
+        pm_die 'Gitea 创建管理员失败，未输出凭据，请检查用户策略和数据库权限'
+      fi
+      while IFS= read -r line; do
+        if [[ $line =~ $pattern ]]; then GITEA_LOGIN_PASS=${BASH_REMATCH[1]}; break; fi
+      done < "$tmp"
+      state=$(gitea_account_state) || pm_die "无法核实新管理员，请检查私有文件 $tmp"
+      [[ $state =~ ^initial:[0-9]+:[0-9]+$ && -n $GITEA_LOGIN_PASS ]] || pm_die "无法确认管理员及初始凭据，请检查私有文件 $tmp"
+      GITEA_LOGIN_USER=gitadmin
+      printf '%s\n' "$GITEA_LOGIN_USER" "$GITEA_LOGIN_PASS" "${state#initial:}" > "$tmp"
+      mv -fT -- "$tmp" "$GITEA_INITIAL_FILE"
+      pm_info '已创建首个管理员，首次登录必须修改密码'
+      ;;
+    initial:*)
+      # 面板升级会覆盖登录信息。仅回传同一账号尚未改密的初始凭据。
+      GITEA_LOGIN_USER=gitadmin
+      if [[ -f $GITEA_INITIAL_FILE && ! -L $GITEA_INITIAL_FILE && $(stat -c '%u:%a' "$GITEA_INITIAL_FILE") == "$EUID:600" ]]; then
+        mapfile -t saved < "$GITEA_INITIAL_FILE"
+        if [[ ${#saved[@]} == 3 && ${saved[0]} == gitadmin && ${#saved[1]} == 36 && ${saved[2]} == "${state#initial:}" ]]; then
+          GITEA_LOGIN_PASS=${saved[1]}
+        fi
+      fi
+      ;;
+    admin:*) GITEA_LOGIN_USER=${state#admin:} ;;
+    occupied) pm_info '已有用户或仓库，不自动添加管理员' ;;
+    *) pm_die 'Gitea 用户状态异常，已取消管理员初始化' ;;
+  esac
+  if [[ -z $GITEA_LOGIN_PASS ]]; then pm_info '请使用已有账号登录，脚本不会重置或回显自设密码'; fi
+}
+
 gitea_emit_info() {
-  pm_emit_info "http://$DOMAIN:$HTTP_PORT/" '' '' "$HTTP_PORT,$SSH_LISTEN_PORT" 'gitea' "$GITEA_HOME"
+  pm_emit_info "http://$DOMAIN:$HTTP_PORT/" "$GITEA_LOGIN_USER" "$GITEA_LOGIN_PASS" "$HTTP_PORT,$SSH_LISTEN_PORT" 'gitea' "$GITEA_HOME"
+  if [[ -n $GITEA_LOGIN_PASS ]]; then
+    if [[ -n ${PANEL_INFO_FILE:-} ]]; then pm_info '初始账号和密码见软件商店「登录信息」'
+    else pm_info "初始账号和密码见 $GITEA_INITIAL_FILE（仅 root 可读）"; fi
+  fi
   echo "==> 访问地址: http://$DOMAIN:$HTTP_PORT/"
 }
 
@@ -1252,7 +1355,7 @@ main() {
   pm_is_root || pm_die '需要 root 权限执行（面板安装任务以 root 运行）'
   pm_require_os
   ARCH=$(gitea_arch)
-  pm_ensure_tools curl ca-certificates xz gzip tar sha256sum flock ss git useradd groupadd >/dev/null
+  pm_ensure_tools curl ca-certificates xz gzip tar sha256sum flock ss git python3 useradd groupadd >/dev/null
   pm_has_systemd || pm_die '当前环境未运行 systemd，无法托管 gitea.service'
 
   gitea_lock_and_tmp
@@ -1285,6 +1388,7 @@ main() {
   fi
 
   gitea_sync_bind_capability
+  gitea_prepare_admin
   gitea_selinux_firewall
   if (( fresh || GITEA_CONF_CHANGED || GITEA_BIND_CHANGED )); then
     systemctl enable "$GITEA_UNIT_NAME" >/dev/null
@@ -1298,7 +1402,6 @@ main() {
   if (( fresh )); then printf 'version=%s\n' "$GITEA_VERSION" > "$GITEA_MARK"; fi
   gitea_emit_info
   echo "==> 完成: Gitea $GITEA_VERSION 已安装并启动（SQLite 数据在 $GITEA_HOME，配置 $GITEA_CONF）"
-  if (( fresh )); then echo '==> 首次使用请立即注册首个账号（首个注册用户即管理员）'; fi
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

@@ -75,7 +75,7 @@ https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/catalog.json
 | iredmail | iRedMail 完整邮件套件（上游矩阵：Debian 12/13、Ubuntu 22.04/24.04 等、EL 9/10；装前强制环境检测） | mail_domain, admin_pass, webmail |
 | gitlab-ce | GitLab CE 代码托管（Debian/Ubuntu 与 EL 8-10 官方包源优先，其余系统 Docker 官方镜像 + systemd 托管兜底） | external_url |
 | gitbucket | GitBucket 轻量 Git 平台（war 包 + systemd，自动检测/安装 JDK 17+，适配多包管理器） | port, java_xmx |
-| gitea | Gitea 自托管 Git 服务（专用 git 用户，按端口授权，验证 HTTP 与内置 SSH，首次建库最长等待 10 分钟） | domain, http_port, ssh_port |
+| gitea | Gitea 自托管 Git 服务（空实例开放端口前创建 gitadmin，初始账密见「登录信息」，首次登录须改密。已有用户不改密，按端口授权并验证 HTTP 与内置 SSH） | domain, http_port, ssh_port |
 | gogs | Gogs 轻量自托管 Git 服务（官方多架构二进制 + 专用用户 + systemd） | domain, http_port |
 | forgejo | Forgejo 自托管 Git 服务（官方多架构二进制 + 分架构 SHA256 强校验 + 密钥保留幂等改写） | web_port, ssh_port, domain, admin_user, admin_pass |
 | onedev | OneDev 自托管 Git 服务（官方包 + sidecar 摘要校验，自动准备 JDK 17+，systemd 托管） | web_port, ssh_port, max_memory_percent |

@@ -277,13 +277,13 @@
     {
       "key": "gitea",
       "name": "Gitea 代码托管平台",
-      "desc": "Gitea 自托管 Git（SQLite 内嵌+内置 SSH），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64），自动装依赖并放行防火墙。",
+      "desc": "Gitea 自托管 Git（SQLite 内嵌+内置 SSH），支持 Debian/Ubuntu、RHEL 系、openEuler/麒麟、openSUSE、Arch（amd64/arm64）。空实例自动创建管理员，初始账密见「登录信息」，首次登录须改密。已有用户的实例保留原密码。",
       "kind": "script",
-      "version": "28.4.3",
+      "version": "28.4.4",
       "category": "开发工具",
       "icon": "🍵",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/gitea.sh",
-      "script_sha256": "50ce65ac4072f9cb0cb89b2d2bb54857a7e8181453324b074a0cd1d6f1bef78f",
+      "script_sha256": "53187995d0131675c982ba9ea3e0ebbfba56b3e3e3a7550af84999966ed343a2",
       "params": [
         {
           "key": "domain",
