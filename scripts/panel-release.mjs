@@ -4,6 +4,7 @@
 // stop the owning job and inspect remote state before an operator removes that ref.
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,10 +35,19 @@ const identity = {
 
 export function command(program, args, { cwd, env = {}, input, inherit = false } = {}) {
   return new Promise((accept, reject) => {
-    // REL-06：Windows 上 npm 是 npm.cmd——spawn 不解析 .cmd 扩展名（ENOENT），
-    // 显式补扩展名；stdout/stderr 聚合加 4MB 总量上限，子进程输出不再无界。
-    const resolved = process.platform === 'win32' && ['npm', 'npx', 'node'].includes(program) ? `${program}.cmd` : program;
-    const child = spawn(resolved, args, {
+    // Windows 上直接 spawn .cmd 会触发 EINVAL。npm 的批处理 shim 最终会
+    // 调用同目录 Node 运行 npm-cli.js，门禁直接执行该 JS 入口，避免 shell 拼接。
+    let resolved = program, resolvedArgs = args;
+    if (process.platform === 'win32' && ['npm', 'npx'].includes(program)) {
+      const cli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', program === 'npm' ? 'npm-cli.js' : 'npx-cli.js');
+      if (!existsSync(cli)) return reject(new Error('Windows ' + program + ' CLI not found beside ' + process.execPath));
+      resolved = process.execPath;
+      resolvedArgs = [cli, ...args];
+    } else if (process.platform === 'win32' && program === 'node') {
+      resolved = process.execPath;
+    }
+    // stdout/stderr aggregation has a 4 MB total limit.
+    const child = spawn(resolved, resolvedArgs, {
       cwd, env: { ...process.env, ...env },
       stdio: ['pipe', inherit ? 'inherit' : 'pipe', inherit ? 'inherit' : 'pipe'],
     });
