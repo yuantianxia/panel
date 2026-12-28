@@ -652,6 +652,26 @@ func TestComposeParamAndImageNormalization(t *testing.T) {
 	if got := normalizeComposeImages("image: gitea/act-runner:latest"); !strings.Contains(got, "gitea/act_runner:latest") {
 		t.Fatalf("image normalization failed: %s", got)
 	}
+	imageFixCases := []struct{ in, want string }{
+		{"    image: ghcr.io/corentin-th/it-tools:latest", "    image: ghcr.io/corentinth/it-tools:latest"},
+		{"    image: ghcr.io/umami-software/umami:postgresql", "    image: ghcr.io/umami-software/umami:postgresql-latest"},
+		{"    image: kareadita/kavita:latest", "    image: jvmilazz0/kavita:latest"},
+		{"    image: hedgedoc/hedgedoc:latest", "    image: quay.io/hedgedoc/hedgedoc:latest"},
+		{"    image: sftpgo/sftpgo-alpine:latest", "    image: drakkan/sftpgo:alpine"},
+		{"    image: \"gchq/cyberchef:latest\"\n    ports:\n      - \"{{port}}:80\"", "    image: \"ghcr.io/gchq/cyberchef:latest\"\n    ports:\n      - \"{{port}}:8080\""},
+		{"    image: ghcr.io/librespeed/librespeed:latest\n    ports:\n      - \"{{port}}:80\"", "    image: ghcr.io/librespeed/speedtest:latest\n    ports:\n      - \"{{port}}:8080\""},
+		{"    image: ghcr.io/umami-software/umami:postgresql-latest", "    image: ghcr.io/umami-software/umami:postgresql-latest"},
+		{"    image: quay.io/hedgedoc/hedgedoc:latest\n    ports:\n      - \"{{port}}:3000\"", "    image: quay.io/hedgedoc/hedgedoc:latest\n    ports:\n      - \"{{port}}:3000\""},
+	}
+	for _, tc := range imageFixCases {
+		got := normalizeComposeImages(tc.in)
+		if got != tc.want {
+			t.Fatalf("image normalization got %q, want %q", got, tc.want)
+		}
+		if again := normalizeComposeImages(got); again != got {
+			t.Fatalf("image normalization not idempotent: %q -> %q", got, again)
+		}
+	}
 	params := []Param{
 		{Key: "port", Label: "端口", Def: "3000", Required: true},
 		{Key: "token", Label: "注册令牌", Required: true},
@@ -662,6 +682,30 @@ func TestComposeParamAndImageNormalization(t *testing.T) {
 	p, err := normalizeComposeParams(params, map[string]string{"token": "abc"})
 	if err != nil || p["port"] != "3000" {
 		t.Fatalf("default fill failed: %v %v", p, err)
+	}
+}
+
+func TestMysqlArch5xVersionsMatchPublishedSchema2Tags(t *testing.T) {
+	mysqlArchCache.mu.Lock()
+	mysqlArchCache.versions = nil
+	mysqlArchCache.mu.Unlock()
+	got := mysqlArch5xVersions()
+	if len(got) != 66 {
+		t.Fatalf("expected 66 pullable 5.x tags, got %d", len(got))
+	}
+	seen := map[string]bool{}
+	for _, v := range got {
+		seen[v.Version] = true
+	}
+	for _, ok := range []string{"5.7.13", "5.7.44", "5.6.31", "5.6.51", "5.5.50", "5.5.62"} {
+		if !seen[ok] {
+			t.Fatalf("missing expected tag %s", ok)
+		}
+	}
+	for _, bad := range []string{"5.7.9", "5.7.12", "5.6.5", "5.6.17", "5.6.30", "5.5.8", "5.5.49"} {
+		if seen[bad] {
+			t.Fatalf("unpullable tag %s should not be listed", bad)
+		}
 	}
 }
 

@@ -22,9 +22,59 @@ var composeHealthPollInterval = 4 * time.Second
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 var imageDeniedRe = regexp.MustCompile(`pull access denied for ([^\s,]+)`)
 
-// normalizeComposeImages 修正历史远程清单缓存中的已知镜像名笔误（源刷新前也能装对）。
+var composeImageFixes = map[string]string{
+	"gitea/act-runner":                        "gitea/act_runner",
+	"gitea/act-runner:latest":                 "gitea/act_runner:latest",
+	"ghcr.io/corentin-th/it-tools:latest":     "ghcr.io/corentinth/it-tools:latest",
+	"ghcr.io/librespeed/librespeed:latest":    "ghcr.io/librespeed/speedtest:latest",
+	"ghcr.io/umami-software/umami:postgresql": "ghcr.io/umami-software/umami:postgresql-latest",
+	"kareadita/kavita:latest":                 "jvmilazz0/kavita:latest",
+	"hedgedoc/hedgedoc:latest":                "quay.io/hedgedoc/hedgedoc:latest",
+	"gchq/cyberchef:latest":                   "ghcr.io/gchq/cyberchef:latest",
+	"sftpgo/sftpgo-alpine:latest":             "drakkan/sftpgo:alpine",
+}
+
+var (
+	composeImageLineRe = regexp.MustCompile(`^(\s*image:\s*)("[^"]+"|'[^']+'|\S+)(.*)$`)
+	composePort80Re    = regexp.MustCompile(`^(\s*-\s*["']?[^\s"']+:80)(["']?\s*)$`)
+)
+
+// normalizeComposeImages 修正历史远程清单缓存中的已知镜像名笔误（源刷新前也能装对），幂等。
 func normalizeComposeImages(content string) string {
-	return strings.ReplaceAll(content, "gitea/act-runner", "gitea/act_runner")
+	if !strings.Contains(content, "image:") {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		m := composeImageLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		rawRef := m[2]
+		ref := strings.Trim(rawRef, `"'`)
+		fixed, ok := composeImageFixes[ref]
+		if !ok {
+			continue
+		}
+		quote := rawRef[:1]
+		if quote != `"` && quote != `'` {
+			quote = ""
+		}
+		lines[i] = m[1] + quote + fixed + quote + m[3]
+
+		// LibreSpeed 与 CyberChef 官方镜像容器内监听 8080，旧缓存模板映射的是 80。
+		if strings.HasPrefix(fixed, "ghcr.io/librespeed/speedtest:") || strings.HasPrefix(fixed, "ghcr.io/gchq/cyberchef:") {
+			for j := i + 1; j < len(lines) && j <= i+6; j++ {
+				if composeImageLineRe.MatchString(lines[j]) {
+					break
+				}
+				if pm := composePort80Re.FindStringSubmatch(lines[j]); pm != nil {
+					lines[j] = pm[1][:len(pm[1])-3] + ":8080" + pm[2]
+				}
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // normalizeComposeParams 补齐声明默认值并校验必填项与下拉选项，在拉镜像前拦截空 token/空密码。

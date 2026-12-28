@@ -4374,9 +4374,10 @@ var mysqlArchCache struct {
 	at       time.Time
 }
 
-// mysqlArch5xVersions MySQL 5.x 全部 GA 小版本（5.7.9~44 / 5.6.5~51 / 5.5.8~62，连续序列）。
-// 5.5/5.6/5.7 已 EOL，版本集合为封闭事实，代码生成无需远端拉取（归档页有 WAF 不可程序化访问）。
-// 安装走 Docker 官方镜像 mysql:<ver>（全部 GA 小版本均有对应 tag，docker pull 走面板配置的加速源）。缓存 6 小时。
+// mysqlArch5xVersions MySQL 5.x 在 Docker Hub 官方仓库存在且为 schema2 manifest（现代 Docker 可拉取）的小版本：
+// 5.7.13~44 / 5.6.31~51 / 5.5.50~62（5.5/5.6 更早 tag 为连续断档缺失或 schema1 旧格式，Docker Hub 标签列表实测）。
+// 5.5/5.6/5.7 已 EOL，tag 集合为封闭事实，代码生成无需远端拉取。
+// 安装走 Docker 官方镜像 mysql:<ver>（docker pull 走面板配置的加速源）。缓存 6 小时。
 func mysqlArch5xVersions() []AppVersion {
 	mysqlArchCache.mu.Lock()
 	defer mysqlArchCache.mu.Unlock()
@@ -4384,7 +4385,7 @@ func mysqlArch5xVersions() []AppVersion {
 		return mysqlArchCache.versions
 	}
 	out := []AppVersion{}
-	for _, line := range []struct{ maj, min, max int }{{7, 9, 44}, {6, 5, 51}, {5, 8, 62}} {
+	for _, line := range []struct{ maj, min, max int }{{7, 13, 44}, {6, 31, 51}, {5, 50, 62}} {
 		for v := line.max; v >= line.min; v-- {
 			out = append(out, AppVersion{
 				Version: fmt.Sprintf("5.%d.%d", line.maj, v),
