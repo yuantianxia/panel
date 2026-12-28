@@ -1640,7 +1640,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  db:\n    image: postgres:15-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=umami\n      - POSTGRES_USER=umami\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - umami_db:/var/lib/postgresql/data\n  umami:\n    image: ghcr.io/umami-software/umami:postgresql\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - DATABASE_URL=postgresql://umami:{{db_pass}}@db:5432/umami\n      - APP_SECRET={{app_secret}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\n    init: true\nvolumes:\n  umami_db:\n"
+      "compose": "services:\n  db:\n    image: postgres:15-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=umami\n      - POSTGRES_USER=umami\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - umami_db:/var/lib/postgresql/data\n  umami:\n    image: ghcr.io/umami-software/umami:postgresql-latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - DATABASE_URL=postgresql://umami:{{db_pass}}@db:5432/umami\n      - APP_SECRET={{app_secret}}\n      - TZ=Asia/Shanghai\n    depends_on:\n      - db\n    init: true\nvolumes:\n  umami_db:\n"
     },
     {
       "key": "stirling-pdf",
@@ -1676,7 +1676,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  it-tools:\n    image: ghcr.io/corentin-th/it-tools:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
+      "compose": "services:\n  it-tools:\n    image: ghcr.io/corentinth/it-tools:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
     },
     {
       "key": "qdrant",
@@ -1811,7 +1811,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  librespeed:\n    image: ghcr.io/librespeed/librespeed:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n    environment:\n      - TZ=Asia/Shanghai\n"
+      "compose": "services:\n  librespeed:\n    image: ghcr.io/librespeed/speedtest:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n    environment:\n      - TZ=Asia/Shanghai\n"
     },
     {
       "key": "home-assistant",
@@ -2224,7 +2224,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  kavita:\n    image: kareadita/kavita:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/kavita/config\n"
+      "compose": "services:\n  kavita:\n    image: jvmilazz0/kavita:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:5000\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/kavita/config\n"
     },
     {
       "key": "audiobookshelf",
@@ -2350,7 +2350,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=hedgedoc\n      - POSTGRES_USER=hedgedoc\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - hedge_db:/var/lib/postgresql/data\n  hedgedoc:\n    image: hedgedoc/hedgedoc:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - CMD_DB_URL=postgres://hedgedoc:{{db_pass}}@db:5432/hedgedoc?sslmode=disable\n      - CMD_DOMAIN={{domain}}\n      - CMD_PORT=3000\n      - CMD_URL_ADDPORT=true\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./uploads:/hedgedoc/public/uploads\n    depends_on:\n      - db\nvolumes:\n  hedge_db:\n"
+      "compose": "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      - POSTGRES_DB=hedgedoc\n      - POSTGRES_USER=hedgedoc\n      - POSTGRES_PASSWORD={{db_pass}}\n    volumes:\n      - hedge_db:/var/lib/postgresql/data\n  hedgedoc:\n    image: quay.io/hedgedoc/hedgedoc:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:3000\"\n    environment:\n      - CMD_DB_URL=postgres://hedgedoc:{{db_pass}}@db:5432/hedgedoc?sslmode=disable\n      - CMD_DOMAIN={{domain}}\n      - CMD_PORT=3000\n      - CMD_URL_ADDPORT=true\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./uploads:/hedgedoc/public/uploads\n    depends_on:\n      - db\nvolumes:\n  hedge_db:\n"
     },
     {
       "key": "vikunja",
@@ -2547,7 +2547,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  sftpgo:\n    image: sftpgo/sftpgo-alpine:latest\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:8080\"\n      - \"{{sftp_port}}:2022\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/srv/sftpgo\n"
+      "compose": "services:\n  sftpgo:\n    image: drakkan/sftpgo:alpine\n    restart: unless-stopped\n    ports:\n      - \"{{web_port}}:8080\"\n      - \"{{sftp_port}}:2022\"\n    environment:\n      - TZ=Asia/Shanghai\n    volumes:\n      - ./data:/srv/sftpgo\n"
     },
     {
       "key": "drawio",
@@ -3033,7 +3033,7 @@
           "required": true
         }
       ],
-      "compose": "services:\n  cyberchef:\n    image: gchq/cyberchef:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:80\"\n"
+      "compose": "services:\n  cyberchef:\n    image: ghcr.io/gchq/cyberchef:latest\n    restart: unless-stopped\n    ports:\n      - \"{{port}}:8080\"\n"
     },
     {
       "key": "immich",
