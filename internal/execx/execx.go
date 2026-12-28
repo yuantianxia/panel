@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -81,12 +83,46 @@ func maskSecretToken(m string) string {
 // RunContext 执行单个命令，返回合并输出、退出码与错误；ctx 控制超时/取消。
 // 输出经有限写入器（64KB 上限）；超时按进程组整组终止（含派生子进程）。
 func RunContext(ctx context.Context, caller string, name string, args ...string) (string, int, error) {
-	return runContext(ctx, caller, name, args, "")
+	return runContext(ctx, caller, name, args, "", nil)
 }
 
-// runContext 内部执行核心：stdin 非空时经管道传入（口令等敏感数据不进命令行参数、
-// 不落命令行日志；输出日志本身仍走 maskCmdline 脱敏）。
-func runContext(ctx context.Context, caller, name string, args []string, stdin string) (string, int, error) {
+// lineMaskWriter 按行脱敏后转发给实时日志订阅方；带锁以兼容并发写入。
+type lineMaskWriter struct {
+	mu  sync.Mutex
+	dst io.Writer
+	buf []byte
+}
+
+func (w *lineMaskWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			if len(w.buf) > 64*1024 {
+				_, _ = io.WriteString(w.dst, maskCmdline(string(w.buf[:64*1024]))+"\n")
+				w.buf = w.buf[64*1024:]
+			}
+			break
+		}
+		line := strings.TrimSuffix(string(w.buf[:i]), "\r")
+		w.buf = w.buf[i+1:]
+		_, _ = io.WriteString(w.dst, maskCmdline(line)+"\n")
+	}
+	return len(p), nil
+}
+
+func (w *lineMaskWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		_, _ = io.WriteString(w.dst, maskCmdline(string(w.buf)))
+		w.buf = nil
+	}
+}
+
+func runContext(ctx context.Context, caller, name string, args []string, stdin string, extra io.Writer) (string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	setPgid(cmd) // 平台相关：unix 以独立进程组启动，超时时整组终止
 	cmd.WaitDelay = 5 * time.Second
@@ -94,8 +130,17 @@ func runContext(ctx context.Context, caller, name string, args []string, stdin s
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	var w limitedWriter
-	cmd.Stdout = &w
-	cmd.Stderr = &w
+	if extra != nil {
+		lw := &lineMaskWriter{dst: extra}
+		defer lw.Flush()
+		// MultiWriter 返回指针类型，Stdout/Stderr 共用同一接口值保证 exec 单 goroutine 写
+		mw := io.MultiWriter(&w, lw)
+		cmd.Stdout = mw
+		cmd.Stderr = mw
+	} else {
+		cmd.Stdout = &w
+		cmd.Stderr = &w
+	}
 
 	err := cmd.Run()
 	code := 0
@@ -173,7 +218,7 @@ func RunStdin(caller string, timeout time.Duration, stdin string, name string, a
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return runContext(ctx, caller, name, args, stdin)
+	return runContext(ctx, caller, name, args, stdin, nil)
 }
 
 // RunShell 带超时的 shell 执行。
@@ -184,4 +229,17 @@ func RunShell(caller string, timeout time.Duration, script string) (string, int,
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return RunShellContext(ctx, caller, script)
+}
+
+// RunShellWithWriter 同 RunShell，同时将按行脱敏后的实时输出额外写入 extra。
+func RunShellWithWriter(caller string, timeout time.Duration, script string, extra io.Writer) (string, int, error) {
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if runtime.GOOS == "windows" {
+		return runContext(ctx, caller, "cmd", []string{"/c", script}, "", extra)
+	}
+	return runContext(ctx, caller, "/bin/bash", []string{"-c", script}, "", extra)
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -165,6 +166,95 @@ func TestInstallProgress(t *testing.T) {
 		if result.Code != 0 || result.Data != nil {
 			t.Fatalf("expired/missing task: %s", w.Body.String())
 		}
+	}
+}
+
+func TestUpgradeScriptProgressLog(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	db, err := core.OpenDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&AppInst{}); err != nil {
+		t.Fatal(err)
+	}
+	m := &Module{db: db, dataDir: dir}
+	pkgDir := m.scriptPkgDir("demo-custom")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"title":"demo","params":[{"key":"password","def":"myparampass"}]}`
+	if err := os.WriteFile(filepath.Join(pkgDir, "meta.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(pkgDir, "install.sh")
+	writeScript := func(content string) {
+		if err := os.WriteFile(scriptPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeScript("echo 'upgrading step one'\necho 'PANEL_INFO_PASS=supersecret123'\necho 'pwd=myparampass'\necho 'PANEL_INFO_URL=http://127.0.0.1:12345'\n")
+	row := AppInst{Name: "demo-inst", AppKey: "custom:demo-custom", Kind: "script", Version: "1.0.0", Params: `{"password":"myparampass"}`}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.POST("/apps/:id/upgrade", m.upgrade)
+	r.GET("/apps/install-progress/:token", m.installProgressInfo)
+
+	call := func(token string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/apps/1/upgrade", strings.NewReader(`{"version":"current","progress_id":"`+token+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		var resp struct {
+			Code int `json:"code"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Code
+	}
+	readProg := func(token string) installProgress {
+		v, ok := m.installations.Load(token)
+		if !ok {
+			t.Fatal("progress missing")
+		}
+		return v.(installProgress)
+	}
+
+	tokOK := strings.Repeat("1", 32)
+	if code := call(tokOK); code != 0 {
+		t.Fatalf("expected success code 0, got %d", code)
+	}
+	p := readProg(tokOK)
+	if p.Status != "succeeded" || p.Progress != 100 {
+		t.Fatalf("unexpected final progress: %+v", p)
+	}
+	if !strings.Contains(p.Log, "upgrading step one") || !strings.Contains(p.Log, "[REDACTED]") {
+		t.Fatalf("expected live script output with redaction, got:\n%s", p.Log)
+	}
+	if strings.Contains(p.Log, "PANEL_INFO_") || strings.Contains(p.Log, "myparampass") || strings.Contains(p.Log, "supersecret123") {
+		t.Fatalf("sensitive output leaked into progress log:\n%s", p.Log)
+	}
+
+	writeScript("echo 'about to fail'\necho 'secret is myparampass'\nexit 3\n")
+	tokFail := strings.Repeat("2", 32)
+	if code := call(tokFail); code == 0 {
+		t.Fatal("expected failing script to return non-zero code")
+	}
+	pf := readProg(tokFail)
+	if pf.Status != "failed" {
+		t.Fatalf("expected failed status, got %+v", pf)
+	}
+	if !strings.Contains(pf.Log, "about to fail") || !strings.Contains(pf.Log, "脚本执行失败") || strings.Contains(pf.Log, "myparampass") {
+		t.Fatalf("failure log incomplete or leaked secret:\n%s", pf.Log)
 	}
 }
 

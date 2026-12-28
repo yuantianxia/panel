@@ -1548,8 +1548,135 @@ type installProgress struct {
 	Progress  int    `json:"progress"`
 	Stage     string `json:"stage"`
 	Status    string `json:"status"`
+	Log       string `json:"log"`
 	updatedAt time.Time
 }
+
+const maxProgressLogBytes = 128 * 1024
+
+// progressTracker 并发安全地维护安装/升级进度与尾部日志，供前端弹窗轮询。
+type progressTracker struct {
+	m     *Module
+	token string
+	mu    sync.Mutex
+	p     installProgress
+	logB  []byte
+}
+
+func newProgressTracker(m *Module, token string) *progressTracker {
+	return &progressTracker{
+		m: m, token: token,
+		p: installProgress{Stage: "准备任务", Status: "running", updatedAt: time.Now()},
+	}
+}
+
+func (t *progressTracker) appendLocked(text string) {
+	t.logB = append(t.logB, text...)
+	if excess := len(t.logB) - maxProgressLogBytes; excess > 0 {
+		copy(t.logB, t.logB[excess:])
+		t.logB = t.logB[:maxProgressLogBytes]
+	}
+	t.p.Log = string(t.logB)
+}
+
+func (t *progressTracker) storeLocked() {
+	t.p.updatedAt = time.Now()
+	if t.token != "" {
+		if cur, ok := t.m.installations.Load(t.token); ok && cur.(installProgress).Status != "running" {
+			// 已进入终态后只允许 finish 覆盖（避免迟到的日志把状态写回 running）
+			return
+		}
+		t.m.installations.Store(t.token, t.p)
+	}
+}
+
+func (t *progressTracker) storeFinalLocked() {
+	t.p.updatedAt = time.Now()
+	if t.token != "" {
+		t.m.installations.Store(t.token, t.p)
+	}
+}
+
+// report 更新阶段/百分比；detail 非空时追加带时间戳的阶段日志。value<0 表示保持当前百分比。
+func (t *progressTracker) report(value int, stage, detail string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if value >= 0 {
+		t.p.Progress = value
+	}
+	if stage != "" {
+		t.p.Stage = stage
+	}
+	if detail != "" {
+		t.appendLocked("[" + time.Now().Format("15:04:05") + "] " + detail + "\n")
+	}
+	t.storeLocked()
+}
+
+// appendLog 仅追加实时命令输出，不改变阶段与进度。
+func (t *progressTracker) appendLog(text string) {
+	if t == nil || text == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.appendLocked(text)
+	t.storeLocked()
+}
+
+func (t *progressTracker) finish(ok bool, stage, detail string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.p.Status != "running" {
+		return
+	}
+	if ok {
+		t.p.Status = "succeeded"
+		t.p.Progress = 100
+	} else {
+		t.p.Status = "failed"
+	}
+	if stage != "" {
+		t.p.Stage = stage
+	}
+	if detail != "" {
+		t.appendLocked("[" + time.Now().Format("15:04:05") + "] " + detail + "\n")
+	}
+	t.storeFinalLocked()
+}
+
+func (t *progressTracker) isRunning() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.p.Status == "running"
+}
+
+func (m *Module) registerProgress(token string, initial installProgress) bool {
+	if token == "" {
+		return true
+	}
+	m.installations.Range(func(key, value any) bool {
+		if time.Since(value.(installProgress).updatedAt) > time.Hour {
+			m.installations.Delete(key)
+		}
+		return true
+	})
+	_, loaded := m.installations.LoadOrStore(token, initial)
+	return !loaded
+}
+
+type progressLogWriter func([]byte) (int, error)
+
+func (f progressLogWriter) Write(p []byte) (int, error) { return f(p) }
 
 func (m *Module) installProgressInfo(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -2426,7 +2553,7 @@ func (m *Module) install(c *gin.Context) {
 	} else if tpl.Kind == "package" {
 		// 系统包统一走系统镜像源（apt/dnf 当前源）；版本可从系统源内选择 pin 安装（srcID 不再参与）
 		report(20, "更新软件源并安装系统包")
-		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, req.Mirror, p)
+		s, pkgs, unit, err := m.installPackage(tpl, req.Name, req.Version, req.Mirror, p, nil)
 		if err != nil {
 			core.Err(c, 500, err.Error())
 			return
@@ -3012,16 +3139,19 @@ func rollbackBinary(binPath, stage string, hadBin bool) {
 // 与旧单元备份 → 候选原子就位 → 模板配置仅补缺失（用户自定义不覆盖）→
 // 新单元落盘 → 重启并确认 active → 落库版本。健康确认或落库失败时恢复
 // 旧二进制/单元并重启旧版本；旧版本不可恢复时错误信息如实说明。
-func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string]string, srcID string) (string, error) {
+func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string]string, srcID string, tracker *progressTracker) (string, error) {
+	note := tracker.report
 	if runtime.GOOS != "linux" {
 		return "", fmt.Errorf("原生应用升级仅支持在 Linux 服务器上执行")
 	}
 	spec := tpl.Native
 	arch := runtime.GOARCH
+	note(8, "解析目标版本与下载源", "目标版本: "+version+"，架构: "+arch)
 	ra, rerr := m.resolveNativeArtifact(tpl, version, arch, p, srcID)
 	if rerr != nil {
 		return "", rerr
 	}
+	note(15, "制品来源已解析", "下载源: "+ra.Note)
 	dir, _ := filepath.Abs(m.nativeDir(name))
 	binPath := filepath.Join(dir, spec.Binary)
 
@@ -3035,9 +3165,11 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 
 	// 1. 候选制品：下载、校验、解压到暂存区；此阶段失败不影响线上任何文件。
 	local := filepath.Join(stage, "download.tmp")
+	note(22, "下载候选版本并校验 sha256", "URL: "+ra.Primary)
 	if err := downloadNativeArtifact(ra, local, tpl.Key, arch); err != nil {
 		return "", err
 	}
+	note(42, "候选制品下载完成", "开始解压并检查候选文件")
 	alias := arch
 	if spec.ArchAlias != nil {
 		if a := spec.ArchAlias[arch]; a != "" {
@@ -3079,6 +3211,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 
 	// 2. 工具类：无服务健康检查，候选原子替换 + 软链原子切换，落库失败回滚。
 	if spec.Tool {
+		note(60, "原子替换工具二进制与软链", filepath.Join("/usr/local/bin", spec.Binary))
 		link := filepath.Join("/usr/local/bin", spec.Binary)
 		if hadBin {
 			if err := os.Rename(binPath, filepath.Join(stage, "old-binary")); err != nil {
@@ -3110,6 +3243,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 	// 3. 服务类发布。
 	unitName := m.unitName(name)
 	unitPath := filepath.Join("/etc/systemd/system", unitName+".service")
+	note(55, "停止旧版本服务", unitName)
 	if _, _, err := execx.Run("appstore", 60*time.Second, "systemctl", "stop", unitName); err != nil {
 		return "", fmt.Errorf("停止旧服务失败，升级中止（旧版本未受影响）: %w", err)
 	}
@@ -3125,6 +3259,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 		_, _, _ = execx.Run("appstore", 60*time.Second, "systemctl", "restart", unitName)
 	}
 
+	note(65, "发布候选二进制并更新配置（保留用户自定义配置）", binPath)
 	publishErr := func() error {
 		if hadBin {
 			if err := os.Rename(binPath, filepath.Join(stage, "old-binary")); err != nil {
@@ -3153,6 +3288,7 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 		if _, _, err := execx.Run("appstore", 30*time.Second, "systemctl", "daemon-reload"); err != nil {
 			return fmt.Errorf("daemon-reload 失败: %w", err)
 		}
+		note(76, "启动新版本服务并等待健康确认", unitName)
 		if out, code, err := execx.Run("appstore", 60*time.Second, "systemctl", "enable", "--now", unitName); err != nil {
 			return fmt.Errorf("服务启动失败(exit %d): %s", code, tailOf(out))
 		}
@@ -3165,12 +3301,14 @@ func (m *Module) upgradeNative(tpl *Template, name, version string, p map[string
 		return nil
 	}()
 	if publishErr != nil {
+		note(85, "升级未完成，正在回滚旧版本并重启", publishErr.Error())
 		restore()
 		return "", fmt.Errorf("升级未完成，已恢复旧版本并重启: %w", publishErr)
 	}
 
 	// 4. 新进程健康确认通过才提交版本；落库失败同样回滚（记录与实际一致）。
 	if err := m.db.Model(&AppInst{}).Where("name = ?", name).Update("version", version).Error; err != nil {
+		note(90, "版本记录写入失败，正在回滚", err.Error())
 		restore()
 		return "", fmt.Errorf("新版本已健康但实例记录写入失败，已回滚旧版本: %w", err)
 	}
@@ -3343,58 +3481,83 @@ func (m *Module) logs(c *gin.Context) {
 // 后才提交版本，失败恢复旧版本与用户配置）；package 经仓库安装指定版本；
 // compose 应用提示用编排编辑改镜像版本。
 func (m *Module) upgrade(c *gin.Context) {
-	// RUN-05 实例级互斥：升级与卸载/重装/备份/数据部署串行，避免升级途中
-	// 目录被删或二进制被并发覆盖。
-	appDataMu.Lock()
-	defer appDataMu.Unlock()
-	id, _ := strconv.Atoi(c.Param("id"))
-	var row AppInst
-	if err := m.db.First(&row, id).Error; err != nil {
-		core.Err(c, 404, "实例不存在")
-		return
-	}
 	var req struct {
-		Version string `json:"version"`
-		Mirror  string `json:"mirror"`
+		Version    string `json:"version"`
+		Mirror     string `json:"mirror"`
+		ProgressID string `json:"progress_id" binding:"omitempty,len=32,hexadecimal"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
+	tracker := newProgressTracker(m, req.ProgressID)
+	if req.ProgressID != "" {
+		tracker.p.Stage = "排队等待升级任务锁"
+		tracker.p.Progress = 2
+		if !m.registerProgress(req.ProgressID, tracker.p) {
+			core.Err(c, 400, "升级任务标识重复")
+			return
+		}
+	}
+	fail := func(code int, msg string) {
+		tracker.finish(false, "升级失败", msg)
+		core.Err(c, code, msg)
+	}
+	defer func() {
+		if tracker.isRunning() {
+			tracker.finish(false, "升级中断", "升级请求异常中断")
+		}
+	}()
+
+	// RUN-05 实例级互斥：升级与卸载/重装/备份/数据部署串行，避免升级途中
+	// 目录被删或二进制被并发覆盖。
+	appDataMu.Lock()
+	defer appDataMu.Unlock()
+
+	id, _ := strconv.Atoi(c.Param("id"))
+	var row AppInst
+	if err := m.db.First(&row, id).Error; err != nil {
+		fail(404, "实例不存在")
+		return
+	}
 	if req.Version == "" {
-		core.Err(c, 400, "请选择目标版本")
+		fail(400, "请选择目标版本")
 		return
 	}
 	tpl := m.findTemplate(row.AppKey)
 	if tpl == nil {
-		core.Err(c, 404, "模板不存在（远程源模板可能已下架）")
+		fail(404, "模板不存在（远程源模板可能已下架）")
 		return
 	}
+	tracker.report(8, "准备升级 "+row.Name+"（"+row.Kind+"）", fmt.Sprintf("实例 %s 目标版本 %s（当前 %s）", row.Name, req.Version, row.Version))
 	p := map[string]string{}
 	_ = json.Unmarshal([]byte(row.Params), &p)
 	if row.Kind == "package" {
-		if _, _, _, err := m.installPackage(tpl, row.Name, req.Version, req.Mirror, p); err != nil {
-			core.Err(c, 500, err.Error())
+		if _, _, _, err := m.installPackage(tpl, row.Name, req.Version, req.Mirror, p, tracker); err != nil {
+			fail(500, err.Error())
 			return
 		}
 	} else if row.Kind == "native" {
 		// 版本落库在 upgradeNative 的健康确认与恢复点内完成。
-		if _, err := m.upgradeNative(tpl, row.Name, req.Version, p, req.Mirror); err != nil {
-			core.Err(c, 500, err.Error())
+		if _, err := m.upgradeNative(tpl, row.Name, req.Version, p, req.Mirror, tracker); err != nil {
+			fail(500, err.Error())
 			return
 		}
 	} else if row.Kind == "script" {
 		// 脚本应用幂等，升级 = 用当前源的新快照字节就地重跑（参数取已存值）。
 		up, ok := m.scriptUpgradeTemplate(row, tpl, req.Version, p)
 		if !ok {
-			core.Err(c, 400, "当前源未提供该脚本应用的可升级快照，请刷新软件商店后重试")
+			fail(400, "当前源未提供该脚本应用的可升级快照，请刷新软件商店后重试")
 			return
 		}
-		_, info, err := m.installScript(up, row.Name, p)
+		tracker.report(15, "执行最新脚本快照（实时输出见下方）", "")
+		_, info, err := m.installScript(up, row.Name, p, tracker.appendLog)
 		if err != nil {
-			core.Err(c, 500, err.Error())
+			// 脚本输出已通过实时流写入弹窗日志；这里只补充日志文件位置与失败结论
+			fail(500, err.Error())
 			return
 		}
+		tracker.report(90, "脚本重跑完成，更新实例信息", "")
 		row.LoginURL, row.LoginUser, row.LoginPass = info["URL"], info["USER"], info["PASS"]
 		if err := m.db.Model(&AppInst{}).Where("id = ?", id).Updates(map[string]any{
 			"version":   req.Version,
@@ -3402,17 +3565,19 @@ func (m *Module) upgrade(c *gin.Context) {
 			// 新版脚本会回显自管单元与目录，升级即补齐（旧实例无需重装）
 			"unit": info["UNIT"], "app_dir": info["DIR"],
 		}).Error; err != nil {
-			core.Err(c, 500, err.Error())
+			fail(500, err.Error())
 			return
 		}
+		tracker.finish(true, "升级完成（已按最新脚本重跑）", "实例版本已更新为 "+req.Version)
 		slog.Info("脚本应用已重跑快照", "name", row.Name, "app", row.AppKey, "version", req.Version)
 		core.OK(c, gin.H{"ok": true, "version": req.Version})
 		return
 	} else {
-		core.Err(c, 400, "Compose 应用请用编排编辑修改镜像版本后应用")
+		fail(400, "Compose 应用请用编排编辑修改镜像版本后应用")
 		return
 	}
 	m.db.Model(&AppInst{}).Where("id = ?", id).Update("version", req.Version)
+	tracker.finish(true, "升级完成", "已升级到 "+req.Version)
 	slog.Info("应用已升级", "name", row.Name, "app", row.AppKey, "version", req.Version)
 	core.OK(c, gin.H{"ok": true, "version": req.Version})
 }
@@ -3548,9 +3713,18 @@ func detectPkgManager() string {
 }
 
 // installPackage 系统包安装：包管理器安装 → systemctl enable --now。
-func (m *Module) installPackage(tpl *Template, name, version, srcID string, p map[string]string) (string, []string, string, error) {
+func (m *Module) installPackage(tpl *Template, name, version, srcID string, p map[string]string, tracker *progressTracker) (string, []string, string, error) {
 	aptInstallMu.Lock()
 	defer aptInstallMu.Unlock()
+	runShell := func(timeout time.Duration, script string) (string, int, error) {
+		if tracker != nil {
+			return execx.RunShellWithWriter("appstore:pkg", timeout, script, progressLogWriter(func(b []byte) (int, error) {
+				tracker.appendLog(string(b))
+				return len(b), nil
+			}))
+		}
+		return execx.RunShell("appstore:pkg", timeout, script)
+	}
 	if goruntime.GOOS != "linux" {
 		return "", nil, "", fmt.Errorf("系统包安装仅支持在 Linux 服务器上执行")
 	}
@@ -3609,10 +3783,11 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 			if err != nil {
 				return "", nil, "", err
 			}
+			tracker.report(20, "配置官方软件仓库与镜像源", "准备软件源（版本 "+version+"）")
 			for _, cmd := range pre {
-				if out, code, err := execx.RunShell("appstore:pkg", 20*time.Minute, cmd); err != nil {
+				if out, code, err := runShell(20*time.Minute, cmd); err != nil {
 					for _, pc := range post {
-						_, _, _ = execx.RunShell("appstore:pkg", 10*time.Minute, pc)
+						_, _, _ = runShell(10*time.Minute, pc)
 					}
 					return "", nil, "", fmt.Errorf("仓库准备失败(exit %d): %s", code, tailOf(out))
 				}
@@ -3661,10 +3836,12 @@ func (m *Module) installPackage(tpl *Template, name, version, srcID string, p ma
 		default:
 			installCmd = "yum install -y " + strings.Join(pkgs, " ")
 		}
-		if out, code, err := execx.RunShell("appstore:pkg", 20*time.Minute, installCmd); err != nil {
+		tracker.report(40, "包管理器安装指定版本", strings.Join(pkgs, " "))
+		if out, code, err := runShell(20*time.Minute, installCmd); err != nil {
 			return "", nil, "", fmt.Errorf("包安装失败(exit %d): %s", code, tailOf(out))
 		}
 	}
+	tracker.report(80, "启用并启动软件服务", unit)
 	if _, code, err := execx.Run("appstore", 60*time.Second, "systemctl", "enable", "--now", unit); err != nil {
 		return "", nil, "", fmt.Errorf("服务启动失败(exit %d): %s", code, unit)
 	}

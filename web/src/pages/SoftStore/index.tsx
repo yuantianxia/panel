@@ -1,7 +1,7 @@
 import { Switch } from '@heroui/react/switch'
 import { Copy, FileText, Monitor, Store } from 'lucide-react'
 import { DiskMountPanel } from './DiskMountPanel'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { ChevronDown, Download, Plus, RefreshCw, Search, Server } from '../../app/icons'
 import {
   Alert, Button, CardPager, CodeBlock, DataTable, Dialog, Drawer, DropdownMenu, EmptyState, FormField,
@@ -70,6 +70,14 @@ function CardDesc({ text, prominent = false }: { text: ReactNode; prominent?: bo
 
 export default function SoftStorePage() {
   const model = useSoftStoreModel()
+  const upLogPreRef = useRef<HTMLPreElement | null>(null)
+  const upLogStickRef = useRef(true)
+
+  useEffect(() => {
+    if (!model.upLogDlg) return
+    const el = upLogPreRef.current
+    if (el && upLogStickRef.current) el.scrollTop = el.scrollHeight
+  }, [model.upLogProgress?.log, model.upLogDlg])
 
   // 卡片网格前端分页：一页 18 个；关键词/分类/来源筛选变化时回第 1 页
   const appsPager = useCardPager(model.filteredTemplates.length)
@@ -146,7 +154,7 @@ export default function SoftStorePage() {
           {!row.app.tool ? (
             <DropdownMenu trigger={<>进程<ChevronDown className="size-3" /></>} items={procItems} onAction={(id) => void model.act(row, id)} />
           ) : null}
-          <Button type="text" size="sm" onClick={() => void (row.app.kind === 'script' ? model.scriptUpgrade(row) : model.openUpgrade(row))}>升级</Button>
+          <Button type="text" size="sm" onClick={() => void (row.app.kind === 'script' ? model.scriptUpgrade(row) : model.openUpgrade(row))}>{model.upRunning ? '升级中' : '升级'}</Button>
           <Button type="text" size="sm" onClick={() => void model.viewLogs(row)}>日志</Button>
           <Button type="danger-ghost" size="sm" onClick={() => void model.uninstall(row)}>卸载</Button>
         </div>
@@ -567,6 +575,47 @@ export default function SoftStorePage() {
             </FormField>
           </div>
           <Alert tone="warn">升级会按所选版本重新安装并重启服务；仓库中不存在该版本时会失败。</Alert>
+        </div>
+      </Dialog>
+
+      {/* 升级过程实时日志 */}
+      <Dialog
+        open={model.upLogDlg}
+        title={`升级日志 - ${model.upLogTitle}`}
+        width={900}
+        showCancel={false}
+        okText="关闭"
+        onOk={() => model.setUpLogDlg(false)}
+        onOpenChange={model.setUpLogDlg}
+      >
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className={`min-w-0 truncate ${model.upLogProgress?.status === 'failed' ? 'text-danger' : 'text-foreground'}`}>
+              {model.upLogProgress?.stage || '准备升级任务'}
+            </span>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className={`font-medium ${model.upLogProgress?.status === 'failed' ? 'text-danger' : model.upLogProgress?.status === 'succeeded' ? 'text-success' : 'text-accent'}`}>
+                {model.upLogProgress?.status === 'failed' ? '升级失败' : model.upLogProgress?.status === 'succeeded' ? '升级成功' : model.upRunning ? '升级中' : '处理中'}
+              </span>
+              <span className="font-mono text-muted">{model.upLogProgress?.progress || 0}%</span>
+            </div>
+          </div>
+          <Progress
+            value={model.upLogProgress?.progress || 0}
+            color={model.upLogProgress?.status === 'failed' ? 'danger' : model.upLogProgress?.status === 'succeeded' ? 'success' : 'accent'}
+          />
+          <pre
+            ref={upLogPreRef}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              upLogStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            }}
+            className="m-0 h-[400px] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-secondary p-3 font-mono text-xs leading-relaxed text-foreground"
+          >{model.upLogProgress?.log || '等待日志输出…'}</pre>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+            <span>{model.upRunning ? '升级正在执行，关闭本窗口不会中断后台任务；再次点击「升级」可重新查看实时日志。' : '任务已结束，可关闭窗口。'}</span>
+            <Button size="sm" icon={Copy} ariaLabel="复制升级日志" onClick={() => void model.copyLogin(model.upLogProgress?.log || '', '升级日志')}>复制日志</Button>
+          </div>
         </div>
       </Dialog>
 

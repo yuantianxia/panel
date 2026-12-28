@@ -88,6 +88,7 @@ export interface InstallProgress {
   progress: number
   stage: string
   status: 'running' | 'succeeded' | 'failed'
+  log?: string
 }
 
 export interface AppInstanceRow {
@@ -279,7 +280,11 @@ export function useSoftStoreModel() {
   const [upRow, setUpRow] = useState<AppInstanceRow | null>(null)
   const [upVer, upVerRef, setUpVer] = useRefState('')
   const [upVersions, setUpVersions] = useState<any[]>([])
-  const [upRunning, setUpRunning] = useState(false)
+  const [upRunning, upRunningRef, setUpRunning] = useRefState(false)
+  const [upLogDlg, setUpLogDlg] = useState(false)
+  const [upLogTitle, setUpLogTitle] = useState('')
+  const [upLogProgress, setUpLogProgress] = useState<InstallProgress | null>(null)
+  const upLogAbortRef = useRef<AbortController | null>(null)
 
   // ---- 实例域名绑定（一键反代 + HTTPS 证书）----
   const [proxyDlg, setProxyDlg] = useState(false)
@@ -883,22 +888,87 @@ export function useSoftStoreModel() {
   }
 
   // ---- 升级 ----
-  // 脚本应用幂等：升级 = 用当前源的新快照字节就地重跑（参数取已存值），不走版本列表。
-  const scriptUpgrade = async (row: AppInstanceRow) => {
-    try {
-      await confirmBox({ title: '按最新脚本重跑', content: '脚本应用会以当前源的最新脚本重新执行一遍（幂等），已填参数沿用原值。', okText: '开始', cancelText: '取消' })
-    } catch { return }
+  // 升级日志弹窗：通过 progress_id 轮询后端阶段与实时日志；关闭弹窗不中断后台升级。
+  const runUpgradeWithLog = async (row: AppInstanceRow, version: string) => {
+    if (upRunningRef.current) {
+      setUpLogDlg(true)
+      return
+    }
+    upLogAbortRef.current?.abort()
     setUpRunning(true)
+    const progressId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const controller = new AbortController()
+    upLogAbortRef.current = controller
+    setUpLogTitle(`${row.app.name}（${row.app.version || '未记录'} → ${version}）`)
+    setUpLogProgress({ progress: 0, stage: '提交升级任务', status: 'running', log: '' })
+    setUpLogDlg(true)
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      if (controller.signal.aborted || disposedRef.current) return
+      try {
+        const progress = await api.get<unknown, InstallProgress | null>(`/apps/install-progress/${progressId}`, { silent: true, timeout: 5000, signal: controller.signal })
+        if (controller.signal.aborted || disposedRef.current) return
+        if (progress) setUpLogProgress(progress)
+      } catch { /* 单次轮询失败忽略，下一轮重试 */ }
+      if (!controller.signal.aborted) pollTimer = setTimeout(() => void poll(), 1000)
+    }
+    pollTimer = setTimeout(() => void poll(), 500)
+    const finalFetch = async () => {
+      try {
+        const progress = await api.get<unknown, InstallProgress | null>(`/apps/install-progress/${progressId}`, { silent: true, timeout: 5000 })
+        if (!disposedRef.current && progress) setUpLogProgress(progress)
+      } catch { /* 兜底拉取失败时用本地状态收尾 */ }
+    }
     try {
-      await api.post(`/apps/${row.app.id}/upgrade`, { version: row.app.version || 'current' }, { timeout: 1900000 })
-      toast.success('已按最新脚本重跑')
-      void load()
+      await api.post(`/apps/${row.app.id}/upgrade`, { version, progress_id: progressId }, { timeout: 1900000 })
+      clearTimeout(pollTimer)
+      controller.abort()
+      await finalFetch()
+      if (!disposedRef.current) {
+        setUpLogProgress((prev) => prev && prev.status !== 'succeeded' ? { ...prev, progress: 100, stage: '升级完成', status: 'succeeded' } : prev)
+        toast.success('升级完成：' + row.app.name)
+      }
+    } catch (error: any) {
+      clearTimeout(pollTimer)
+      controller.abort()
+      await finalFetch()
+      if (!disposedRef.current) {
+        const message = String(error?.msg || (error instanceof Error ? error.message : '') || '升级失败，请重试')
+        setUpLogProgress((prev) => prev?.status === 'failed' ? prev : ({
+          progress: prev?.progress || 0,
+          stage: '升级失败',
+          status: 'failed',
+          log: `${prev?.log || ''}\n[升级失败] ${message}\n`
+        }))
+      }
     } finally {
-      setUpRunning(false)
+      clearTimeout(pollTimer)
+      controller.abort()
+      if (upLogAbortRef.current === controller) upLogAbortRef.current = null
+      if (!disposedRef.current) {
+        setUpRunning(false)
+        void load()
+      }
     }
   }
 
+  // 脚本应用幂等：升级 = 用当前源的新快照字节就地重跑（参数取已存值），不走版本列表。
+  const scriptUpgrade = async (row: AppInstanceRow) => {
+    if (upRunningRef.current) {
+      setUpLogDlg(true)
+      return
+    }
+    try {
+      await confirmBox({ title: '按最新脚本重跑', content: '脚本应用会以当前源的最新脚本重新执行一遍（幂等），已填参数沿用原值。执行过程与日志将在弹窗中实时显示。', okText: '开始', cancelText: '取消' })
+    } catch { return }
+    await runUpgradeWithLog(row, row.app.version || 'current')
+  }
+
   const openUpgrade = async (row: AppInstanceRow) => {
+    if (upRunningRef.current) {
+      setUpLogDlg(true)
+      return
+    }
     setUpRow(row)
     setUpVer('')
     setUpVersions([])
@@ -916,15 +986,15 @@ export function useSoftStoreModel() {
       toast.warning('请选择目标版本')
       return
     }
-    setUpRunning(true)
-    try {
-      await api.post(`/apps/${row?.app.id}/upgrade`, { version: upVerRef.current }, { timeout: 900000 })
-      toast.success('已升级到 ' + upVerRef.current)
+    if (!row) return
+    if (upRunningRef.current) {
       setUpDlg(false)
-      void load()
-    } finally {
-      setUpRunning(false)
+      setUpLogDlg(true)
+      return
     }
+    const ver = upVerRef.current
+    setUpDlg(false)
+    await runUpgradeWithLog(row, ver)
   }
 
   // ---- 实例域名绑定 ----
@@ -1257,6 +1327,7 @@ export function useSoftStoreModel() {
     return () => {
       window.clearTimeout(boot)
       disposedRef.current = true
+      upLogAbortRef.current?.abort()
     }
   }, [])
 
@@ -1275,6 +1346,7 @@ export function useSoftStoreModel() {
     visibleParams, openInstall, deploy,
     logDlg, setLogDlg, logName, logContent,
     upDlg, setUpDlg, upRow, upVer, setUpVer, upVersionOptions, upRunning, openUpgrade, doUpgrade, scriptUpgrade,
+    upLogDlg, setUpLogDlg, upLogTitle, upLogProgress,
     act, viewLogs, uninstall,
     proxyDlg, setProxyDlg, proxyRow, proxyInfo, proxyDomain, setProxyDomain, proxyPort, setProxyPort,
     proxySSL, setProxySSL, proxyEmail, setProxyEmail, certOptions, proxyCertDomain, setProxyCertDomain,

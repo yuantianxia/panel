@@ -3,6 +3,7 @@
 package appstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -435,7 +436,8 @@ func (m *Module) scriptUpgradeTemplate(row AppInst, tpl *Template, version strin
 }
 
 // installScript executes verified bytes, never a URL or substituted source.
-func (m *Module) installScript(tpl *Template, name string, p map[string]string) (string, map[string]string, error) {
+// onLog 非空时按行推送脱敏后的实时输出（供升级弹窗实时滚动）。
+func (m *Module) installScript(tpl *Template, name string, p map[string]string, onLog ...func(string)) (string, map[string]string, error) {
 	if !scriptNameRe.MatchString(name) {
 		return "", nil, fmt.Errorf("实例名非法")
 	}
@@ -504,7 +506,15 @@ func (m *Module) installScript(tpl *Template, name string, p map[string]string) 
 	cmd := exec.Command("bash", path)
 	cmd.Dir = runDir
 	cmd.Env = append(env, "PANEL_APP_NAME="+name, "PANEL_INFO_FILE="+infoPath)
-	out, runErr := CaptureRun(cmd, 30*time.Minute)
+	var out []byte
+	var runErr error
+	if len(onLog) > 0 && onLog[0] != nil {
+		sw := &scriptStreamWriter{params: params, onLog: onLog[0]}
+		out, runErr = CaptureRun(cmd, 30*time.Minute, sw)
+		sw.Flush()
+	} else {
+		out, runErr = CaptureRun(cmd, 30*time.Minute)
+	}
 	info := parsePanelInfo(out)
 	// RUN-09：凭据文件先查大小再读——异常/恶意脚本写超大文件时不读入内存
 	//（此前 ReadFile 全量读入后才检查 64KiB 上限）。
@@ -651,15 +661,74 @@ func (b *boundedBuilder) String() string {
 	return s
 }
 
+// scriptStreamWriter 按行切分脚本实时输出，复用 splitScriptOutput 脱敏并剔除 PANEL_INFO_ 行。
+type scriptStreamWriter struct {
+	params map[string]string
+	buf    []byte
+	onLog  func(string)
+}
+
+func (w *scriptStreamWriter) cleanLine(line string) string {
+	line = strings.TrimSuffix(line, "\r")
+	if strings.Contains(line, "PANEL_INFO_") {
+		return ""
+	}
+	return strings.TrimSuffix(splitScriptOutput([]byte(line+"\n"), nil, w.params), "\n")
+}
+
+func (w *scriptStreamWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	var out strings.Builder
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			if len(w.buf) > 64*1024 {
+				out.WriteString(w.cleanLine(string(w.buf[:64*1024])))
+				out.WriteByte('\n')
+				w.buf = w.buf[64*1024:]
+			}
+			break
+		}
+		line := string(w.buf[:i])
+		w.buf = w.buf[i+1:]
+		if clean := w.cleanLine(line); clean != "" || line == "" {
+			out.WriteString(clean)
+			out.WriteByte('\n')
+		}
+	}
+	if out.Len() > 0 {
+		w.onLog(out.String())
+	}
+	return len(p), nil
+}
+
+func (w *scriptStreamWriter) Flush() {
+	if len(w.buf) == 0 {
+		return
+	}
+	line := strings.TrimSuffix(string(w.buf), "\r")
+	w.buf = nil
+	if clean := w.cleanLine(line); clean != "" {
+		w.onLog(clean + "\n")
+	}
+}
+
 // CaptureRun 包装 cmd 运行并捕获合并输出（RUN-09：输出按字节预算截断）。
-func CaptureRun(cmd *exec.Cmd, timeout time.Duration) ([]byte, error) {
+// extra 非空时同步转发实时输出（如升级日志弹窗的流式展示）。
+func CaptureRun(cmd *exec.Cmd, timeout time.Duration, extra ...io.Writer) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	done := make(chan error, 1)
 	cmd.WaitDelay = 2 * time.Second
 	var buf boundedBuilder
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	if len(extra) > 0 && extra[0] != nil {
+		mw := io.MultiWriter(&buf, extra[0])
+		cmd.Stdout = mw
+		cmd.Stderr = mw
+	} else {
+		cmd.Stdout = &buf
+		cmd.Stderr = &buf
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
