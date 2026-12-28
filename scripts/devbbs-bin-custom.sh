@@ -885,7 +885,7 @@ except Exception:
 # END COMMON LIB
 
 RELEASE_BASE='https://cnb.cool/hanyuxin/bbs/-/releases/download'
-DEFAULT_VERSION='v1.1.0-c'
+DEFAULT_VERSION='v1.1.1-c'
 DEFAULT_SITE_NAME='开发者社区'
 
 fail() { pm_die "$@"; }

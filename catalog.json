@@ -1044,12 +1044,12 @@
       "key": "devbbs-bin-custom",
       "name": "DevBBS 论坛定制款（二进制版）",
       "kind": "script",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "category": "建站",
       "icon": "🖌️",
       "desc": "DevBBS 论坛定制款二进制版，支持站点名、品牌图标与主色免向导定制，无需容器、系统服务托管，兼容 x86_64 与 ARM64。外接 MySQL 自动建库，带发布包校验与卸载数据保护。",
       "script": "https://cnb.cool/hanyuxin/panel/-/git/raw/jiaoben/scripts/devbbs-bin-custom.sh",
-      "script_sha256": "c53cf5b3923b4bc67666f6de605a30e21ce3565cdc0b285171dbac334f0cfe26",
+      "script_sha256": "e12eaf2deb6d19a57c986670f8ae6c97afb14c709818a489d453f003222feca3",
       "params": [
         {
           "key": "action",
@@ -1107,8 +1107,8 @@
         },
         {
           "key": "bbs_version",
-          "label": "发布版本标签（默认 v1.1.0-c；升级时改成新标签后重跑 install）",
-          "def": "v1.1.0-c"
+          "label": "发布版本标签（默认 v1.1.1-c；升级时改成新标签后重跑 install）",
+          "def": "v1.1.1-c"
         },
         {
           "key": "db_host",
