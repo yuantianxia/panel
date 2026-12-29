@@ -70,8 +70,8 @@ export default function WebsitePage() {
   const trafficOption = useMemo(() => {
     const palette = chartPalette()
     return {
-      tooltip: { trigger: 'axis' as const }, legend: { data: ['请求 PV', '访客 UV'], textStyle: { color: palette.muted } },
-      grid: { left: 44, right: 48, top: 32, bottom: 24 },
+      tooltip: { trigger: 'axis' as const }, legend: { top: 0, data: ['请求 PV', '访客 UV'], textStyle: { color: palette.muted } },
+      grid: { left: 12, right: 16, top: 36, bottom: 8, containLabel: true },
       xAxis: { type: 'category' as const, data: model.trafficSummary.days || [], axisLabel: { color: palette.muted }, axisLine: { lineStyle: { color: palette.line } } },
       yAxis: [{ type: 'value' as const, axisLabel: { color: palette.muted }, splitLine: { lineStyle: { color: palette.line, type: 'dashed' as const } } }, { type: 'value' as const, axisLabel: { color: palette.muted }, splitLine: { show: false } }],
       series: [
@@ -103,7 +103,7 @@ export default function WebsitePage() {
   ]
   const accessColumns: DataTableColumn<AccessRow>[] = [{ key: 'domain', header: '域名', cell: (row) => <span className="font-mono">{row.domain}</span> }, { key: 'dns', header: 'DNS', cell: (row) => row.dns }, { key: 'cdn', header: 'CDN', cell: (row) => row.cdn }, { key: 'status', header: '状态', width: 100, cell: (row) => <StatusPill label={row.ok ? '成功' : '失败'} tone={row.ok ? 'ok' : 'danger'} /> }, { key: 'msg', header: '说明', cell: (row) => <span className="text-muted">{row.msg}</span> }]
   const backupColumns: DataTableColumn<any>[] = [{ key: 'file', header: '备份文件', cell: (row) => <span className="font-mono text-xs">{row.file}</span> }, { key: 'size', header: '大小', width: 100, align: 'end', cell: (row) => fmtBytes(row.size) }, { key: 'time', header: '时间', width: 180, cell: (row) => row.time }, { key: 'actions', header: '操作', width: 220, align: 'end', cell: (row) => <div className="flex justify-end gap-1"><Button type="text" size="sm" onClick={() => model.downloadSiteBackup(row)}>下载</Button><Button type="text" size="sm" onClick={() => void model.restoreSiteBackup(row)}>恢复</Button><Button type="danger-ghost" size="sm" onClick={() => void model.deleteSiteBackup(row)}>删除</Button></div> }]
-  const ipColumns: DataTableColumn<any>[] = [{ key: 'ip', header: 'IP', cell: (row) => <span className="font-mono">{row.ip}</span> }, { key: 'hits', header: '请求', width: 100, align: 'end', cell: (row) => row.hits }, { key: 'bytes', header: '流量', width: 120, align: 'end', cell: (row) => fmtBytes(row.bytes) }, { key: 'location', header: '归属地', cell: (row) => [row.ip_location?.country, row.ip_location?.province, row.ip_location?.city, row.ip_location?.district].filter(Boolean).join(' ') || '-' }]
+  const ipColumns: DataTableColumn<any>[] = [{ key: 'ip', header: 'IP', cell: (row) => <span className="font-mono">{row.ip}</span> }, { key: 'hits', header: '请求', width: 90, align: 'end', cell: (row) => row.hits }, { key: 'bytes', header: '流量', width: 100, align: 'end', cell: (row) => fmtBytes(row.bytes_sent) }, { key: 'last_at', header: '最近访问', width: 165, cell: (row) => <span className="text-xs text-muted">{row.last_at || '-'}</span> }, { key: 'location', header: '归属地', cell: (row) => [row.ip_location?.country, row.ip_location?.province, row.ip_location?.city, row.ip_location?.district].filter(Boolean).join(' ') || '-' }]
 
   const updateCDN = <K extends keyof typeof model.cdnCfg>(key: K, value: typeof model.cdnCfg[K]) => model.setCDNCfg((current) => ({ ...current, [key]: value }))
 
@@ -315,10 +315,39 @@ export default function WebsitePage() {
       </Drawer>
 
       <Drawer open={model.trafficDlg} title={`访问流量 · ${model.trafficSite}`} width={980} onOpenChange={model.setTrafficDlg}>
-        <div className="flex flex-wrap items-center gap-2"><SelectField className="w-28" value={String(model.trafficDays)} onChange={(value) => { const days = Number(value); model.setTrafficDays(days); void model.loadTrafficSummary(model.trafficSite, days) }} options={[7, 14, 30].map((days) => ({ value: String(days), label: `${days} 天` }))} /><Button size="sm" loading={model.trafficRefreshing} onClick={() => void model.runRefresh()}>立即刷新统计</Button><Button size="sm" onClick={model.refreshTraffic}>刷新</Button>{model.auth.role === 'admin' ? <Switch isSelected={!!model.trafficSummary.enabled} onChange={(value) => void model.toggleTraffic(value)} aria-label="启用流量统计"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>启用流量统计</Switch.Content></Switch> : null}</div>
-        <div className="grid gap-3 sm:grid-cols-3"><Panel title="今日 PV / UV" dense><p className="text-xl font-semibold">{model.trafficSummary.today?.pv || 0} / {model.trafficSummary.today?.uv || 0}</p></Panel><Panel title="今日流量" dense><p className="text-xl font-semibold">{fmtBytes(model.trafficSummary.today?.bytes)}</p></Panel><Panel title="累计 PV / IP" dense><p className="text-xl font-semibold">{model.trafficSummary.total?.pv || 0} / {model.trafficSummary.total?.ips || 0}</p></Panel></div>
-        <Panel title="PV / UV 走势" dense><EChart label="站点访问流量走势" option={trafficOption} height={280} /></Panel>
-        <Panel title="来源 IP" dense><div className="mb-3 flex gap-2"><Input value={model.trafficQ} onChange={model.setTrafficQ} placeholder="搜索 IP" className="w-56" /><SelectField className="w-28" value={model.trafficSort} onChange={(value) => model.setTrafficSort(String(value))} options={[{ value: 'hits', label: '请求数' }, { value: 'bytes', label: '流量' }]} /><Button size="sm" onClick={() => { model.setTrafficPage(1); void model.loadTrafficIPs(model.trafficSite, 1, model.trafficQ) }}>查询</Button></div><DataTable columns={ipColumns} rows={model.trafficIPs} rowKey={(row) => row.ip} emptyTitle="暂无 IP 统计" ariaLabel="来源 IP" /><div className="mt-3 flex items-center justify-between"><span className="text-xs text-muted">共 {model.trafficTotal} 条 · 第 {model.trafficPage} 页</span><div className="flex gap-2"><Button size="sm" disabled={model.trafficPage <= 1} onClick={() => { const next = model.trafficPage - 1; model.setTrafficPage(next); void model.loadTrafficIPs(model.trafficSite, next, model.trafficQ) }}>上一页</Button><Button size="sm" disabled={(model.trafficPage * 10) >= model.trafficTotal} onClick={() => { const next = model.trafficPage + 1; model.setTrafficPage(next); void model.loadTrafficIPs(model.trafficSite, next, model.trafficQ) }}>下一页</Button></div></div></Panel>
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented value={String(model.trafficDays)} onChange={(value) => model.changeTrafficDays(Number(value))} options={[1, 3, 5, 7, 14, 30].map((days) => ({ value: String(days), label: `${days} 天` }))} />
+          <Button size="sm" loading={model.trafficRefreshing} onClick={() => void model.runRefresh()}>立即刷新统计</Button>
+          <Button size="sm" onClick={model.refreshTraffic}>刷新</Button>
+          {model.auth.role === 'admin' ? <Switch isSelected={!!model.trafficSummary.enabled} onChange={(value) => void model.toggleTraffic(value)} aria-label="启用流量统计"><Switch.Content><Switch.Control><Switch.Thumb /></Switch.Control>启用流量统计</Switch.Content></Switch> : null}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Panel title="今日 PV / UV" dense><p className="text-xl font-semibold">{model.trafficSummary.today?.pv || 0} / {model.trafficSummary.today?.uv || 0}</p></Panel>
+          <Panel title="今日流量" dense><p className="text-xl font-semibold">{fmtBytes(model.trafficSummary.today?.bytes)}</p></Panel>
+          <Panel title="累计 PV / IP" dense><p className="text-xl font-semibold">{model.trafficSummary.total?.pv || 0} / {model.trafficSummary.total?.ips || 0}</p></Panel>
+        </div>
+        <Panel title={`近 ${model.trafficDays} 天 PV / UV 走势`} dense><EChart label="站点访问流量走势" option={trafficOption} height={280} /></Panel>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input value={model.trafficQ} onChange={model.setTrafficQ} onKeyDown={(event) => { if (event.key === 'Enter') model.searchTrafficIPs() }} placeholder="搜索 IP（支持片段），回车查询" className="w-64" />
+          <SelectField className="w-28" value={model.trafficSort} onChange={(value) => model.changeTrafficSort(String(value))} options={[{ value: 'hits', label: '按请求数' }, { value: 'bytes', label: '按流量' }]} />
+          <Button size="sm" loading={model.trafficIPLoading} onClick={model.searchTrafficIPs}>查询</Button>
+          <span className="ml-auto text-xs text-muted">IP 列表展示近 {model.trafficDays} 天内有访问的地址，请求数/流量为该 IP 累计值</span>
+        </div>
+        {([
+          { family: 'ipv4' as const, label: 'IPv4', rows: model.trafficIPs4, total: model.trafficTotal4, page: model.trafficPage4 },
+          { family: 'ipv6' as const, label: 'IPv6', rows: model.trafficIPs6, total: model.trafficTotal6, page: model.trafficPage6 }
+        ]).map((section) => (
+          <Panel key={section.family} title={`${section.label} 来源 IP`} description={`共 ${section.total} 个地址`} dense actions={<Button size="sm" icon={Download} loading={model.trafficExporting === section.family} onClick={() => void model.exportTrafficIPs(section.family)}>导出 {section.label} IP</Button>}>
+            <DataTable columns={ipColumns} rows={section.rows} rowKey={(row) => row.ip} loading={model.trafficIPLoading} emptyTitle={`近 ${model.trafficDays} 天暂无 ${section.label} 访问记录`} ariaLabel={`${section.label} 来源 IP`} />
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-muted">共 {section.total} 条 · 第 {section.page} 页</span>
+              <div className="flex gap-2">
+                <Button size="sm" disabled={section.page <= 1 || model.trafficIPLoading} onClick={() => void model.loadTrafficIPFamily(section.family, section.page - 1)}>上一页</Button>
+                <Button size="sm" disabled={section.page * 10 >= section.total || model.trafficIPLoading} onClick={() => void model.loadTrafficIPFamily(section.family, section.page + 1)}>下一页</Button>
+              </div>
+            </div>
+          </Panel>
+        ))}
       </Drawer>
     </main>
   )

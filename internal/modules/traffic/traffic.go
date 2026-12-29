@@ -6,7 +6,10 @@
 package traffic
 
 import (
+	"encoding/csv"
+	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -140,6 +143,7 @@ func (m *Module) Register(api gin.IRouter) {
 	g := api.Group("/traffic")
 	g.GET("/summary", m.summary)
 	g.GET("/ips", m.ips)
+	g.GET("/ips/export", m.exportIPs)
 	g.GET("/status", m.status)
 }
 
@@ -240,36 +244,81 @@ func (m *Module) summary(c *gin.Context) {
 	})
 }
 
-// ips GET /traffic/ips?site=<all|name>&page=1&size=20&sort=<hits|last_at|bytes>&q=<IP 模糊>
+// filterIPs 构造 IP 明细查询条件：days>0 时按最近访问日 last_day 限定在近 days 天
+// （活跃窗口内访问过的 IP 其 last_day 必然落在窗口内），family=ipv4|ipv6 按地址族拆分。
+func (m *Module) filterIPs(site, family, kw string, days int) *gorm.DB {
+	q := m.db.Model(&SiteTrafficIP{})
+	if site != "" && site != "all" {
+		q = q.Where("site = ?", site)
+	}
+	if days >= 1 {
+		startDay := time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+		q = q.Where("last_day >= ?", startDay)
+	}
+	switch family {
+	case "ipv4":
+		q = q.Where("ip NOT LIKE ?", "%:%")
+	case "ipv6":
+		q = q.Where("ip LIKE ?", "%:%")
+	}
+	if kw != "" {
+		q = q.Where("ip LIKE ?", "%"+kw+"%")
+	}
+	return q
+}
+
+func trafficSortOrder(sortBy string) string {
+	switch sortBy {
+	case "bytes":
+		return "bytes_sent DESC"
+	case "last_at":
+		return "last_at DESC"
+	default:
+		return "hits DESC"
+	}
+}
+
+func ipItem(row *SiteTrafficIP) gin.H {
+	return gin.H{
+		"site":       row.Site,
+		"ip":         row.IP,
+		"hits":       row.Hits,
+		"bytes_sent": row.BytesSent,
+		"first_at":   row.FirstAt.Format("2006-01-02 15:04:05"),
+		"last_at":    row.LastAt.Format("2006-01-02 15:04:05"),
+		"ip_location": gin.H{
+			"country":  row.Country,
+			"province": row.Province,
+			"city":     row.City,
+			"district": row.District,
+			"isp":      row.ISP,
+		},
+	}
+}
+
+// ips GET /traffic/ips?site=<all|name>&page=1&size=20&sort=<hits|last_at|bytes>&q=<IP 模糊>&days=<N>&family=<ipv4|ipv6>
 func (m *Module) ips(c *gin.Context) {
 	site := c.DefaultQuery("site", "all")
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	days, _ := strconv.Atoi(c.Query("days"))
 	if page < 1 {
 		page = 1
 	}
 	if size < 1 || size > 200 {
 		size = 20
 	}
-	sortBy := c.DefaultQuery("sort", "hits")
-	if sortBy != "hits" && sortBy != "last_at" && sortBy != "bytes" {
-		sortBy = "hits"
+	if days < 0 || days > 90 {
+		days = 0
 	}
-	q := m.db.Model(&SiteTrafficIP{})
-	if site != "all" {
-		q = q.Where("site = ?", site)
-	}
-	if kw := c.Query("q"); kw != "" {
-		q = q.Where("ip LIKE ?", "%"+kw+"%")
-	}
+	q := m.filterIPs(site, c.Query("family"), c.Query("q"), days)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		core.Err(c, 500, "查询失败")
 		return
 	}
-	order := map[string]string{"hits": "hits DESC", "bytes": "bytes_sent DESC", "last_at": "last_at DESC"}[sortBy]
 	var rows []SiteTrafficIP
-	if err := q.Order(order).Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+	if err := q.Order(trafficSortOrder(c.DefaultQuery("sort", "hits"))).Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
 		core.Err(c, 500, "查询失败")
 		return
 	}
@@ -279,23 +328,67 @@ func (m *Module) ips(c *gin.Context) {
 		if !rows[i].LocDone {
 			m.enqueueLoc(rows[i].IP)
 		}
-		items = append(items, gin.H{
-			"site":       rows[i].Site,
-			"ip":         rows[i].IP,
-			"hits":       rows[i].Hits,
-			"bytes_sent": rows[i].BytesSent,
-			"first_at":   rows[i].FirstAt.Format("2006-01-02 15:04:05"),
-			"last_at":    rows[i].LastAt.Format("2006-01-02 15:04:05"),
-			"ip_location": gin.H{
-				"country":  rows[i].Country,
-				"province": rows[i].Province,
-				"city":     rows[i].City,
-				"district": rows[i].District,
-				"isp":      rows[i].ISP,
-			},
-		})
+		items = append(items, ipItem(&rows[i]))
 	}
 	core.OK(c, gin.H{"total": total, "items": items})
+}
+
+// exportIPs GET /traffic/ips/export?site=<all|name>&days=<N>&family=<ipv4|ipv6|all>&q=<IP 模糊>&sort=<hits|last_at|bytes>
+// 导出当前时间范围与地址族筛选下的全部命中 IP（上限 10 万条），UTF-8 BOM CSV 供 Excel 直接打开。
+func (m *Module) exportIPs(c *gin.Context) {
+	site := c.DefaultQuery("site", "all")
+	days, _ := strconv.Atoi(c.Query("days"))
+	if days < 0 || days > 90 {
+		days = 0
+	}
+	family := c.Query("family")
+	q := m.filterIPs(site, family, c.Query("q"), days)
+
+	var rows []SiteTrafficIP
+	if err := q.Order(trafficSortOrder(c.DefaultQuery("sort", "hits"))).Limit(100000).Find(&rows).Error; err != nil {
+		core.Err(c, 500, "导出失败")
+		return
+	}
+	for i := range rows {
+		if !rows[i].LocDone {
+			m.enqueueLoc(rows[i].IP)
+		}
+	}
+
+	famLabel := "all"
+	if family == "ipv4" || family == "ipv6" {
+		famLabel = family
+	}
+	safeSite := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, site)
+	filename := fmt.Sprintf("traffic-%s-%s-%dd.csv", safeSite, famLabel, days)
+
+	c.Header("Content-Type", "text/csv; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	_, _ = c.Writer.WriteString("\ufeff")
+	w := csv.NewWriter(c.Writer)
+	_ = w.Write([]string{"IP", "协议", "请求次数", "流量(Bytes)", "首次访问", "最近访问", "归属地"})
+	for i := range rows {
+		proto := "IPv4"
+		if strings.Contains(rows[i].IP, ":") {
+			proto = "IPv6"
+		}
+		loc := strings.TrimSpace(strings.Join([]string{rows[i].Country, rows[i].Province, rows[i].City, rows[i].District}, " "))
+		_ = w.Write([]string{
+			rows[i].IP,
+			proto,
+			strconv.FormatInt(rows[i].Hits, 10),
+			strconv.FormatInt(rows[i].BytesSent, 10),
+			rows[i].FirstAt.Format("2006-01-02 15:04:05"),
+			rows[i].LastAt.Format("2006-01-02 15:04:05"),
+			loc,
+		})
+	}
+	w.Flush()
 }
 
 // status GET /traffic/status —— 开关/最近解析时间/待补全数量。

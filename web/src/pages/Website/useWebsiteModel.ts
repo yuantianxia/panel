@@ -207,11 +207,16 @@ export function useWebsiteModel() {
   const backupSequence = useRef(0)
   const [trafficDlg, setTrafficDlg] = useState(false)
   const [trafficSite, setTrafficSite] = useState('')
-  const [trafficDays, setTrafficDays] = useState(14)
+  const [trafficDays, setTrafficDays] = useState(7)
   const [trafficSummary, setTrafficSummary] = useState<any>({ enabled: true, today: {}, total: {}, days: [], series: [] })
-  const [trafficIPs, setTrafficIPs] = useState<any[]>([])
-  const [trafficTotal, setTrafficTotal] = useState(0)
-  const [trafficPage, setTrafficPage] = useState(1)
+  const [trafficIPs4, setTrafficIPs4] = useState<any[]>([])
+  const [trafficTotal4, setTrafficTotal4] = useState(0)
+  const [trafficPage4, setTrafficPage4] = useState(1)
+  const [trafficIPs6, setTrafficIPs6] = useState<any[]>([])
+  const [trafficTotal6, setTrafficTotal6] = useState(0)
+  const [trafficPage6, setTrafficPage6] = useState(1)
+  const [trafficIPLoading, setTrafficIPLoading] = useState(false)
+  const [trafficExporting, setTrafficExporting] = useState('')
   const [trafficSort, setTrafficSort] = useState('hits')
   const [trafficQ, setTrafficQ] = useState('')
   const [trafficRefreshing, setTrafficRefreshing] = useState(false)
@@ -629,13 +634,44 @@ export function useWebsiteModel() {
     } finally { setHdrSaving(false) }
   }
 
-  const loadTrafficIPs = async (siteName = trafficSite, pageNumber = trafficPage, query = trafficQ) => {
-    try { const result = await api.get('/traffic/ips', { params: { site: siteName, page: pageNumber, size: 10, sort: trafficSort, q: query } }) as { items?: any[]; total?: number }; setTrafficIPs(result.items || []); setTrafficTotal(result.total || 0) } catch { /* 静默 */ }
+  const TRAFFIC_PAGE_SIZE = 10
+  const loadTrafficIPFamily = async (family: 'ipv4' | 'ipv6', pageNumber: number, query = trafficQ, days = trafficDays, sort = trafficSort, siteName = trafficSite) => {
+    try {
+      const result = await api.get('/traffic/ips', { params: { site: siteName, page: pageNumber, size: TRAFFIC_PAGE_SIZE, sort, q: query, days, family } }) as { items?: any[]; total?: number }
+      if (family === 'ipv4') { setTrafficIPs4(result.items || []); setTrafficTotal4(result.total || 0); setTrafficPage4(pageNumber) }
+      else { setTrafficIPs6(result.items || []); setTrafficTotal6(result.total || 0); setTrafficPage6(pageNumber) }
+    } catch { /* 静默 */ }
   }
-  const openTraffic = (site: Site) => { setTrafficSite(site.name); setTrafficQ(''); setTrafficPage(1); setTrafficDlg(true); void loadTrafficSummary(site.name); void loadTrafficIPs(site.name, 1, '') }
-  const refreshTraffic = () => { setTrafficPage(1); void loadTrafficSummary(); void loadTrafficIPs(trafficSite, 1, trafficQ) }
-  const runRefresh = async () => { setTrafficRefreshing(true); try { await api.post('/traffic/refresh', {}); await loadTrafficSummary(); await loadTrafficIPs() } finally { setTrafficRefreshing(false) } }
+  const reloadTrafficIPs = async (page4 = trafficPage4, page6 = trafficPage6, query = trafficQ, days = trafficDays, sort = trafficSort) => {
+    setTrafficIPLoading(true)
+    try { await Promise.all([loadTrafficIPFamily('ipv4', page4, query, days, sort), loadTrafficIPFamily('ipv6', page6, query, days, sort)]) } finally { setTrafficIPLoading(false) }
+  }
+  const changeTrafficDays = (days: number) => { setTrafficDays(days); void loadTrafficSummary(trafficSite, days); void reloadTrafficIPs(1, 1, trafficQ, days) }
+  const changeTrafficSort = (sort: string) => { setTrafficSort(sort); void reloadTrafficIPs(1, 1, trafficQ, trafficDays, sort) }
+  const searchTrafficIPs = () => { void reloadTrafficIPs(1, 1) }
+  const openTraffic = (site: Site) => {
+    setTrafficSite(site.name); setTrafficQ(''); setTrafficDlg(true)
+    void loadTrafficSummary(site.name, trafficDays)
+    setTrafficIPLoading(true)
+    void Promise.all([loadTrafficIPFamily('ipv4', 1, '', trafficDays, trafficSort, site.name), loadTrafficIPFamily('ipv6', 1, '', trafficDays, trafficSort, site.name)]).finally(() => setTrafficIPLoading(false))
+  }
+  const refreshTraffic = () => { void loadTrafficSummary(); void reloadTrafficIPs() }
+  const runRefresh = async () => { setTrafficRefreshing(true); try { await api.post('/traffic/refresh', {}); await loadTrafficSummary(); await reloadTrafficIPs() } finally { setTrafficRefreshing(false) } }
   const toggleTraffic = async (enabled: boolean) => { try { await api.post('/traffic/enabled', { enabled }); setTrafficSummary((current: any) => ({ ...current, enabled })); toast.success(enabled ? '流量统计已开启' : '流量统计已停用') } catch { /* 拦截器已提示 */ } }
+  const exportTrafficIPs = async (family: 'ipv4' | 'ipv6') => {
+    if (trafficExporting) return
+    setTrafficExporting(family)
+    try {
+      const blob = await api.get('/traffic/ips/export', { params: { site: trafficSite, days: trafficDays, family, sort: trafficSort, q: trafficQ }, responseType: 'blob', timeout: 120000 }) as unknown as Blob
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `traffic-${trafficSite}-${family}-${trafficDays}d.csv`
+      anchor.click()
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${family.toUpperCase()} 访问 IP`)
+    } catch { /* 拦截器已提示 */ } finally { setTrafficExporting('') }
+  }
 
   return {
     auth, sites, filteredSites, seg, setSeg, subFilter, setSubFilter, catCounts, cdnTotal, certs, dnsAccounts, dnsProviders, phpOptions, cdnStatus, cdnMap, cdnCfg, setCDNCfg, cdnPackages, certEmail, setCertEmail,
@@ -645,7 +681,7 @@ export function useWebsiteModel() {
     arDlg, setArDlg, arRows, arCert, cdnDlg, setCdnDlg, cdnSite, cdnBindings, cdnSyncAccount, setCdnSyncAccount, cdnApplying, cdnRefreshing, openCdn, applyCdnCfg, syncCname, refreshCdnCache, destroyCdn, goCdnSetting,
     cdnOptions, cdnOptionsLoading, setCDNProvider,
     bakDlg, setBakDlg, bakSite, siteBackups, bakLoading, bakCreating, uploadBakFile, setUploadBakFile, openSiteBackup, createSiteBackup, downloadSiteBackup, restoreSiteBackup, deleteSiteBackup, uploadRestore,
-    trafficDlg, setTrafficDlg, trafficSite, trafficDays, setTrafficDays, trafficSummary, trafficIPs, trafficTotal, trafficPage, setTrafficPage, trafficSort, setTrafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
+    trafficDlg, setTrafficDlg, trafficSite, trafficDays, trafficSummary, trafficIPs4, trafficTotal4, trafficPage4, trafficIPs6, trafficTotal6, trafficPage6, trafficIPLoading, trafficExporting, trafficSort, trafficQ, setTrafficQ, trafficRefreshing, openTraffic, loadTrafficSummary, loadTrafficIPFamily, reloadTrafficIPs, changeTrafficDays, changeTrafficSort, searchTrafficIPs, exportTrafficIPs, refreshTraffic, runRefresh, toggleTraffic,
     tplDlg, setTplDlg, tplIndexHTML, setTplIndexHTML, tpl404HTML, setTpl404HTML, tplSaving, openPlaceholderTpl, savePlaceholderTpl, resetPlaceholderTpl,
     antimapDlg, setAntimapDlg, antimapInstalled, antimapSites, antimapLoading, antimapActing, openAntimap, antimapDeploy, antimapRemove, antimapUninstall, loadAntimapStatus,
     hdrDlg, setHdrDlg, hdrSite, hdrHeader, setHdrHeader, hdrCustom, setHdrCustom, hdrFrom, setHdrFrom, hdrSaving, openHeaders, saveHeaders,
