@@ -2,8 +2,10 @@ package firewall
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -123,6 +125,9 @@ func validateBlockTarget(raw, clientIP string) (string, string, error) {
 	return address, family, nil
 }
 
+// blockBackendCandidates 原生 nftables / iptables 优先于 ufw / firewalld：
+// ufw 的 deny from 只写 INPUT 链，流量经 Docker 端口映射走 FORWARD 时会被 DOCKER 链直接放行；
+// 面板 nftables 表同时挂 input+forward（priority -150 早于 Docker/ufw），且不受 ufw reload 重排影响。
 func blockBackendCandidates(family string) []string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -131,6 +136,16 @@ func blockBackendCandidates(family string) []string {
 			seen[b] = true
 			out = append(out, b)
 		}
+	}
+	if nftAvailable() {
+		add(blockBackendNft)
+	}
+	bin := "iptables"
+	if family == "ipv6" {
+		bin = "ip6tables"
+	}
+	if _, code, err := runFirewall("firewall", 8*time.Second, bin, "-S"); err == nil && code == 0 {
+		add(blockBackendIPTables)
 	}
 	if tool, err := detect(); err == nil {
 		if tool == "ufw" {
@@ -143,17 +158,12 @@ func blockBackendCandidates(family string) []string {
 			}
 		}
 	}
-	if _, code, err := runFirewall("firewall", 8*time.Second, "nft", "list", "tables"); err == nil && code == 0 {
-		add(blockBackendNft)
-	}
-	bin := "iptables"
-	if family == "ipv6" {
-		bin = "ip6tables"
-	}
-	if _, code, err := runFirewall("firewall", 8*time.Second, bin, "-S"); err == nil && code == 0 {
-		add(blockBackendIPTables)
-	}
 	return out
+}
+
+func nftAvailable() bool {
+	_, code, err := runFirewall("firewall", 8*time.Second, "nft", "list", "tables")
+	return err == nil && code == 0
 }
 
 func firewalldBlockRich(entry *IPBlockEntry) string {
@@ -237,7 +247,19 @@ func ensureNftBlockInfra() error {
 		}
 	}
 	for _, ch := range []struct{ name, hook string }{{"input", "input"}, {"forward", "forward"}} {
-		if _, code, err := runNFT("list", "chain", "inet", nftBlockTable, ch.name); err == nil && code == 0 {
+		if out, code, err := runNFT("list", "chain", "inet", nftBlockTable, ch.name); err == nil && code == 0 {
+			rules := nftChainRules(ch.name)
+			// 已存在的链若被 flush 过（缺 @block_v4 / @block_v6 规则），必须补齐而不是跳过。
+			if !strings.Contains(out, "@block_v4") {
+				if out, code, err := runNFT(rules[0]...); err != nil || code != 0 {
+					return fmt.Errorf("补齐 nftables %s IPv4 规则失败(exit %d): %s", ch.name, code, strings.TrimSpace(out))
+				}
+			}
+			if !strings.Contains(out, "@block_v6") {
+				if out, code, err := runNFT(rules[1]...); err != nil || code != 0 {
+					return fmt.Errorf("补齐 nftables %s IPv6 规则失败(exit %d): %s", ch.name, code, strings.TrimSpace(out))
+				}
+			}
 			continue
 		}
 		if out, code, err := runNFT(nftChainSpec(ch.name, ch.hook)...); err != nil || code != 0 {
@@ -252,16 +274,139 @@ func ensureNftBlockInfra() error {
 	return nil
 }
 
-func nftAddBlockElement(entry *IPBlockEntry) error {
-	set := "block_v4"
+func blockSetName(entry *IPBlockEntry) string {
 	if entry.Family == "ipv6" {
-		set = "block_v6"
+		return "block_v6"
 	}
+	return "block_v4"
+}
+
+func nftAddBlockElement(entry *IPBlockEntry) error {
+	set := blockSetName(entry)
 	out, code, err := runFirewall("firewall", 15*time.Second, "nft", "add", "element", "inet", nftBlockTable, set, "{", entry.Address, "}")
-	if (err != nil || code != 0) && !strings.Contains(strings.ToLower(out), "exist") {
+	if err != nil || code != 0 {
+		lower := strings.ToLower(out)
+		if strings.Contains(lower, "exist") || strings.Contains(lower, "overlap") {
+			// 已被包含在更大网段或已存在的元素中视为成功；仍做一次精确覆盖确认。
+			if _, gcode, gerr := runFirewall("firewall", 10*time.Second, "nft", "get", "element", "inet", nftBlockTable, set, "{", entry.Address, "}"); gerr == nil && gcode == 0 {
+				return nil
+			}
+			if strings.Contains(lower, "exist") {
+				return nil
+			}
+		}
 		return fmt.Errorf("nftables 封禁 %s 失败(exit %d): %s", entry.Address, code, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// nftExistingNets 读取 nftables interval 集合中现有网段，纯内存做包含去重。
+func nftExistingNets(set string) []*net.IPNet {
+	out, code, err := runFirewall("firewall", 10*time.Second, "nft", "list", "set", "inet", nftBlockTable, set)
+	if err != nil || code != 0 {
+		return nil
+	}
+	elIdx := strings.Index(out, "elements")
+	if elIdx < 0 {
+		return nil
+	}
+	idx := strings.Index(out[elIdx:], "{")
+	if idx < 0 {
+		return nil
+	}
+	idx += elIdx
+	end := strings.Index(out[idx:], "}")
+	if end < 0 {
+		return nil
+	}
+	end += idx
+	nets := []*net.IPNet{}
+	for _, tok := range strings.Split(out[idx+1:end], ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if strings.Contains(tok, "/") {
+			if _, ipnet, cerr := net.ParseCIDR(tok); cerr == nil {
+				nets = append(nets, ipnet)
+			}
+		} else if ip := net.ParseIP(tok); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				bits = 32
+			}
+			nets = append(nets, &net.IPNet{IP: ip.Mask(net.CIDRMask(bits, bits)), Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	return nets
+}
+
+func blockCoveredByNets(address string, nets []*net.IPNet) bool {
+	ipStr := address
+	ones := 32
+	if strings.Contains(address, "/") {
+		if _, ipnet, err := net.ParseCIDR(address); err == nil {
+			ipStr = ipnet.IP.String()
+			ones, _ = ipnet.Mask.Size()
+		}
+	} else if net.ParseIP(address) != nil && strings.Contains(address, ":") {
+		ones = 128
+	}
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	for _, n := range nets {
+		if n.IP.To4() != nil != (ip.To4() != nil) {
+			continue
+		}
+		nOnes, _ := n.Mask.Size()
+		if nOnes <= ones && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// nftAddBlockBatch 批量下发缺失的 nftables 集合元素（按 100 个一批），返回失败条目的索引集合。
+// 批量失败时回退逐条下发，避免单个网段重叠报错拖垮整批。
+func nftAddBlockBatch(entries []*IPBlockEntry) map[int]bool {
+	failed := map[int]bool{}
+	for _, set := range []string{"block_v4", "block_v6"} {
+		existing := nftExistingNets(set)
+		type item struct {
+			idx   int
+			entry *IPBlockEntry
+		}
+		pending := []item{}
+		for i, e := range entries {
+			if blockSetName(e) != set {
+				continue
+			}
+			if blockCoveredByNets(e.Address, existing) {
+				continue
+			}
+			pending = append(pending, item{i, e})
+		}
+		for start := 0; start < len(pending); start += 100 {
+			end := min(start+100, len(pending))
+			chunk := pending[start:end]
+			addrs := make([]string, len(chunk))
+			for i, c := range chunk {
+				addrs[i] = c.entry.Address
+			}
+			_, code, err := runFirewall("firewall", 20*time.Second, "nft", "add", "element", "inet", nftBlockTable, set, "{", strings.Join(addrs, ", "), "}")
+			if err == nil && code == 0 {
+				continue
+			}
+			for _, c := range chunk {
+				if err := nftAddBlockElement(c.entry); err != nil {
+					failed[c.idx] = true
+				}
+			}
+		}
+	}
+	return failed
 }
 
 func applyBlockOnBackend(entry *IPBlockEntry, backend string) error {
@@ -329,42 +474,149 @@ func removeBlockFromBackend(entry *IPBlockEntry) error {
 	return nil
 }
 
-// restoreNativeBlocklist 恢复非持久化的 nftables / iptables 封禁（重启后自愈）。
+var (
+	blocklistSyncMu sync.Mutex
+	legacyCleanupMu sync.Mutex
+)
+
+// cleanupLegacyBlockRules 清理已迁移到原生后端后遗留的 ufw / firewalld / iptables 重复封禁规则（尽力而为）。
+func cleanupLegacyBlockRules(items []IPBlockEntry) {
+	if len(items) == 0 {
+		return
+	}
+	if !legacyCleanupMu.TryLock() {
+		return
+	}
+	go func() {
+		defer legacyCleanupMu.Unlock()
+		for i := range items {
+			e := &items[i]
+			switch e.Backend {
+			case blockBackendUfw:
+				_, _, _ = runFirewall("firewall", 15*time.Second, "ufw", ufwBlockDelArgs(e.Address)...)
+			case blockBackendFirewalld:
+				rich := firewalldBlockRich(e)
+				_, _, _ = runFirewall("firewall", 15*time.Second, "firewall-cmd", "--permanent", "--remove-rich-rule="+rich)
+				_, _, _ = runFirewall("firewall", 15*time.Second, "firewall-cmd", "--remove-rich-rule="+rich)
+			case blockBackendIPTables:
+				bin := iptablesBin(e)
+				_, _, _ = runFirewall("firewall", 10*time.Second, bin, "-D", "INPUT", "-s", e.Address, "-j", "DROP")
+				_, _, _ = runFirewall("firewall", 10*time.Second, bin, "-D", "DOCKER-USER", "-s", e.Address, "-j", "DROP")
+			}
+		}
+	}()
+}
+
+// convergeIPBlocklist 将数据库全部黑名单收敛到当前最优原生后端（优先 nftables），并迁移旧的 ufw/firewalld 记录。
+// 返回 (已生效条数, 迁移后端条数, 失败条数)。
+func convergeIPBlocklist() (applied, migrated, failed int) {
+	if dbh == nil {
+		return 0, 0, 0
+	}
+	rows := []IPBlockEntry{}
+	if err := dbh.Find(&rows).Error; err != nil || len(rows) == 0 {
+		return 0, 0, 0
+	}
+	nftOK := nftAvailable() && ensureNftBlockInfra() == nil
+	iptOK := map[string]bool{}
+	if !nftOK {
+		for _, fam := range []string{"ipv4", "ipv6"} {
+			bin := "iptables"
+			if fam == "ipv6" {
+				bin = "ip6tables"
+			}
+			_, code, err := runFirewall("firewall", 8*time.Second, bin, "-S")
+			iptOK[fam] = err == nil && code == 0
+		}
+	}
+	legacyToClean := []IPBlockEntry{}
+	ptrs := make([]*IPBlockEntry, len(rows))
+	for i := range rows {
+		ptrs[i] = &rows[i]
+	}
+	nftFailed := map[int]bool{}
+	if nftOK {
+		nftFailed = nftAddBlockBatch(ptrs)
+	}
+	for i := range rows {
+		entry := &rows[i]
+		if nftOK && !nftFailed[i] {
+			applied++
+			if entry.Backend != blockBackendNft {
+				legacyCopy := *entry
+				if dbh.Model(entry).Update("backend", blockBackendNft).Error == nil {
+					legacyToClean = append(legacyToClean, legacyCopy)
+					migrated++
+				}
+			}
+			continue
+		}
+		if !nftOK && iptOK[entry.Family] {
+			if err := ensureIptablesBlock(entry); err == nil {
+				applied++
+				if entry.Backend != blockBackendIPTables {
+					legacyCopy := *entry
+					if dbh.Model(entry).Update("backend", blockBackendIPTables).Error == nil {
+						legacyToClean = append(legacyToClean, legacyCopy)
+						migrated++
+					}
+				}
+				continue
+			}
+		}
+		// 无原生 nft/iptables 可用或原生下发失败：按当前记录后端（或候选后端）重放，兼容 ufw-only / firewalld-only 机器。
+		candidates := []string{entry.Backend}
+		for _, b := range blockBackendCandidates(entry.Family) {
+			if b != entry.Backend {
+				candidates = append(candidates, b)
+			}
+		}
+		okApply := false
+		for _, b := range candidates {
+			if b == "" || (nftOK && b == blockBackendNft) {
+				continue
+			}
+			if err := applyBlockOnBackend(entry, b); err == nil {
+				okApply = true
+				if b != entry.Backend {
+					legacyCopy := *entry
+					if dbh.Model(entry).Update("backend", b).Error == nil {
+						legacyToClean = append(legacyToClean, legacyCopy)
+						migrated++
+					}
+				}
+				break
+			}
+		}
+		if okApply {
+			applied++
+		} else {
+			failed++
+		}
+	}
+	cleanupLegacyBlockRules(legacyToClean)
+	return applied, migrated, failed
+}
+
+// restoreNativeBlocklist 面板启动后自愈：恢复原生封禁、迁移历史 ufw/firewalld 记录并同步 Nginx L7 拦截。
 func restoreNativeBlocklist() int {
 	if dbh == nil {
 		return 0
 	}
-	var rows []IPBlockEntry
-	if err := dbh.Where("backend IN ?", []string{blockBackendNft, blockBackendIPTables}).Find(&rows).Error; err != nil {
-		return 0
+	blocklistSyncMu.Lock()
+	applied, migrated, _ := convergeIPBlocklist()
+	blocklistSyncMu.Unlock()
+	st := syncNginxBlocklist()
+	if migrated > 0 || st.Active {
+		slog.Info("IP 黑名单自愈完成", "applied", applied, "migrated", migrated, "nginx_l7", st.Active, "nginx_entries", st.Entries)
 	}
-	restored := 0
-	nftChecked := false
-	for i := range rows {
-		entry := &rows[i]
-		if entry.Backend == blockBackendNft {
-			if !nftChecked {
-				nftChecked = true
-				if err := ensureNftBlockInfra(); err != nil {
-					continue
-				}
-			}
-			if nftAddBlockElement(entry) == nil {
-				restored++
-			}
-		} else if entry.Backend == blockBackendIPTables {
-			if ensureIptablesBlock(entry) == nil {
-				restored++
-			}
-		}
-	}
-	return restored
+	return applied
 }
 
 func listIPBlocklist(c *gin.Context) {
 	rows := []IPBlockEntry{}
 	dbh.Order("id DESC").Find(&rows)
-	core.OK(c, gin.H{"items": rows, "client_ip": c.ClientIP()})
+	core.OK(c, gin.H{"items": rows, "client_ip": c.ClientIP(), "nginx_l7": getNginxBlockStatus()})
 }
 
 func addIPBlocklist(c *gin.Context) {
@@ -411,17 +663,21 @@ func addIPBlocklist(c *gin.Context) {
 	existing := []IPBlockEntry{}
 	dbh.Where("address IN ?", addrList).Find(&existing)
 	existingSet := map[string]bool{}
+	existingRows := map[string]IPBlockEntry{}
 	for _, row := range existing {
 		existingSet[row.Address] = true
+		existingRows[row.Address] = row
 	}
 	remark := strings.TrimSpace(req.Remark)
 	created := 0
 	skipped := 0
 	failures := []string{}
-	usedNft := false
 	for _, t := range targets {
 		if existingSet[t.address] {
 			skipped++
+			// 已入库的记录顺手做一次幂等重放，自愈系统中丢失的规则（如 ufw reload 后）。
+			old := existingRows[t.address]
+			_ = applyBlockOnBackend(&old, old.Backend)
 			continue
 		}
 		entry := IPBlockEntry{Address: t.address, Family: t.family, Remark: remark}
@@ -450,14 +706,9 @@ func addIPBlocklist(c *gin.Context) {
 			failures = append(failures, fmt.Sprintf("%s：保存失败 %v", t.address, err))
 			continue
 		}
-		if appliedBackend == blockBackendNft {
-			usedNft = true
-		}
 		created++
 	}
-	if usedNft {
-		restoreNativeBlocklist()
-	}
+	l7 := syncNginxBlocklist()
 	if created == 0 && len(failures) > 0 {
 		core.Err(c, 500, strings.Join(failures, "；"))
 		return
@@ -469,7 +720,16 @@ func addIPBlocklist(c *gin.Context) {
 	if len(failures) > 0 {
 		msg += fmt.Sprintf("，失败 %d 个（%s）", len(failures), strings.Join(failures, "；"))
 	}
-	core.OK(c, gin.H{"created": created, "skipped": skipped, "failed": len(failures), "errors": failures, "message": msg})
+	if l7.Supported && l7.Active {
+		msg += fmt.Sprintf("；已同步 Nginx 应用层拦截（%d 条）", l7.Entries)
+	}
+	resp := gin.H{"created": created, "skipped": skipped, "failed": len(failures), "errors": failures, "message": msg, "nginx_l7": l7}
+	if l7.Error != "" {
+		msg += "；警告：Nginx 应用层拦截同步异常（" + l7.Error + "），三层防火墙封禁已生效"
+		resp["message"] = msg
+		resp["l7_error"] = l7.Error
+	}
+	core.OK(c, resp)
 }
 
 func delIPBlocklist(c *gin.Context) {
@@ -482,8 +742,22 @@ func delIPBlocklist(c *gin.Context) {
 		core.Err(c, 500, err.Error())
 		return
 	}
+	// 若该条目曾经历过旧 ufw/firewalld 后端，后台同时清一遍旧规则，避免迁移残留导致解封不彻底。
+	legacy := []IPBlockEntry{}
+	for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
+		if row.Backend != b {
+			legacy = append(legacy, IPBlockEntry{Address: row.Address, Family: row.Family, Backend: b})
+		}
+	}
+	cleanupLegacyBlockRules(legacy)
 	dbh.Delete(&row)
-	core.OK(c, gin.H{"deleted": true})
+	l7 := syncNginxBlocklist()
+	resp := gin.H{"deleted": true, "nginx_l7": l7}
+	if l7.Error != "" {
+		resp["l7_error"] = l7.Error
+		resp["message"] = "已解除三层封禁，但 Nginx 应用层规则同步异常：" + l7.Error
+	}
+	core.OK(c, resp)
 }
 
 func batchDelIPBlocklist(c *gin.Context) {
@@ -502,6 +776,7 @@ func batchDelIPBlocklist(c *gin.Context) {
 	dbh.Where("id IN ?", req.IDs).Find(&rows)
 	deleted, failed := 0, 0
 	lastErr := ""
+	legacyClean := []IPBlockEntry{}
 	for i := range rows {
 		if err := removeBlockFromBackend(&rows[i]); err != nil {
 			failed++
@@ -510,28 +785,45 @@ func batchDelIPBlocklist(c *gin.Context) {
 		}
 		dbh.Delete(&rows[i])
 		deleted++
+		for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
+			if rows[i].Backend != b {
+				legacyClean = append(legacyClean, IPBlockEntry{Address: rows[i].Address, Family: rows[i].Family, Backend: b})
+			}
+		}
 	}
+	cleanupLegacyBlockRules(legacyClean)
+	l7 := syncNginxBlocklist()
 	msg := fmt.Sprintf("已解除 %d 个 IP 封禁", deleted)
 	if failed > 0 {
 		msg += fmt.Sprintf("，失败 %d 个（%s）", failed, lastErr)
 	}
-	core.OK(c, gin.H{"deleted": deleted, "failed": failed, "message": msg})
+	resp := gin.H{"deleted": deleted, "failed": failed, "message": msg, "nginx_l7": l7}
+	if l7.Error != "" {
+		resp["l7_error"] = l7.Error
+		resp["message"] = msg + "；Nginx 应用层规则同步异常：" + l7.Error
+	}
+	core.OK(c, resp)
 }
 
 func syncIPBlocklist(c *gin.Context) {
-	rows := []IPBlockEntry{}
-	dbh.Find(&rows)
-	applied, failed := 0, 0
-	for i := range rows {
-		entry := &rows[i]
-		if entry.Backend != blockBackendNft && entry.Backend != blockBackendIPTables {
-			continue
-		}
-		if err := applyBlockOnBackend(entry, entry.Backend); err != nil {
-			failed++
-		} else {
-			applied++
-		}
+	blocklistSyncMu.Lock()
+	applied, migrated, failed := convergeIPBlocklist()
+	blocklistSyncMu.Unlock()
+	l7 := syncNginxBlocklist()
+	msg := fmt.Sprintf("已同步 %d 条原生封禁规则到当前防火墙（覆盖本机与 Docker 转发流量）", applied)
+	if migrated > 0 {
+		msg += fmt.Sprintf("，其中 %d 条已从 ufw/firewalld 迁移至原生后端", migrated)
 	}
-	core.OK(c, gin.H{"applied": applied, "failed": failed, "message": fmt.Sprintf("已同步 %d 条原生封禁规则到当前防火墙", applied)})
+	if failed > 0 {
+		msg += fmt.Sprintf("，失败 %d 条", failed)
+	}
+	if l7.Supported && l7.Active {
+		msg += fmt.Sprintf("；Nginx 应用层拦截已同步 %d 条", l7.Entries)
+	}
+	resp := gin.H{"applied": applied, "migrated": migrated, "failed": failed, "message": msg, "nginx_l7": l7}
+	if l7.Error != "" {
+		resp["l7_error"] = l7.Error
+		resp["message"] = msg + "；警告：Nginx 应用层拦截同步异常（" + l7.Error + "）"
+	}
+	core.OK(c, resp)
 }

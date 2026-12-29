@@ -15,6 +15,11 @@ import (
 	"gorm.io/gorm"
 )
 
+func drainLegacyCleanup() {
+	legacyCleanupMu.Lock()
+	legacyCleanupMu.Unlock()
+}
+
 func setupBlocklistTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -75,7 +80,7 @@ func TestValidateBlockTargetSelfProtection(t *testing.T) {
 
 func TestDualProtocolApplyAndRemoveUfwIPv6(t *testing.T) {
 	old := runFirewall
-	t.Cleanup(func() { runFirewall = old })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = old })
 	var calls [][]string
 	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
 		calls = append(calls, append([]string{name}, args...))
@@ -111,7 +116,7 @@ func TestDualProtocolApplyAndRemoveUfwIPv6(t *testing.T) {
 
 func TestDualProtocolRollbackOnPartialFailure(t *testing.T) {
 	old := runFirewall
-	t.Cleanup(func() { runFirewall = old })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = old })
 	var calls []string
 	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
 		joined := strings.Join(append([]string{name}, args...), " ")
@@ -139,7 +144,7 @@ func TestDualProtocolRollbackOnPartialFailure(t *testing.T) {
 
 func TestDualProtocolFirewalldOnceReload(t *testing.T) {
 	old := runFirewall
-	t.Cleanup(func() { runFirewall = old })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = old })
 	calls := 0
 	reloads := 0
 	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
@@ -167,11 +172,14 @@ func TestDualProtocolFirewalldOnceReload(t *testing.T) {
 func TestBlocklistUfwIPv4AndIPv6Lifecycle(t *testing.T) {
 	db := setupBlocklistTestDB(t)
 	oldRunner := runFirewall
-	t.Cleanup(func() { runFirewall = oldRunner })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = oldRunner })
 	resetDetect()
 	t.Cleanup(resetDetect)
 	var ufwCalls []string
 	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
+		if name == "nft" || name == "iptables" || name == "ip6tables" {
+			return "", 1, fmt.Errorf("not installed")
+		}
 		if name == "ufw" && len(args) == 1 && args[0] == "--version" {
 			return "ufw 0.36", 0, nil
 		}
@@ -231,7 +239,7 @@ func TestBlocklistUfwIPv4AndIPv6Lifecycle(t *testing.T) {
 func TestBlocklistPreflightRejectsSelfBeforeAnyCommand(t *testing.T) {
 	db := setupBlocklistTestDB(t)
 	oldRunner := runFirewall
-	t.Cleanup(func() { runFirewall = oldRunner })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = oldRunner })
 	mutating := 0
 	runFirewall = func(_ string, _ time.Duration, name string, args ...string) (string, int, error) {
 		if strings.Join(args, " ") == "--version" {
@@ -262,7 +270,7 @@ func TestBlocklistPreflightRejectsSelfBeforeAnyCommand(t *testing.T) {
 func TestBlocklistNftablesFallback(t *testing.T) {
 	db := setupBlocklistTestDB(t)
 	oldRunner := runFirewall
-	t.Cleanup(func() { runFirewall = oldRunner })
+	t.Cleanup(func() { drainLegacyCleanup(); runFirewall = oldRunner })
 	resetDetect()
 	t.Cleanup(resetDetect)
 	tableCreated := false

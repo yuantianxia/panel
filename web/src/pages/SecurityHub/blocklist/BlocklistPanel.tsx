@@ -41,6 +41,7 @@ export function BlocklistPanel({ model }: { model: BlocklistModel }) {
   const v6Count = model.items.filter((r) => r.family === 'ipv6').length
   const backends = Array.from(new Set(model.items.map((r) => blockBackendLabel(r.backend))))
   const nativeCount = model.items.filter((r) => r.backend === 'nftables' || r.backend === 'iptables').length
+  const l7 = model.nginxL7
 
   const pageRows = pager.slice(filtered)
   const pageIds = pageRows.map((r) => r.id)
@@ -129,7 +130,7 @@ export function BlocklistPanel({ model }: { model: BlocklistModel }) {
         <StatCard
           title="生效后端"
           value={backends.length ? backends.join(' + ') : '-'}
-          hint={nativeCount ? `${nativeCount} 条走原生 nftables/iptables（重启自动恢复）` : '优先复用系统 ufw / firewalld'}
+          hint={nativeCount ? `${nativeCount} 条走原生 nftables/iptables（input+forward 双链）` : '原生 nftables/iptables 优先，重启自动恢复'}
           icon={Layers}
         />
       </div>
@@ -144,10 +145,16 @@ export function BlocklistPanel({ model }: { model: BlocklistModel }) {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-foreground">IP 访问黑名单</h2>
                 <StatusPill label={`${model.items.length} 条`} tone="neutral" />
+                {l7 ? (
+                  <StatusPill
+                    label={l7.error ? 'Nginx 拦截异常' : l7.active ? `Nginx 拦截 ${l7.entries} 条` : l7.supported ? 'Nginx 拦截未启用' : '未检测到 Nginx'}
+                    tone={l7.error ? 'danger' : l7.active ? 'ok' : 'neutral'}
+                  />
+                ) : null}
                 {!canWrite ? <StatusPill label="只读" tone="neutral" /> : null}
               </div>
               <p className="mt-0.5 text-xs text-muted">
-                一旦拉黑，该来源对服务器所有端口（含 TCP / UDP）的入站访问立即被拒绝，IPv4 与 IPv6 同等支持
+                三层防火墙 + Nginx 应用层双层拦截：同时阻断直连端口、Docker 映射容器端口以及反代站点的 HTTP 访问
               </p>
             </div>
           </div>
@@ -156,7 +163,7 @@ export function BlocklistPanel({ model }: { model: BlocklistModel }) {
             <Button size="sm" type="text" icon={RefreshCw} loading={model.loading} ariaLabel="刷新黑名单" onClick={() => void model.load()} />
             {canWrite ? (
               <>
-                <Button size="sm" icon={RefreshCw} loading={model.syncing} onClick={() => void model.sync()}>同步原生规则</Button>
+                <Button size="sm" icon={RefreshCw} loading={model.syncing} onClick={() => void model.sync()}>同步/迁移封禁规则</Button>
                 <Button size="sm" type="danger" icon={Ban} onClick={model.openBlock}>拉黑 IP / 网段</Button>
               </>
             ) : null}
@@ -164,12 +171,16 @@ export function BlocklistPanel({ model }: { model: BlocklistModel }) {
         </div>
 
         <div className="flex flex-col gap-3 p-4">
-          <Alert tone="info" title="防自锁保护与生效说明">
-            自动拦截当前登录来源 IP
+          <Alert tone="info" title="双层生效机制与防自锁保护">
+            三层封禁优先写入面板原生 nftables 表（input + forward 双链、优先级早于 Docker/ufw，ufw 重载或重启后自动恢复并自动迁移历史 ufw/firewalld 记录）；
+            {l7?.supported
+              ? `同时自动同步 ${l7.entries} 条 deny 规则到 Nginx（${l7.path || 'conf.d'}），按 Nginx 还原后的真实访客 IP 直接返回 403，解决 Cloudflare/CDN 回源或本机反代时三层防火墙看不到真实 IP 的问题。`
+              : '本机未检测到可自动接入的 Nginx（或 conf.d 未在 http 块引入），仅三层防火墙生效。'}
+            系统会自动拦截当前登录来源 IP
             {model.clientIp ? <>（<span className="font-mono font-medium">{model.clientIp}</span>）</> : null}
-            、环回地址与 /0 全网段封禁。优先使用运行中的 ufw / firewalld；未启用系统防火墙时自动使用 nftables / iptables 原生规则，面板重启后会自动恢复原生封禁。
-            若业务经过 CDN 回源，请勿封禁 CDN 节点出口 IP。
+            、环回地址与 /0 全网段。若业务经过 CDN，请勿把 CDN 节点出口 IP 本身拉黑。
           </Alert>
+          {l7?.error ? <Alert tone="warn" title="Nginx 应用层拦截同步异常">{l7.error}（三层防火墙封禁不受影响）</Alert> : null}
 
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">

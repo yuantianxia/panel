@@ -91,4 +91,27 @@ describe('security models', () => {
     await act(async () => { await r.result.current.submitBlock() })
     expect(apiMock.post).not.toHaveBeenCalledWith('/firewall/blocklist', expect.anything(), expect.anything())
   })
+
+  it('useBlocklistModel warns when nginx L7 sync fails and reloads after sync', async () => {
+    apiMock.get.mockImplementation((url: string) => {
+      if (url === '/firewall/blocklist') {
+        return Promise.resolve({ items: [], client_ip: '198.51.100.20', nginx_l7: { supported: true, active: true, entries: 2 } })
+      }
+      return Promise.reject(new Error('unexpected url: ' + url))
+    })
+    apiMock.post.mockResolvedValueOnce({ created: 1, failed: 0, l7_error: 'nginx -t failed', message: 'Nginx 异常' })
+      .mockResolvedValueOnce({ applied: 3, migrated: 1, failed: 0, message: '已同步 3 条' })
+    const r = renderHook(() => useBlocklistModel())
+    await act(async () => { await r.result.current.load() })
+    expect(r.result.current.nginxL7?.entries).toBe(2)
+    act(() => { r.result.current.setInputText('203.0.113.50') })
+    await act(async () => { await r.result.current.submitBlock() })
+    expect(feedbackMock.toast.warning).toHaveBeenCalledWith('Nginx 异常')
+    expect(feedbackMock.toast.success).not.toHaveBeenCalled()
+
+    apiMock.get.mockClear()
+    await act(async () => { await r.result.current.sync() })
+    expect(feedbackMock.toast.success).toHaveBeenCalledWith('已同步 3 条')
+    expect(apiMock.get).toHaveBeenCalledWith('/firewall/blocklist')
+  })
 })

@@ -9,9 +9,18 @@ export interface BlockEntry {
   created_at: string
 }
 
+export interface NginxL7Status {
+  supported: boolean
+  active: boolean
+  path?: string
+  entries: number
+  error?: string
+}
+
 export interface BlocklistResponse {
   items: BlockEntry[]
   client_ip?: string
+  nginx_l7?: NginxL7Status
 }
 
 export interface BlockParseResult {

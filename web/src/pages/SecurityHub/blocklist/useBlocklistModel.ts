@@ -3,7 +3,7 @@ import api from '../../../api'
 import { authStore } from '../../../app/stores/auth'
 import { useStore } from '../../../app/stores/react'
 import { confirmBox, toast } from '../../../feedback'
-import { parseBlocklistInput, type BlockEntry, type BlocklistResponse } from './blocklist-utils'
+import { parseBlocklistInput, type BlockEntry, type BlocklistResponse, type NginxL7Status } from './blocklist-utils'
 
 export function useBlocklistModel() {
   const auth = useStore(authStore)
@@ -11,6 +11,7 @@ export function useBlocklistModel() {
 
   const [items, setItems] = useState<BlockEntry[]>([])
   const [clientIp, setClientIp] = useState('')
+  const [nginxL7, setNginxL7] = useState<NginxL7Status | null>(null)
   const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
   const [familyFilter, setFamilyFilter] = useState('')
@@ -31,6 +32,7 @@ export function useBlocklistModel() {
       if (seq !== seqRef.current) return
       setItems(Array.isArray(res?.items) ? res.items : [])
       setClientIp(res?.client_ip || '')
+      setNginxL7(res?.nginx_l7 || null)
       setSelectedIds([])
     } finally {
       if (seq === seqRef.current) setLoading(false)
@@ -78,7 +80,7 @@ export function useBlocklistModel() {
         addresses: preview.valid,
         remark: remark.trim()
       }, { timeout: 300000 })
-      if (r?.failed > 0) toast.warning(r.message || '部分 IP 封禁失败')
+      if (r?.failed > 0 || r?.l7_error) toast.warning(r.message || '部分 IP 封禁未完全生效')
       else toast.success(r?.message || 'IP 封禁已生效')
       setBlockOpen(false)
       void load()
@@ -98,8 +100,9 @@ export function useBlocklistModel() {
     } catch {
       return
     }
-    await api.delete('/firewall/blocklist/' + row.id)
-    toast.success(`已解除 ${row.address} 的封禁`)
+    const r: any = await api.delete('/firewall/blocklist/' + row.id)
+    if (r?.l7_error) toast.warning(r.message || `Nginx 层规则同步异常：${r.l7_error}`)
+    else toast.success(`已解除 ${row.address} 的封禁`)
     void load()
   }
 
@@ -119,7 +122,8 @@ export function useBlocklistModel() {
     setBatchDeleting(true)
     try {
       const r: any = await api.post('/firewall/blocklist/batch-delete', { ids: selectedIds }, { timeout: 300000 })
-      toast.success(r?.message || '批量解除完成')
+      if (r?.failed > 0 || r?.l7_error) toast.warning(r?.message || '部分封禁解除未完全生效')
+      else toast.success(r?.message || '批量解除完成')
       setSelectedIds([])
       void load()
     } finally {
@@ -131,7 +135,9 @@ export function useBlocklistModel() {
     setSyncing(true)
     try {
       const r: any = await api.post('/firewall/blocklist/sync', {}, { timeout: 120000 })
-      toast.success(r?.message || '已同步封禁状态')
+      if (r?.failed > 0 || r?.l7_error) toast.warning(r?.message || '部分封禁同步失败')
+      else toast.success(r?.message || '已同步封禁状态')
+      void load()
     } finally {
       setSyncing(false)
     }
@@ -141,6 +147,7 @@ export function useBlocklistModel() {
     canWrite,
     items,
     clientIp,
+    nginxL7,
     loading,
     search,
     setSearch,
