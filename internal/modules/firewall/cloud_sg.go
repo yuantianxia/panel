@@ -21,28 +21,28 @@ import (
 	"sync"
 	"time"
 
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
+	swasclient "github.com/alibabacloud-go/swas-open-20200601/v2/client"
+	"github.com/alibabacloud-go/tea/tea"
 	"github.com/gin-gonic/gin"
 	"github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common"
 	tprofile "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common/profile"
 	lighthouse "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/lighthouse/v20200324"
-	swasclient "github.com/alibabacloud-go/swas-open-20200601/v2/client"
-	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
-	"github.com/alibabacloud-go/tea/tea"
 
 	"cnb.cool/hanyuxin/panel/internal/core"
-	"cnb.cool/hanyuxin/panel/internal/modules/dashboard"
 	"cnb.cool/hanyuxin/panel/internal/hwsign"
+	"cnb.cool/hanyuxin/panel/internal/modules/dashboard"
 )
 
 const cloudSGCacheTTL = 60 * time.Second
 
 // CloudSGRule 统一入站规则视图。
 type CloudSGRule struct {
-	Ref         string `json:"ref"`         // 删除凭证：华为/阿里=规则 ID；腾讯=规则属性 JSON
-	Protocol    string `json:"protocol"`    // tcp | udp | icmp | all
-	Port        string `json:"port"`        // "ALL" | "80" | "80-90" | "80,110"
-	Source      string `json:"source"`      // 0.0.0.0/0
-	Action      string `json:"action"`      // accept | drop
+	Ref         string `json:"ref"`      // 删除凭证：华为/阿里=规则 ID；腾讯=规则属性 JSON
+	Protocol    string `json:"protocol"` // tcp | udp | icmp | all
+	Port        string `json:"port"`     // "ALL" | "80" | "80-90" | "80,110"
+	Source      string `json:"source"`   // 0.0.0.0/0
+	Action      string `json:"action"`   // accept | drop
 	Ethertype   string `json:"ethertype,omitempty"`
 	Description string `json:"description"` // 备注
 }
@@ -513,12 +513,54 @@ func cloudSGCreate(c *gin.Context) {
 		core.Err(c, 400, "未配置云凭据：请到仪表盘「流量包详情 → 配置」填写")
 		return
 	}
-	if err := createCloudSGRule(creds, req.GroupID, req.Protocol, req.Port, strings.TrimSpace(req.Source), strings.TrimSpace(req.Description)); err != nil {
-		core.Err(c, 500, err.Error())
+	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	var protos []string
+	if proto == "tcp+udp" || proto == "both" {
+		protos = []string{"tcp", "udp"}
+	} else {
+		protos = []string{proto}
+	}
+	source := strings.TrimSpace(req.Source)
+	if err := validateSource(source); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	description := strings.TrimSpace(req.Description)
+	created, failures := 0, []string{}
+	for _, p := range protos {
+		if err := createCloudSGRule(creds, req.GroupID, p, req.Port, source, description); err != nil {
+			failures = append(failures, fmt.Sprintf("%s：%v", strings.ToUpper(p), err))
+		} else {
+			created++
+		}
+	}
+	if created == 0 && len(failures) > 0 {
+		core.Err(c, 500, strings.Join(failures, "；"))
 		return
 	}
 	invalidateCloudSG(req.Node)
-	core.OK(c, gin.H{"created": true})
+	msg := fmt.Sprintf("已创建 %d 条云侧入站规则", created)
+	if len(failures) > 0 {
+		msg += "，部分失败：" + strings.Join(failures, "；")
+	}
+	core.OK(c, gin.H{"created": created, "failed": len(failures), "message": msg})
+}
+
+func tencentCIDRBlocks(source string) (cidr4, cidr6 string) {
+	if strings.Contains(source, ":") {
+		return "", source
+	}
+	if source == "" {
+		return "0.0.0.0/0", ""
+	}
+	return source, ""
+}
+
+func cloudEthertype(source string) string {
+	if strings.Contains(source, ":") {
+		return "IPv6"
+	}
+	return "IPv4"
 }
 
 // createCloudSGRule 按服务商分发新增入站放行规则。
@@ -526,6 +568,9 @@ func createCloudSGRule(creds dashboard.CloudCreds, groupID, protocol, port, sour
 	proto := strings.ToLower(strings.TrimSpace(protocol))
 	if proto != "tcp" && proto != "udp" && proto != "icmp" && proto != "all" {
 		return fmt.Errorf("协议须为 tcp/udp/icmp/all：%s", protocol)
+	}
+	if err := validateSource(source); err != nil {
+		return err
 	}
 	switch creds.Provider {
 	case dashboard.CloudProviderTencent:
@@ -540,24 +585,30 @@ func createCloudSGRule(creds dashboard.CloudCreds, groupID, protocol, port, sour
 		if proto != "all" && portV != "ALL" && !portSpecRe.MatchString(portV) {
 			return fmt.Errorf("端口格式须为 80 / 80-90 / 80,110：%s", port)
 		}
-		cidr := source
-		if cidr == "" {
-			cidr = "0.0.0.0/0"
+		cidr4, cidr6 := tencentCIDRBlocks(source)
+		rule := &lighthouse.FirewallRule{
+			Protocol:                tea.String(strings.ToUpper(proto)),
+			Port:                    tea.String(portV),
+			Action:                  tea.String("accept"),
+			FirewallRuleDescription: tea.String(description),
+		}
+		if cidr4 != "" {
+			rule.CidrBlock = tea.String(cidr4)
+		}
+		if cidr6 != "" {
+			rule.Ipv6CidrBlock = tea.String(cidr6)
 		}
 		req := lighthouse.NewCreateFirewallRulesRequest()
 		req.InstanceId = tea.String(creds.InstanceID)
-		req.FirewallRules = []*lighthouse.FirewallRule{{
-			Protocol:                tea.String(strings.ToUpper(proto)),
-			Port:                    tea.String(portV),
-			CidrBlock:               tea.String(cidr),
-			Action:                  tea.String("accept"),
-			FirewallRuleDescription: tea.String(description),
-		}}
+		req.FirewallRules = []*lighthouse.FirewallRule{rule}
 		if _, err := client.CreateFirewallRules(req); err != nil {
 			return fmt.Errorf("腾讯云创建规则失败：%w", err)
 		}
 		return nil
 	case dashboard.CloudProviderAliyun:
+		if strings.Contains(source, ":") {
+			return fmt.Errorf("阿里云轻量防火墙 API 仅支持 IPv4 来源，IPv6 请使用本机防火墙或 IP 黑名单")
+		}
 		if proto == "all" {
 			return fmt.Errorf("阿里云轻量不支持 ALL 协议规则，请分别添加 TCP 与 UDP")
 		}
@@ -604,7 +655,7 @@ func createCloudSGRule(creds dashboard.CloudCreds, groupID, protocol, port, sour
 		rule := map[string]any{
 			"security_group_id": groupID,
 			"direction":         "ingress",
-			"ethertype":         "IPv4",
+			"ethertype":         cloudEthertype(source),
 		}
 		if proto != "all" {
 			rule["protocol"] = proto

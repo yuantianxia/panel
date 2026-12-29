@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import api from '../../api'
 import { confirmBox, toast } from '../../feedback'
-import { getProtectedReason, parseImportRulesJson } from './firewall-utils'
+import { authStore } from '../../app/stores/auth'
+import { useStore } from '../../app/stores/react'
+import { getProtectedReason, normalizeProtocolInput, parseImportRulesJson, protocolLabel, validateIpOrCidr, validatePortSpec } from './firewall-utils'
 
 export interface FirewallRule {
   id: number
@@ -39,7 +41,8 @@ export interface FirewallForm {
 
 export const protocolOptions = [
   { label: 'TCP', value: 'tcp' },
-  { label: 'UDP', value: 'udp' }
+  { label: 'UDP', value: 'udp' },
+  { label: 'TCP + UDP', value: 'tcp+udp' }
 ]
 export const actionOptions = [
   { label: '放行', value: 'accept' },
@@ -80,6 +83,7 @@ export interface CloudSGForm { group_id: string; protocol: string; port: string;
 export const cloudProtocolOptions = [
   { label: 'TCP', value: 'tcp' },
   { label: 'UDP', value: 'udp' },
+  { label: 'TCP+UDP', value: 'tcp+udp' },
   { label: 'ICMP', value: 'icmp' },
   { label: '全部', value: 'all' }
 ]
@@ -89,6 +93,8 @@ const emptyForm = (): FirewallForm => ({
 })
 
 export function useFirewallModel() {
+  const auth = useStore(authStore)
+  const canWrite = auth.role === 'admin' || auth.role === 'operator'
   const [fw, setFw] = useState<FirewallStatus>({ tool: 'none', enabled: false, anti_scan: false, message: '' })
   const [rules, setRules] = useState<FirewallRule[]>([])
   const [loading, setLoading] = useState(false)
@@ -119,6 +125,7 @@ export function useFirewallModel() {
   const [sgSaving, setSgSaving] = useState(false)
   const [sgDlgOpen, setSgDlgOpen] = useState(false)
   const [sgForm, setSgForm] = useState<CloudSGForm>({ group_id: '', protocol: 'tcp', port: '', source: '', remark: '' })
+  const [sgSourceMode, setSgSourceMode] = useState<'all_v4' | 'all_v6' | 'custom'>('all_v4')
   const [sgActiveGroupId, setSgActiveGroupId] = useState('')
   const [sgSearch, setSgSearch] = useState('')
   const [sgActionFilter, setSgActionFilter] = useState('')
@@ -134,8 +141,11 @@ export function useFirewallModel() {
     setSgLoading(true)
     try {
       const query = forceRefresh ? '/firewall/cloud-sg?node=0&refresh=1' : '/firewall/cloud-sg?node=0'
-      const res = await api.get(query) as unknown as CloudSGResult
+      const raw = await api.get(query) as unknown as CloudSGResult
       if (seq !== sgSeq.current) return
+      const res = raw
+        ? { ...raw, groups: (raw.groups || []).map((g) => ({ ...g, rules: g.rules || [] })) }
+        : raw
       setCloudSG(res)
       setSgSelectedRefs([])
       const groups = res?.groups || []
@@ -223,11 +233,14 @@ export function useFirewallModel() {
   }
 
   const submitAdd = async () => {
-    let portsError = ''
-    let sourceError = ''
-    if (!form.ports.trim()) portsError = '请输入端口'
-    if (form.sourceMode === 'custom' && !form.source.trim()) sourceError = '请填写来源 IP / 网段'
+    const proto = normalizeProtocolInput(form.protocol)
+    const portsError = validatePortSpec(form.ports)
+    const sourceError = form.sourceMode === 'custom' ? (form.source.trim() ? validateIpOrCidr(form.source) : '请填写来源 IPv4 / IPv6 或 CIDR') : ''
     setErrors({ ports: portsError, source: sourceError })
+    if (!proto) {
+      toast.warning('请选择协议')
+      return
+    }
     if (portsError || sourceError) {
       toast.warning(portsError || sourceError)
       return
@@ -235,14 +248,14 @@ export function useFirewallModel() {
     setAddingLocal(true)
     try {
       await api.post('/firewall/rule', {
-        protocol: form.protocol,
-        ports: form.ports.trim(),
+        protocol: proto,
+        ports: form.ports.replace(/\s+/g, '').replace(/，/g, ','),
         source: form.sourceMode === 'custom' ? form.source.trim() : '',
         action: form.action,
         direction: form.direction,
         remark: form.remark.trim()
       })
-      toast.success('规则已添加并生效')
+      toast.success(proto === 'tcp+udp' ? 'TCP 与 UDP 规则已同时下发并生效' : '规则已添加并生效')
       setAddOpen(false)
       void load(false)
     } finally {
@@ -392,6 +405,7 @@ export function useFirewallModel() {
 
   const openSGAdd = () => {
     const groups = cloudSG?.groups || []
+    setSgSourceMode('all_v4')
     setSgForm((f) => ({
       ...f,
       group_id: sgActiveGroupId || f.group_id || (groups[0]?.id || ''),
@@ -402,22 +416,42 @@ export function useFirewallModel() {
     setSgDlgOpen(true)
   }
 
+  const changeSGSourceMode = (mode: 'all_v4' | 'all_v6' | 'custom') => {
+    setSgSourceMode(mode)
+    setSgForm((f) => ({
+      ...f,
+      source: mode === 'all_v4' ? '' : mode === 'all_v6' ? '::/0' : (f.source === '' || f.source === '::/0' || f.source === '0.0.0.0/0' ? '' : f.source)
+    }))
+  }
+
   const submitSGAdd = async () => {
-    if (sgForm.protocol !== 'all' && sgForm.protocol !== 'icmp' && !sgForm.port.trim()) {
-      toast.warning('请填写端口')
-      return
+    if (sgForm.protocol !== 'all' && sgForm.protocol !== 'icmp') {
+      const portErr = validatePortSpec(sgForm.port)
+      if (portErr) {
+        toast.warning(portErr)
+        return
+      }
+    }
+    const cleanSource = sgForm.source.trim()
+    if (cleanSource) {
+      const srcErr = validateIpOrCidr(cleanSource)
+      if (srcErr) {
+        toast.warning(srcErr)
+        return
+      }
     }
     setSgSaving(true)
     try {
-      await api.post('/firewall/cloud-sg/rule', {
+      const r: any = await api.post('/firewall/cloud-sg/rule', {
         node: 0,
         group_id: sgForm.group_id,
         protocol: sgForm.protocol,
-        port: sgForm.port.trim(),
-        source: sgForm.source.trim(),
+        port: sgForm.port.replace(/\s+/g, '').replace(/，/g, ','),
+        source: cleanSource,
         description: sgForm.remark.trim()
       })
-      toast.success('云侧规则已添加并生效')
+      if (r?.failed > 0) toast.warning(r.message || '部分云侧规则创建失败')
+      else toast.success(r?.message || '云侧规则已添加并生效')
       setSgDlgOpen(false)
       void loadCloudSG(true)
     } finally {
@@ -490,6 +524,8 @@ export function useFirewallModel() {
       : fw.message || ''
 
   return {
+    canWrite,
+    protocolLabel,
     fw,
     rules,
     loading,
@@ -548,6 +584,8 @@ export function useFirewallModel() {
     setSgDlgOpen,
     sgForm,
     setSgForm,
+    sgSourceMode,
+    changeSGSourceMode,
     sgActiveGroupId,
     setSgActiveGroupId,
     sgSearch,

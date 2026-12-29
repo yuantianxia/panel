@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { getProtectedReason, parseImportRulesJson, portSpecContains } from '../../src/pages/Firewall/firewall-utils'
+import {
+  getProtectedReason, normalizeProtocolInput, parseImportRulesJson, portSpecContains,
+  validateIpOrCidr, validatePortSpec
+} from '../../src/pages/Firewall/firewall-utils'
 import { buildFindingsCsv, humanizeAiError, parseScanReport } from '../../src/pages/Security/security-utils'
 
 describe('firewall-utils', () => {
@@ -26,6 +29,51 @@ describe('firewall-utils', () => {
     expect(res.valid).toHaveLength(1)
     expect(res.valid[0]).toEqual({ protocol: 'tcp', ports: '80,443', source: '', action: 'accept', direction: 'in', remark: 'web' })
     expect(res.errors).toHaveLength(2)
+  })
+
+  it('supports tcp+udp protocol and treats it as protected for SSH/panel TCP ports', () => {
+    expect(normalizeProtocolInput('TCP+UDP')).toBe('tcp+udp')
+    expect(normalizeProtocolInput('both')).toBe('tcp+udp')
+    expect(normalizeProtocolInput('icmp')).toBe('')
+    expect(getProtectedReason({ protocol: 'tcp+udp', ports: '22,443', direction: 'in' }, 8888, [22])).toBe('SSH 22')
+    expect(getProtectedReason({ protocol: 'tcp+udp', ports: '22', direction: 'out' }, 8888, [22])).toBe('')
+  })
+
+  it('validates IPv4, IPv6 and CIDR formats accurately', () => {
+    expect(validateIpOrCidr('192.168.1.1')).toBe('')
+    expect(validateIpOrCidr('10.0.0.0/24')).toBe('')
+    expect(validateIpOrCidr('2001:db8::1')).toBe('')
+    expect(validateIpOrCidr('2408:8000::/32')).toBe('')
+    expect(validateIpOrCidr('2001:db8:0:1:2:3:4:5')).toBe('')
+    expect(validateIpOrCidr('192.168.1.256')).not.toBe('')
+    expect(validateIpOrCidr('01.2.3.4')).not.toBe('')
+    expect(validateIpOrCidr('192.168.1.0/33')).not.toBe('')
+    expect(validateIpOrCidr('2001:db8::/129')).not.toBe('')
+    expect(validateIpOrCidr('2001:::1')).not.toBe('')
+    expect(validateIpOrCidr('1:2:3:4:5:6:7:8:9')).not.toBe('')
+    expect(validateIpOrCidr('fe80::1%eth0')).not.toBe('')
+    expect(validateIpOrCidr('10.0.0.1/8/24')).not.toBe('')
+  })
+
+  it('validates port specs including ranges and rejects out-of-range ports', () => {
+    expect(validatePortSpec('80, 443, 8000-8080')).toBe('')
+    expect(validatePortSpec('53')).toBe('')
+    expect(validatePortSpec('0')).not.toBe('')
+    expect(validatePortSpec('65536')).not.toBe('')
+    expect(validatePortSpec('9000-8000')).not.toBe('')
+  })
+
+  it('imports tcp+udp and IPv6 sources while rejecting invalid IPv6 sources', () => {
+    const res = parseImportRulesJson(JSON.stringify([
+      { protocol: 'tcp+udp', ports: '53', source: '2001:db8::/32', action: 'allow' },
+      { protocol: 'both', ports: '443', source: '0.0.0.0/0' },
+      { protocol: 'tcp+udp', ports: '53', source: '2001:::zz' }
+    ]))
+    expect(res.valid).toHaveLength(2)
+    expect(res.valid[0].protocol).toBe('tcp+udp')
+    expect(res.valid[0].source).toBe('2001:db8::/32')
+    expect(res.valid[1].protocol).toBe('tcp+udp')
+    expect(res.errors).toHaveLength(1)
   })
 })
 

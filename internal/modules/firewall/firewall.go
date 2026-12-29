@@ -63,23 +63,31 @@ var dbh *gorm.DB
 func Register(api gin.IRouter, rw gin.IRouter, listen string, gdb *gorm.DB) {
 	panelListen = listen
 	dbh = gdb
-	if err := gdb.AutoMigrate(&FirewallRule{}); err != nil {
+	if err := gdb.AutoMigrate(&FirewallRule{}, &IPBlockEntry{}); err != nil {
 		slog.Warn("防火墙规则表迁移失败", "err", err)
 	}
 	g := api.Group("/firewall")
+	w := rw.Group("/firewall")
 	g.GET("/status", status)
 	g.GET("/rules", listRules)
-	g.POST("/rule", addRule)
-	g.DELETE("/rule/:id", delRule)
-	g.POST("/rules/batch-delete", batchDelRules)
-	g.POST("/rules/import", importRules)
+	w.POST("/rule", addRule)
+	w.DELETE("/rule/:id", delRule)
+	w.POST("/rules/batch-delete", batchDelRules)
+	w.POST("/rules/import", importRules)
 	g.GET("/rules/export", exportRules)
-	g.POST("/sync", syncRules)
-	g.POST("/anti-scan", antiScan)
-	g.POST("/switch", switchFw)
-	g.POST("/install", install)
+	w.POST("/sync", syncRules)
+	w.POST("/anti-scan", antiScan)
+	w.POST("/switch", switchFw)
+	w.POST("/install", install)
 	// 云侧安全组/防火墙 API 托管：查询登录可读，增删规则仅 admin/operator
-	registerCloudSG(g, rw.Group("/firewall"))
+	registerCloudSG(g, w)
+	registerIPBlocklist(g, w)
+	go func() {
+		time.Sleep(3 * time.Second)
+		if n := restoreNativeBlocklist(); n > 0 {
+			slog.Info("启动时恢复本机 IP 封禁规则", "count", n)
+		}
+	}()
 }
 
 // detect 结果缓存：防火墙工具在面板运行期不变，缓存避免每次状态查询/规则操作
@@ -334,6 +342,30 @@ func marshalApplied(cmds []appliedCmd) string {
 	return string(b)
 }
 
+func normalizeProtocol(protocol string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "tcp":
+		return "tcp", nil
+	case "udp":
+		return "udp", nil
+	case "tcp+udp", "both":
+		return "tcp+udp", nil
+	default:
+		return "", fmt.Errorf("协议须为 tcp、udp 或 tcp+udp: %s", protocol)
+	}
+}
+
+func expandProtocols(protocol string) ([]string, error) {
+	norm, err := normalizeProtocol(protocol)
+	if err != nil {
+		return nil, err
+	}
+	if norm == "tcp+udp" {
+		return []string{"tcp", "udp"}, nil
+	}
+	return []string{norm}, nil
+}
+
 // ufwArgs 生成一条规则的 ufw 参数（不含 ufw 本体）。
 func ufwArgs(r *FirewallRule, group string, withComment bool) []string {
 	verb := "allow"
@@ -421,8 +453,20 @@ func applyRule(r *FirewallRule, tool string) ([]appliedCmd, error) {
 	return applyRuleWithReload(r, tool, true)
 }
 
+func removeOneCommand(tool string, r *FirewallRule, group string) (string, []string) {
+	if tool == "ufw" {
+		return "ufw", append([]string{"delete"}, ufwArgs(r, group, false)...)
+	}
+	_, fwRemove, _ := firewalldRuleArgs(r, group)
+	return "firewall-cmd", fwRemove
+}
+
 func applyRuleWithReload(r *FirewallRule, tool string, reload bool) ([]appliedCmd, error) {
 	if err := validateDirection(r, tool); err != nil {
+		return nil, err
+	}
+	protos, err := expandProtocols(r.Protocol)
+	if err != nil {
 		return nil, err
 	}
 	groups, err := expandGroups(r.Ports)
@@ -432,33 +476,53 @@ func applyRuleWithReload(r *FirewallRule, tool string, reload bool) ([]appliedCm
 	if err := validateSource(r.Source); err != nil {
 		return nil, err
 	}
+	type appliedItem struct {
+		rule  FirewallRule
+		group string
+	}
+	applied := []appliedItem{}
 	var cmds []appliedCmd
-	for _, g := range groups {
-		if tool == "ufw" {
-			args := ufwArgs(r, g, true)
-			out, code, err := runFirewall("firewall", 30*time.Second, "ufw", args...)
-			if err != nil && strings.Contains(out, "comment") {
-				// 老版本 ufw 不支持 comment，去注释重试
-				args = ufwArgs(r, g, false)
-				out, code, err = runFirewall("firewall", 30*time.Second, "ufw", args...)
+	rollback := func() {
+		for i := len(applied) - 1; i >= 0; i-- {
+			item := applied[i]
+			name, args := removeOneCommand(tool, &item.rule, item.group)
+			_, _, _ = runFirewall("firewall", 30*time.Second, name, args...)
+		}
+	}
+	for _, proto := range protos {
+		sub := *r
+		sub.Protocol = proto
+		for _, g := range groups {
+			if tool == "ufw" {
+				args := ufwArgs(&sub, g, true)
+				out, code, err := runFirewall("firewall", 30*time.Second, "ufw", args...)
+				if err != nil && strings.Contains(out, "comment") {
+					// 老版本 ufw 不支持 comment，去注释重试
+					args = ufwArgs(&sub, g, false)
+					out, code, err = runFirewall("firewall", 30*time.Second, "ufw", args...)
+				}
+				if err != nil {
+					rollback()
+					return nil, fmt.Errorf("ufw 执行 %s/%s 失败(exit %d): %s（已回滚本次已下发规则）", g, proto, code, out)
+				}
+				cmds = append(cmds, appliedCmd{Args: args, RemoveArgs: append([]string{"delete"}, ufwArgs(&sub, g, false)...)})
+			} else {
+				fwArgs, fwRemove, err := firewalldRuleArgs(&sub, g)
+				if err != nil {
+					rollback()
+					return nil, err
+				}
+				out, code, err := runFirewall("firewall", 30*time.Second, "firewall-cmd", fwArgs...)
+				if err != nil && (strings.Contains(out, "ALREADY_ENABLED") || strings.Contains(out, "already")) {
+					err = nil
+				}
+				if err != nil {
+					rollback()
+					return nil, fmt.Errorf("firewall-cmd 执行 %s/%s 失败(exit %d): %s（已回滚本次已下发规则）", g, proto, code, out)
+				}
+				cmds = append(cmds, appliedCmd{FwCmdArgs: fwArgs, RemoveFwCmdArgs: fwRemove})
 			}
-			if err != nil {
-				return cmds, fmt.Errorf("ufw 执行失败(exit %d): %s", code, out)
-			}
-			cmds = append(cmds, appliedCmd{Args: args, RemoveArgs: append([]string{"delete"}, args...)})
-		} else {
-			fwArgs, fwRemove, err := firewalldRuleArgs(r, g)
-			if err != nil {
-				return cmds, err
-			}
-			out, code, err := runFirewall("firewall", 30*time.Second, "firewall-cmd", fwArgs...)
-			if err != nil && (strings.Contains(out, "ALREADY_ENABLED") || strings.Contains(out, "already")) {
-				err = nil
-			}
-			if err != nil {
-				return cmds, fmt.Errorf("firewall-cmd 执行失败(exit %d): %s", code, out)
-			}
-			cmds = append(cmds, appliedCmd{FwCmdArgs: fwArgs, RemoveFwCmdArgs: fwRemove})
+			applied = append(applied, appliedItem{rule: sub, group: g})
 		}
 	}
 	if tool == "firewalld" && reload {
@@ -481,20 +545,20 @@ func removeRuleWithTool(r *FirewallRule, tool string, reload bool) error {
 	if err := validateDirection(r, tool); err != nil {
 		return err
 	}
+	protos, err := expandProtocols(r.Protocol)
+	if err != nil {
+		return err
+	}
 	groups, err := expandGroups(r.Ports)
 	if err != nil {
 		return err
 	}
-	for _, g := range groups {
-		if tool == "ufw" {
-			args := ufwArgs(r, g, r.Remark != "")
-			_, _, _ = runFirewall("firewall", 30*time.Second, "ufw", append([]string{"delete"}, args...)...)
-		} else {
-			_, fwRemove, err := firewalldRuleArgs(r, g)
-			if err != nil {
-				return err
-			}
-			_, _, _ = runFirewall("firewall", 30*time.Second, "firewall-cmd", fwRemove...)
+	for _, proto := range protos {
+		sub := *r
+		sub.Protocol = proto
+		for _, g := range groups {
+			name, args := removeOneCommand(tool, &sub, g)
+			_, _, _ = runFirewall("firewall", 30*time.Second, name, args...)
 		}
 	}
 	if tool == "firewalld" && reload {
@@ -662,7 +726,7 @@ func listRules(c *gin.Context) {
 
 func addRule(c *gin.Context) {
 	var req struct {
-		Protocol  string `binding:"required,oneof=tcp udp"`
+		Protocol  string `binding:"required"`
 		Ports     string `binding:"required"`
 		Source    string `json:"source"`
 		Action    string `binding:"required,oneof=accept deny"`
@@ -673,7 +737,18 @@ func addRule(c *gin.Context) {
 		core.BindErr(c, err)
 		return
 	}
-	if _, err := expandGroups(req.Ports); err != nil {
+	proto, err := normalizeProtocol(req.Protocol)
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	cleanPorts := strings.ReplaceAll(strings.ReplaceAll(req.Ports, "，", ","), " ", "")
+	if _, err := expandGroups(cleanPorts); err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	source := strings.TrimSpace(req.Source)
+	if err := validateSource(source); err != nil {
 		core.Err(c, 400, err.Error())
 		return
 	}
@@ -682,7 +757,7 @@ func addRule(c *gin.Context) {
 		core.Err(c, 400, err.Error())
 		return
 	}
-	r := FirewallRule{Protocol: req.Protocol, Ports: strings.ReplaceAll(req.Ports, "，", ","), Source: strings.TrimSpace(req.Source), Action: req.Action, Direction: req.Direction, Remark: strings.TrimSpace(req.Remark)}
+	r := FirewallRule{Protocol: proto, Ports: cleanPorts, Source: source, Action: req.Action, Direction: req.Direction, Remark: strings.TrimSpace(req.Remark)}
 	if err := validateDirection(&r, tool); err != nil {
 		core.Err(c, 400, err.Error())
 		return
@@ -791,7 +866,6 @@ func importRules(c *gin.Context) {
 	var lastErr string
 	for _, r := range req.Rules {
 		r.ID = 0
-		r.Protocol = strings.ToLower(strings.TrimSpace(r.Protocol))
 		r.Action = strings.ToLower(strings.TrimSpace(r.Action))
 		r.Direction = strings.ToLower(strings.TrimSpace(r.Direction))
 		if r.Direction == "" {
@@ -800,11 +874,20 @@ func importRules(c *gin.Context) {
 		if r.Action == "" {
 			r.Action = "accept"
 		}
-		if r.Protocol != "tcp" && r.Protocol != "udp" {
+		proto, err := normalizeProtocol(r.Protocol)
+		if err != nil {
 			fail++
-			lastErr = "协议须为 tcp/udp: " + r.Protocol
+			lastErr = err.Error()
 			continue
 		}
+		r.Protocol = proto
+		r.Ports = strings.ReplaceAll(strings.ReplaceAll(r.Ports, "，", ","), " ", "")
+		if err := validateSource(strings.TrimSpace(r.Source)); err != nil {
+			fail++
+			lastErr = err.Error()
+			continue
+		}
+		r.Source = strings.TrimSpace(r.Source)
 		if r.Action != "accept" && r.Action != "deny" {
 			r.Action = "accept"
 		}
