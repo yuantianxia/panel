@@ -99,6 +99,7 @@ export function useFirewallModel() {
   const [rules, setRules] = useState<FirewallRule[]>([])
   const [loading, setLoading] = useState(false)
   const [installing, setInstalling] = useState(false)
+  const [uninstalling, setUninstalling] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [antiScanning, setAntiScanning] = useState(false)
@@ -401,6 +402,30 @@ export function useFirewallModel() {
     }
   }
 
+  const uninstallFw = async () => {
+    if (uninstalling || fw.tool === 'none') return
+    const name = fw.tool === 'ufw' ? 'ufw' : 'firewalld'
+    try {
+      await confirmBox({
+        title: `卸载系统防火墙 ${name}`,
+        content: `将先关闭 ${name} 再卸载软件包（ufw 配置一并清除），当前基于它的端口放行与拦截规则全部失效，本机端口层面将直接放行（云服务器仍受云安全组保护）。面板保留已保存的端口规则记录，重装后可全量同步；原通过 ${name} 生效的 IP 封禁会自动迁移到 nftables/iptables。确认继续卸载？`,
+        okText: '确认卸载',
+        cancelText: '取消',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    setUninstalling(true)
+    try {
+      const r: any = await api.post('/firewall/uninstall', {}, { timeout: 620000 })
+      toast.success(r?.message || '防火墙已卸载')
+      await load(false)
+    } finally {
+      setUninstalling(false)
+    }
+  }
+
   // ---- Cloud SG actions ----
 
   const openSGAdd = () => {
@@ -530,6 +555,7 @@ export function useFirewallModel() {
     rules,
     loading,
     installing,
+    uninstalling,
     syncing,
     switching,
     antiScanning,
@@ -574,6 +600,7 @@ export function useFirewallModel() {
     toggleAntiScan,
     switchFw,
     installFw,
+    uninstallFw,
     load,
     // cloud SG
     cloudSG,

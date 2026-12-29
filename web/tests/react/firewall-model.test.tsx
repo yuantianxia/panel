@@ -33,6 +33,8 @@ beforeEach(() => {
   apiMock.post.mockReset()
   apiMock.put.mockReset()
   apiMock.delete.mockReset()
+  feedbackMock.confirmBox.mockReset()
+  feedbackMock.toast.success.mockReset()
 })
 
 describe('useFirewallModel（云服务器防火墙状态）', () => {
@@ -92,5 +94,56 @@ describe('useFirewallModel（云服务器防火墙状态）', () => {
     const { result } = await boot()
     expect(result.current.toolLabel).toBe('端口直通 · 未安装防火墙')
     expect(result.current.statusTone).toBe('neutral')
+  })
+})
+describe('useFirewallModel（卸载系统防火墙）', () => {
+  it('确认后调用 /firewall/uninstall 并刷新为未安装状态', async () => {
+    let tool = 'ufw'
+    apiMock.get.mockImplementation((url: string) => {
+      if (url === '/firewall/status') return Promise.resolve({ tool, enabled: tool === 'ufw', anti_scan: false })
+      if (url === '/firewall/rules') return Promise.resolve([])
+      return Promise.resolve({ supported: false, groups: [] })
+    })
+    feedbackMock.confirmBox.mockResolvedValueOnce(true)
+    apiMock.post.mockImplementation(async (url: string) => {
+      if (url === '/firewall/uninstall') tool = 'none'
+      return { message: '已卸载 ufw' }
+    })
+    const { result } = await boot()
+    expect(result.current.fw.tool).toBe('ufw')
+    await act(async () => { await result.current.uninstallFw() })
+    expect(feedbackMock.confirmBox).toHaveBeenCalledWith(expect.objectContaining({ danger: true }))
+    expect(apiMock.post).toHaveBeenCalledWith('/firewall/uninstall', {}, { timeout: 620000 })
+    expect(feedbackMock.toast.success).toHaveBeenCalledWith('已卸载 ufw')
+    expect(result.current.fw.tool).toBe('none')
+    expect(result.current.uninstalling).toBe(false)
+  })
+
+  it('取消确认时不发起卸载请求', async () => {
+    setup({ tool: 'firewalld', enabled: true, anti_scan: false })
+    feedbackMock.confirmBox.mockRejectedValueOnce(new Error('cancel'))
+    const { result } = await boot()
+    await act(async () => { await result.current.uninstallFw() })
+    expect(apiMock.post).not.toHaveBeenCalledWith('/firewall/uninstall', expect.anything(), expect.anything())
+    expect(result.current.uninstalling).toBe(false)
+  })
+})
+
+describe('FirewallOverview（卸载防火墙按钮）', () => {
+  it('已安装防火墙时对有写权限用户显示卸载按钮，只读用户不显示', async () => {
+    const { render, screen, fireEvent, cleanup } = await import('@testing-library/react')
+    const { FirewallOverview } = await import('../../src/pages/Firewall/components/FirewallOverview')
+    setup({ tool: 'ufw', enabled: true, anti_scan: false })
+    const { result } = await boot()
+    const uninstallSpy = vi.fn()
+    const model = { ...result.current, canWrite: true, uninstallFw: uninstallSpy }
+    render(<FirewallOverview model={model} />)
+    const btn = screen.getByRole('button', { name: /卸载防火墙/ })
+    fireEvent.click(btn)
+    expect(uninstallSpy).toHaveBeenCalledTimes(1)
+    cleanup()
+
+    render(<FirewallOverview model={{ ...model, canWrite: false }} />)
+    expect(screen.queryByRole('button', { name: /卸载防火墙/ })).toBeNull()
   })
 })

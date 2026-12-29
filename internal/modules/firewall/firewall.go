@@ -79,6 +79,7 @@ func Register(api gin.IRouter, rw gin.IRouter, listen string, gdb *gorm.DB) {
 	w.POST("/anti-scan", antiScan)
 	w.POST("/switch", switchFw)
 	w.POST("/install", install)
+	w.POST("/uninstall", uninstall)
 	// 云侧安全组/防火墙 API 托管：查询登录可读，增删规则仅 admin/operator
 	registerCloudSG(g, w)
 	registerIPBlocklist(g, w)
@@ -1096,4 +1097,86 @@ func install(c *gin.Context) {
 	resetDetect() // 新装的工具立即被识别，无需等探测缓存过期
 	core.OK(c, gin.H{"ok": true, "tool": tool, "ssh_ports": sshPorts,
 		"message": "安装完成，已放行 SSH(" + strings.Join(sshPorts, "/") + "/tcp) 与面板端口 " + panelPort() + "/tcp"})
+}
+
+// uninstall 卸载系统防火墙：先停用再移除软件包，避免内核残留拦截规则。
+// 原走 ufw/firewalld 的 IP 封禁自动迁移到 nftables/iptables，防止卸载后封禁静默失效；
+// 面板端口规则记录保留在库中（重新安装后可全量同步）。
+func uninstall(c *gin.Context) {
+	tool, err := detect()
+	if err != nil {
+		core.Err(c, 400, "当前未检测到已安装的 ufw 或 firewalld，无需卸载")
+		return
+	}
+	pm, err := detectPM()
+	if err != nil {
+		core.Err(c, 400, err.Error())
+		return
+	}
+	var out string
+	var code int
+	if tool == "ufw" {
+		out, code, err = runFirewall("firewall", 60*time.Second, "ufw", "disable")
+		if err != nil || code != 0 {
+			core.Err(c, 500, fmt.Sprintf("停用 ufw 失败(exit %d)，已中止卸载: %s", code, strings.TrimSpace(out)))
+			return
+		}
+		out, code, err = runFirewall("firewall", 600*time.Second, "sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get purge -y ufw")
+	} else {
+		out, code, err = runFirewall("firewall", 60*time.Second, "sh", "-c", "systemctl disable --now firewalld")
+		if err != nil || code != 0 {
+			core.Err(c, 500, fmt.Sprintf("停用 firewalld 失败(exit %d)，已中止卸载: %s", code, strings.TrimSpace(out)))
+			return
+		}
+		out, code, err = runFirewall("firewall", 600*time.Second, "sh", "-c", pm+" remove -y firewalld")
+	}
+	if err != nil || code != 0 {
+		core.Err(c, 500, fmt.Sprintf("卸载 %s 软件包失败(exit %d): %s", tool, code, strings.TrimSpace(out)))
+		return
+	}
+	resetDetect()
+	resetNative()
+	migrated, unmigrated := 0, 0
+	if dbh != nil {
+		core.SetSetting(dbh, KAntiScan, "0")
+		var rows []IPBlockEntry
+		if err := dbh.Where("backend = ?", tool).Find(&rows).Error; err == nil {
+			for i := range rows {
+				backends := blockBackendCandidates(rows[i].Family)
+				okMig := false
+				for _, backend := range backends {
+					if backend != blockBackendNft && backend != blockBackendIPTables {
+						continue
+					}
+					if err := applyBlockOnBackend(&rows[i], backend); err == nil {
+						if err := dbh.Model(&rows[i]).Update("backend", backend).Error; err == nil {
+							okMig = true
+							break
+						}
+					}
+				}
+				if okMig {
+					migrated++
+				} else {
+					unmigrated++
+				}
+			}
+		}
+	}
+	slog.Info("系统防火墙已卸载", "tool", tool, "block_migrated", migrated, "block_unmigrated", unmigrated)
+	msg := fmt.Sprintf("已卸载 %s 软件包并清除系统防火墙规则，端口当前在本机直接放行", tool)
+	if tool == "ufw" {
+		msg = "已卸载 ufw 并清理配置与防火墙规则，端口当前在本机直接放行"
+	}
+	if migrated > 0 {
+		msg += fmt.Sprintf("；%d 条 IP 封禁已迁移至 nftables/iptables 继续生效", migrated)
+	}
+	if unmigrated > 0 {
+		msg += fmt.Sprintf("；警告：%d 条 IP 封禁因本机无可用 nftables/iptables 未能恢复，请在 IP 黑名单页核查", unmigrated)
+	}
+	core.OK(c, gin.H{
+		"ok": true, "tool": tool,
+		"migrated_blocks": migrated, "unmigrated_blocks": unmigrated,
+		"message": msg,
+	})
 }

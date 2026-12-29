@@ -1,5 +1,5 @@
 import { Switch } from '@heroui/react/switch'
-import { Download, LockKeyhole, Plus, RefreshCw, Shield, ShieldCheck } from 'lucide-react'
+import { Download, LockKeyhole, Plus, RefreshCw, Shield, ShieldCheck, Trash2 } from 'lucide-react'
 import { Button, StatusPill } from '../../../components/kit'
 import type { FirewallModel } from '../useFirewallModel'
 
@@ -41,13 +41,13 @@ export function FirewallOverview({ model }: { model: FirewallModel }) {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {fw.tool !== 'none' ? (
             <>
               {canWrite ? (
                 <Switch
                   isSelected={fw.enabled}
-                  isDisabled={model.switching}
+                  isDisabled={model.switching || model.uninstalling}
                   onChange={(value) => void model.switchFw(value)}
                   aria-label="启用系统防火墙"
                 >
@@ -58,8 +58,20 @@ export function FirewallOverview({ model }: { model: FirewallModel }) {
                   </Switch.Content>
                 </Switch>
               ) : null}
-              {canWrite && fw.enabled ? (
+              {canWrite && fw.enabled && !model.uninstalling ? (
                 <Button size="sm" type="primary" icon={Plus} onClick={model.openAdd}>快速添加端口</Button>
+              ) : null}
+              {canWrite ? (
+                <Button
+                  size="sm"
+                  type="danger-ghost"
+                  icon={Trash2}
+                  loading={model.uninstalling}
+                  disabled={model.switching || model.installing}
+                  onClick={() => void model.uninstallFw()}
+                >
+                  {model.uninstalling ? '卸载中…' : '卸载防火墙'}
+                </Button>
               ) : null}
             </>
           ) : canWrite ? (
