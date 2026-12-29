@@ -1,15 +1,15 @@
 {
-  "version": "0.42.276",
-  "notes": "clupanel 0.42.276 (CNB cloud build)",
+  "version": "0.42.277",
+  "notes": "clupanel 0.42.277 (CNB cloud build)",
   "arch": {
     "amd64": {
-      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.276/clupanel-linux-amd64",
-      "sha256": "5498e1ce6e4717824f0358e787d9ed3967c7331729ca102083fd64e50936e2b8",
+      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.277/clupanel-linux-amd64",
+      "sha256": "1b31750743873382fcd70c990079c1693bb7ec48a63ab70e018a17bc3f988ad9",
       "encoding": ""
     },
     "arm64": {
-      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.276/clupanel-linux-arm64",
-      "sha256": "49f66b6ff18e664c6ab9ed481bca5b9e547978c9b51a5fb8222b31e9dedcae66",
+      "url": "https://cnb.cool/hanyuxin/panel/-/releases/download/panel-v0.42.277/clupanel-linux-arm64",
+      "sha256": "f5954b451dd65948e2f7a2cf5ccef4bda1aa48783330f4ce0977beccf216588b",
       "encoding": ""
     }
   }
