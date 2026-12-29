@@ -8,12 +8,13 @@ import {
 } from '../../components/kit'
 import { fmtTime } from '../../utils'
 import {
-  appKey, imgKey, presetKeys, searchKey, sourceOptions, mirrorPresets, statKey, stateLabel, stateTone,
+  appKey, imgKey, presetKeys, sourceOptions, mirrorPresets, statKey, stateLabel, stateTone,
   topoTone, useDockerStoreModel, type DockerStoreModel
 } from './useDockerStoreModel'
 import { Chip, TemplateAvatar, WorkspacePanel } from './bits'
 import DeployDrawer from './DeployDrawer'
 import ContainerDetailDrawer from './ContainerDetailDrawer'
+import { CatalogCredDialog, CatalogDetailDrawer, CatalogSearchPanel } from './CatalogViews'
 import {
   BackupDialog, ComposeDialog, CredDialog, CredEditDialog, CustomDialog, HistoryDialog, LogDialog,
   NetDialog, NetMembersDialog, PullDialog, UpdateDialog, VolDetailDialog
@@ -269,25 +270,7 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
     { key: 'Size', header: '大小', width: 110, align: 'end', cell: (row) => <span className="font-mono tabular-nums">{row.Size}</span> },
     { key: 'CreatedSince', header: '创建于', width: 150, cell: (row) => row.CreatedSince }
   ]
-  const searchColumns: DataTableColumn<any>[] = [
-    {
-      key: 'name', header: '镜像', cell: (row) => (
-        <div className="min-w-0">
-          <b className="font-mono">{row.name}</b>
-          <p className="text-xs text-muted">{row.description}</p>
-        </div>
-      )
-    },
-    { key: 'star_count', header: 'Stars', width: 100, align: 'end', cell: (row) => <span className="font-mono tabular-nums">{row.star_count}</span> },
-    { key: 'official', header: '官方', width: 90, cell: (row) => (row.official ? <StatusPill label="OFFICIAL" tone="ok" /> : null) },
-    {
-      key: 'actions', header: '操作', width: 110, align: 'end', cell: (row) => (
-        <Button size="sm" type="primary" disabled={!model.docker?.installed} loading={model.pulling === row.name} onClick={() => void model.pullImage(row.name)}>
-          拉取
-        </Button>
-      )
-    }
-  ]
+
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -314,32 +297,7 @@ function ImagesTab({ model }: { model: DockerStoreModel }) {
         />
       </WorkspacePanel>
 
-      <WorkspacePanel title="线上镜像搜索" description="Docker Hub 搜索，一键拉取到本地" icon={Cloud}>
-        <div className="flex min-w-0 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Input
-                value={model.searchTerm}
-                onChange={model.setSearchTerm}
-                placeholder="如 nginx / redis / postgres"
-                aria-label="搜索线上镜像"
-                className="w-[280px]"
-                onKeyDown={(event) => { if (event.key === 'Enter') void model.doSearch() }}
-              />
-              <Button size="sm" loading={model.searchLoading} onClick={() => void model.doSearch()}>搜索</Button>
-            </div>
-            <span className="text-xs text-muted">拉取过程会在弹窗中输出进度</span>
-          </div>
-          <DataTable
-            ariaLabel="线上镜像搜索"
-            columns={searchColumns}
-            rows={model.searchRows}
-            rowKey={searchKey}
-            loading={model.searchLoading}
-            emptyTitle="输入关键词搜索线上镜像"
-          />
-        </div>
-      </WorkspacePanel>
+      <CatalogSearchPanel model={model} />
     </div>
   )
 }
@@ -745,6 +703,10 @@ export default function DockerStorePage() {
 
       {/* 容器详情抽屉 */}
       <ContainerDetailDrawer model={model} />
+
+      {/* 毫秒镜像目录详情与凭证 */}
+      <CatalogDetailDrawer model={model} />
+      <CatalogCredDialog model={model} />
 
       {/* 网络成员 */}
       <NetMembersDialog model={model} />

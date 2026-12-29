@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -689,97 +688,59 @@ func dockerVolumeRemove(c *gin.Context) {
 	core.OK(c, nil)
 }
 
-// builtinImages 常用镜像清单（Docker Hub 被墙时的搜索回退，可自由输入任意镜像名拉取）。
-var builtinImages = []map[string]any{
-	{"name": "nginx", "description": "Official build of Nginx.", "star_count": 20000, "official": true},
-	{"name": "redis", "description": "Redis is an open source key-value store.", "star_count": 13000, "official": true},
-	{"name": "mysql", "description": "MySQL is a widely used, open-source relational database.", "star_count": 15000, "official": true},
-	{"name": "postgres", "description": "PostgreSQL object-relational database.", "star_count": 13000, "official": true},
-	{"name": "mongo", "description": "MongoDB document database.", "star_count": 11000, "official": true},
-	{"name": "mariadb", "description": "MariaDB is a community-developed fork of MySQL.", "star_count": 6000, "official": true},
-	{"name": "node", "description": "Node.js JavaScript runtime.", "star_count": 12000, "official": true},
-	{"name": "python", "description": "Python programming language.", "star_count": 11000, "official": true},
-	{"name": "golang", "description": "Go programming language.", "star_count": 9000, "official": true},
-	{"name": "openjdk", "description": "OpenJDK Java runtime.", "star_count": 7000, "official": true},
-	{"name": "rabbitmq", "description": "RabbitMQ message broker.", "star_count": 5000, "official": true},
-	{"name": "elasticsearch", "description": "Elasticsearch search engine.", "star_count": 6000, "official": true},
-	{"name": "traefik", "description": "Traefik reverse proxy / load balancer.", "star_count": 4000, "official": true},
-	{"name": "grafana/grafana", "description": "Grafana metrics dashboards.", "star_count": 4500},
-	{"name": "prometheus", "description": "Prometheus monitoring.", "star_count": 5000, "official": true},
-	{"name": "minio/minio", "description": "S3-compatible object storage.", "star_count": 3000},
-	{"name": "n8nio/n8n", "description": "n8n workflow automation.", "star_count": 2500},
-	{"name": "gitea/gitea", "description": "Gitea self-hosted Git service.", "star_count": 1500},
-	{"name": "linuxserver/uptime-kuma", "description": "Uptime-Kuma self-hosted monitor.", "star_count": 800},
-	{"name": "halo-dev/halo", "description": "Halo 博客/建站系统。", "star_count": 400},
-}
-
-// dockerSearch 线上镜像搜索：优先 Docker Hub API（3s 超时），被墙自动回退内置清单。
-func dockerSearch(c *gin.Context) {
-	term := strings.TrimSpace(c.Query("term"))
-	if term == "" {
-		core.OK(c, []map[string]any{})
-		return
-	}
-	if rows := hubSearchAPI(term); rows != nil {
-		core.OK(c, rows)
-		return
-	}
-	// 回退：内置清单按关键词过滤
-	out := []map[string]any{}
-	term = strings.ToLower(term)
-	for _, m := range builtinImages {
-		name, _ := m["name"].(string)
-		desc, _ := m["description"].(string)
-		if term == "" || strings.Contains(strings.ToLower(name), term) || strings.Contains(strings.ToLower(desc), term) {
-			row := map[string]any{"name": name, "description": desc, "star_count": m["star_count"], "official": m["official"], "builtin": true}
-			out = append(out, row)
-		}
-	}
-	core.OK(c, out)
-}
-
-func hubSearchAPI(term string) []map[string]any {
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("https://hub.docker.com/v2/search/repositories/?query=" + url.QueryEscape(term) + "&page_size=12")
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil
-	}
-	var data struct {
-		Results []map[string]any `json:"results"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || len(data.Results) == 0 {
-		return nil
-	}
-	return data.Results
-}
-
-// dockerPull 拉取镜像（同步限时执行）。
-func dockerPull(c *gin.Context) {
+// dockerPull 拉取镜像（同步限时执行；来自 1ms 目录的镜像优先走对应源的毫秒加速域名）。
+func (m *Module) dockerPull(c *gin.Context) {
 	var req struct {
-		Image string `binding:"required"`
+		Image  string `binding:"required"`
+		Source string `json:"source"`
+		Tag    string `json:"tag"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
 	}
 	image := strings.TrimSpace(req.Image)
-	if image == "" || strings.ContainsAny(image, ";|&`$") {
+	if image == "" || len(image) > 300 || strings.ContainsAny(image, " \t\r\n;|&`$") {
 		core.Err(c, 400, "镜像名非法")
 		return
 	}
-	mirror, note := resolveMirror("auto", "compose")
-	actual := image
-	if mirror.Docker != "" && dockerHubImage(image) {
-		actual = proxyImage(image, mirror.Docker)
+	tag := strings.TrimSpace(req.Tag)
+	if tag != "" {
+		if !msTagRe.MatchString(tag) {
+			core.Err(c, 400, "镜像 Tag 非法")
+			return
+		}
+		image = msAppendTag(image, tag)
+	}
+	source := strings.TrimSpace(req.Source)
+	if source == "" {
+		if first, _, ok := strings.Cut(image, "/"); ok && strings.Contains(first, ".") {
+			source = first
+		}
+	}
+	if source != "" && (len(source) > 100 || !msSourceRe.MatchString(source)) {
+		core.Err(c, 400, "镜像源标识非法")
+		return
+	}
+	var actual, note string
+	if source != "" || dockerHubImage(image) {
+		if mirrorHost := m.msMirrorHost(source); mirrorHost != "" {
+			actual = msMirrorImage(image, source, mirrorHost)
+			note = "毫秒镜像加速（" + mirrorHost + "）"
+		}
+	}
+	if actual == "" {
+		mirror, fallbackNote := resolveMirror("auto", "compose")
+		note = fallbackNote
+		actual = image
+		if mirror.Docker != "" && dockerHubImage(image) {
+			actual = proxyImage(image, mirror.Docker)
+		}
 	}
 	out, code, err := execx.Run("appstore", 15*time.Minute, "docker", "pull", actual)
 	if (err != nil || code != 0) && actual != image {
 		out, code, err = execx.Run("appstore", 15*time.Minute, "docker", "pull", image)
-		note = "官方源回退"
+		note = "官方源回退（" + note + "不可用）"
 	}
 	if err != nil || code != 0 {
 		core.Err(c, 500, explainComposeError(out, code).Error())

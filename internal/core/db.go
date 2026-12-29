@@ -18,27 +18,28 @@ var Version = "0.42.0" // 编译时由 -ldflags "-X ...core.Version=<tag>" 注�
 
 // Setting 表的保留键（各模块共享的 JSON 配置）。
 const (
-	KNotifyEmail    = "notify_email_json"
-	KNotifyWebhook  = "notify_webhook_json"
-	KMysqlCfg       = "dbmgr_mysql_json"
-	KPgCfg          = "dbmgr_pg_json"
-	KS3Cfg          = "objectstore_s3_json"
-	KNodeToken      = "nodes_token"
-	KApiToken       = "openapi_token" // 开放 API / MCP Token（空 = 未启用）
-	KMcpToken       = "mcp_token"    // MCP Server 专用 Token（与开放 API Token 相互独立）
-	KAppSourceURL   = "appstore_source_url"
+	KNotifyEmail     = "notify_email_json"
+	KNotifyWebhook   = "notify_webhook_json"
+	KMysqlCfg        = "dbmgr_mysql_json"
+	KPgCfg           = "dbmgr_pg_json"
+	KS3Cfg           = "objectstore_s3_json"
+	KNodeToken       = "nodes_token"
+	KApiToken        = "openapi_token" // 开放 API / MCP Token（空 = 未启用）
+	KMcpToken        = "mcp_token"     // MCP Server 专用 Token（与开放 API Token 相互独立）
+	KAppSourceURL    = "appstore_source_url"
 	KPanelTLSBinding = "panel_tls_binding" // CLOUD-18：面板 HTTPS 当前绑定的证书主域（权威记录）
-	KAppSourceCache = "appstore_source_cache"
-	KAppSources     = "appstore_sources_v2" // 软件商店多仓库源（JSON 数组，含每源清单缓存）
-	KGithubAccel    = "appstore_github_accel" // GitHub 加速前缀（ghproxy 风格，空=不启用回退内置加速源）
-	KUpgradeURL     = "upgrade_manifest_url" // 面板在线自升级清单地址（JSON）
-	KPanelName      = "panel_name"           // 自定义面板名称（空 = 默认「云枢面板」）
-	KSessionPolicy  = "session_auto_kick"    // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
+	KAppSourceCache  = "appstore_source_cache"
+	KAppSources      = "appstore_sources_v2"       // 软件商店多仓库源（JSON 数组，含每源清单缓存）
+	KGithubAccel     = "appstore_github_accel"     // GitHub 加速前缀（ghproxy 风格，空=不启用回退内置加速源）
+	KMsCatalogCfg    = "appstore_1ms_catalog_json" // 毫秒镜像开放平台凭证（AppKey 明文 + AppSecret AES-GCM）
+	KUpgradeURL      = "upgrade_manifest_url"      // 面板在线自升级清单地址（JSON）
+	KPanelName       = "panel_name"                // 自定义面板名称（空 = 默认「云枢面板」）
+	KSessionPolicy   = "session_auto_kick"         // 在线会话自动踢出策略（JSON：不登录/不在线超时分钟，0=不启用）
 
-	KCdnKey        = "cdn_hscdn_key"  // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
-	KCdnAliyunKey  = "cdn_aliyun_key" // 阿里云 CDN 凭据 JSON（ESA/CDN 共用，AES-GCM 加密）
+	KCdnKey        = "cdn_hscdn_key"   // 恒枢云 SCDN API 密钥（AES-GCM 加密后的 hex，空 = 未配置 CDN）
+	KCdnAliyunKey  = "cdn_aliyun_key"  // 阿里云 CDN 凭据 JSON（ESA/CDN 共用，AES-GCM 加密）
 	KCdnTencentKey = "cdn_tencent_key" // 腾讯云 CDN 凭据 JSON（EdgeOne，AES-GCM 加密）
-	KUiBg   = "ui_bg_json"    // 全局背景配置（mode: none|url|upload；upload 文件落 data/bg/）
+	KUiBg          = "ui_bg_json"      // 全局背景配置（mode: none|url|upload；upload 文件落 data/bg/）
 
 	KNavHidden = "ui_nav_hidden_json" // 侧边栏隐藏的功能模块（JSON 字符串数组，存路由 path）
 
@@ -59,11 +60,11 @@ const (
 	KOAuthGlobal    = "oauth_global_json"
 
 	// 移动 APP（docs/APP.md §7）：对外地址、APK 分发与自更新检查。
-	KAppPublicURL    = "app_public_url"    // 面板对外访问地址（扫码登录 qr_text 的 host；空 = 自动推导）
-	KAppApkURL       = "app_apk_url"       // Android APK 下载地址（APP 自更新 + 设置页下载入口）
+	KAppPublicURL    = "app_public_url"     // 面板对外访问地址（扫码登录 qr_text 的 host；空 = 自动推导）
+	KAppApkURL       = "app_apk_url"        // Android APK 下载地址（APP 自更新 + 设置页下载入口）
 	KAppLatestVer    = "app_latest_version" // APP 最新版本号（与 /api/app/check-update 比对）
 	KAppReleaseNotes = "app_release_notes"  // APP 最新版更新说明
-	KAppApkSha256    = "app_apk_sha256"    // APP 更新包 SHA256（下载后校验，防篡改/防错包）
+	KAppApkSha256    = "app_apk_sha256"     // APP 更新包 SHA256（下载后校验，防篡改/防错包）
 )
 
 // GetSetting 读取一个 KV 配置（不存在返回空串）。

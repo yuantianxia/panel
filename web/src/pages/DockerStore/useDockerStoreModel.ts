@@ -10,7 +10,7 @@ export type DockerStoreModel = ReturnType<typeof useDockerStoreModel>
 /* ---- 表格行键：后端返回的行没有统一 id，显式给键避免重复 key 警告 ---- */
 export const statKey = (r: any, i: number) => String(r?.Name ?? i)
 export const imgKey = (r: any, i: number) => `${r?.Repository ?? ''}:${r?.Tag ?? ''}:${i}`
-export const searchKey = (r: any, i: number) => String(r?.name ?? i)
+export const searchKey = (r: any, i: number) => `${r?.source ?? ''}/${r?.namespace ?? ''}/${r?.name ?? i}`
 export const appKey = (r: any, i: number) => String(r?.app?.id ?? r?.app?.name ?? i)
 export const historyKey = (r: any, i: number) => `${r?.at ?? ''}:${i}`
 export const mountKey = (r: any, i: number) => `${r?.source ?? ''}:${r?.destination ?? ''}:${i}`
@@ -175,10 +175,34 @@ export function useDockerStoreModel() {
   const [volRows, setVolRows] = useState<any[]>([])
   const [volLoading, setVolLoading] = useState(false)
 
-  // ---- 镜像搜索 / 拉取 ----
+  // ---- 镜像搜索 / 拉取（毫秒镜像 1ms.run 目录） ----
   const [searchTerm, setSearchTerm] = useState('')
   const [searchRows, setSearchRows] = useState<any[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
+  const [searchTotal, setSearchTotal] = useState(0)
+  const [searchPage, setSearchPage] = useState(1)
+  const [searchSource, setSearchSource] = useState('')
+  const [searchSort, setSearchSort] = useState('pull_count')
+  const [catalogConfigured, setCatalogConfigured] = useState(false)
+  const [catalogCfgLoaded, setCatalogCfgLoaded] = useState(false)
+  const [catalogMode, setCatalogMode] = useState('')
+  const [catalogAppKey, setCatalogAppKey] = useState('')
+  const [catalogRegistries, setCatalogRegistries] = useState<any[]>([])
+  const [catalogCredDlg, setCatalogCredDlg] = useState(false)
+  const [catalogCredForm, setCatalogCredForm] = useState({ appKey: '', appSecret: '', clearSecret: false })
+  const [catalogCredSaving, setCatalogCredSaving] = useState(false)
+  const [catalogCredTesting, setCatalogCredTesting] = useState(false)
+  const [catalogDetailDlg, setCatalogDetailDlg] = useState(false)
+  const [catalogDetailRow, setCatalogDetailRow] = useState<any | null>(null)
+  const [catalogDetail, setCatalogDetail] = useState<any | null>(null)
+  const [catalogDetailLoading, setCatalogDetailLoading] = useState(false)
+  const [catalogDetailTab, setCatalogDetailTab] = useState<'readme' | 'tags'>('readme')
+  const [tagRows, setTagRows] = useState<any[]>([])
+  const [tagTotal, setTagTotal] = useState(0)
+  const [tagPage, setTagPage] = useState(1)
+  const [tagQuery, setTagQuery] = useState('')
+  const [tagLoading, setTagLoading] = useState(false)
+  const catalogDetailSeq = useRef(0)
   const [pulling, setPulling] = useState('')
   const [pullDlg, setPullDlg] = useState(false)
   const [pullImageName, setPullImageName] = useState('')
@@ -290,6 +314,7 @@ export function useDockerStoreModel() {
   // ---- 加载 ----
   const loadRef = useRef<() => Promise<void>>(async () => {})
   const openMirrorsRef = useRef<() => Promise<void>>(async () => {})
+  const catalogConfigRef = useRef<(initial?: boolean) => Promise<void>>(async () => {})
 
   const load = async () => {
     setLoading(true)
@@ -474,26 +499,181 @@ export function useDockerStoreModel() {
     } catch { /* ignore */ }
   }
 
-  // ---- 镜像搜索 / 拉取 ----
-  const doSearch = async () => {
-    if (!searchTerm.trim()) return
+  // ---- 镜像搜索 / 拉取（毫秒镜像 1ms.run） ----
+  const doSearch = async (page = 1, overrides?: { source?: string; sort?: string }) => {
+    const source = overrides?.source ?? searchSource
+    const sort = overrides?.sort ?? searchSort
     setSearchLoading(true)
     try {
-      setSearchRows((await api.get('/apps/docker/search', { params: { term: searchTerm.trim() } })) as any[])
+      const d: any = await api.get('/apps/docker/search', {
+        params: { term: searchTerm.trim(), source, sort, page, page_size: 20 }
+      })
+      setSearchRows(Array.isArray(d?.list) ? d.list : [])
+      setSearchTotal(Number(d?.total ?? 0))
+      setSearchPage(Number(d?.page ?? page))
     } catch {
       setSearchRows([])
+      setSearchTotal(0)
     } finally {
       setSearchLoading(false)
     }
   }
 
-  const pullImage = async (name: string) => {
-    setPullImageName(name)
-    setPullOutput('开始拉取…')
+  const loadCatalogConfig = async (initial = false) => {
+    try {
+      const cfg: any = await api.get('/apps/docker/catalog/config')
+      const configured = !!cfg?.configured
+      setCatalogConfigured(configured)
+      setCatalogMode(cfg?.mode || '')
+      setCatalogAppKey(cfg?.app_key || '')
+      if (configured) {
+        try {
+          const regs = (await api.get('/apps/docker/catalog/registries', { silent: true })) as any[]
+          setCatalogRegistries(Array.isArray(regs) ? regs : [])
+        } catch {
+          setCatalogRegistries([])
+        }
+        if (initial) await doSearch(1)
+      } else {
+        setCatalogRegistries([])
+        setSearchRows([])
+        setSearchTotal(0)
+      }
+    } catch {
+      setCatalogConfigured(false)
+    } finally {
+      setCatalogCfgLoaded(true)
+    }
+  }
+
+  useEffect(() => {
+    catalogConfigRef.current = loadCatalogConfig
+  })
+
+  const openCatalogCredDlg = () => {
+    setCatalogCredForm({ appKey: catalogAppKey, appSecret: '', clearSecret: false })
+    setCatalogCredDlg(true)
+  }
+
+  const saveCatalogCred = async () => {
+    const appKey = catalogCredForm.appKey.trim()
+    if (!appKey) {
+      toast.warning('请填写毫秒镜像开放平台的 AppKey')
+      return
+    }
+    setCatalogCredSaving(true)
+    try {
+      await api.put('/apps/docker/catalog/config', {
+        app_key: appKey,
+        app_secret: catalogCredForm.appSecret.trim(),
+        clear_secret: catalogCredForm.clearSecret
+      })
+      toast.success('已保存毫秒镜像凭证')
+      setCatalogCredDlg(false)
+      await loadCatalogConfig(false)
+      await doSearch(1)
+    } catch { /* 拦截器已提示 */ } finally {
+      setCatalogCredSaving(false)
+    }
+  }
+
+  const clearCatalogCred = async () => {
+    try {
+      await confirmBox({ title: '恢复内置毫秒镜像 Key', content: '将清除当前自定义凭证，恢复使用面板内置的毫秒镜像公开 Client Key，确认恢复？', okText: '恢复内置 Key', danger: true })
+    } catch {
+      return
+    }
+    setCatalogCredSaving(true)
+    try {
+      await api.put('/apps/docker/catalog/config', { app_key: '', clear_secret: true })
+      setCatalogCredDlg(false)
+      await loadCatalogConfig(false)
+      await doSearch(1)
+      toast.success('已恢复内置毫秒镜像 Key')
+    } catch { /* ignore */ } finally {
+      setCatalogCredSaving(false)
+    }
+  }
+
+  const testCatalogCred = async () => {
+    const appKey = catalogCredForm.appKey.trim()
+    if (!appKey) {
+      toast.warning('请先填写 AppKey')
+      return
+    }
+    setCatalogCredTesting(true)
+    try {
+      const d: any = await api.post('/apps/docker/catalog/config/test', {
+        app_key: appKey,
+        app_secret: catalogCredForm.appSecret.trim(),
+        clear_secret: catalogCredForm.clearSecret
+      })
+      const count = Array.isArray(d?.registries) ? d.registries.length : 0
+      toast.success(`连接成功，毫秒镜像返回 ${count} 个上游镜像源`)
+    } catch { /* 拦截器已弹出后端详细原因 */ } finally {
+      setCatalogCredTesting(false)
+    }
+  }
+
+  const loadCatalogTags = async (row: any, page: number, q: string, seq: number) => {
+    if (!row) return
+    setTagLoading(true)
+    try {
+      const d: any = await api.get('/apps/docker/catalog/tags', {
+        params: { source: row.source || 'docker.io', namespace: row.namespace || '', name: row.name || '', q, page, page_size: 20 }
+      })
+      if (seq !== catalogDetailSeq.current) return
+      setTagRows(Array.isArray(d?.list) ? d.list : [])
+      setTagTotal(Number(d?.total ?? 0))
+      setTagPage(Number(d?.page ?? page))
+    } catch {
+      if (seq === catalogDetailSeq.current) {
+        setTagRows([])
+        setTagTotal(0)
+      }
+    } finally {
+      if (seq === catalogDetailSeq.current) setTagLoading(false)
+    }
+  }
+
+  const openCatalogDetail = async (row: any) => {
+    const seq = ++catalogDetailSeq.current
+    setCatalogDetailRow(row)
+    setCatalogDetail(null)
+    setTagRows([])
+    setTagTotal(0)
+    setTagPage(1)
+    setTagQuery('')
+    setCatalogDetailTab('readme')
+    setCatalogDetailDlg(true)
+    setCatalogDetailLoading(true)
+    setTagLoading(true)
+    try {
+      const d = await api.get('/apps/docker/catalog/detail', {
+        params: { source: row.source || 'docker.io', namespace: row.namespace || '', name: row.name || '' }
+      })
+      if (seq === catalogDetailSeq.current) setCatalogDetail(d)
+    } catch {
+      if (seq === catalogDetailSeq.current) setCatalogDetail(null)
+    } finally {
+      if (seq === catalogDetailSeq.current) setCatalogDetailLoading(false)
+    }
+    await loadCatalogTags(row, 1, '', seq)
+  }
+
+  const searchCatalogTags = async (page = 1) => {
+    if (!catalogDetailRow) return
+    await loadCatalogTags(catalogDetailRow, page, tagQuery.trim(), catalogDetailSeq.current)
+  }
+
+  const pullImage = async (name: string, tag?: string, source?: string) => {
+    const label = tag ? `${name}:${tag}` : name
+    setPullImageName(label)
+    setPullOutput(`开始通过毫秒镜像拉取 ${label}…`)
     setPullDlg(true)
     setPulling(name)
     try {
-      const d: any = await api.post('/apps/docker/pull', { image: name }, { timeout: 920000 })
+      const d: any = await api.post('/apps/docker/pull', { image: name, tag: tag || '', source: source || '' }, { timeout: 920000 })
       setPullOutput(d.output || '拉取完成')
       toast.success('拉取完成')
     } catch (e: any) {
@@ -1110,6 +1290,7 @@ export function useDockerStoreModel() {
     const boot = window.setTimeout(() => {
       void loadRef.current()
       void openMirrorsRef.current()
+      void catalogConfigRef.current(true)
     }, 0)
     return () => {
       window.clearTimeout(boot)
@@ -1130,7 +1311,14 @@ export function useDockerStoreModel() {
     containers, ctRows, ctLoading, loadContainers, ctAct, ctLogs, ctRemove, onCtMore, openCtDetail, ctTerm,
     // 镜像
     images, imgRows, imgLoading, loadImages, pruneImages,
-    searchTerm, setSearchTerm, searchRows, searchLoading, doSearch, pulling, pullImage,
+    searchTerm, setSearchTerm, searchRows, searchLoading, searchTotal, searchPage, searchSource, setSearchSource,
+    searchSort, setSearchSort, doSearch, pulling, pullImage,
+    catalogConfigured, catalogCfgLoaded, catalogMode, catalogAppKey, catalogRegistries, loadCatalogConfig,
+    catalogCredDlg, setCatalogCredDlg, catalogCredForm, setCatalogCredForm, catalogCredSaving, catalogCredTesting,
+    openCatalogCredDlg, saveCatalogCred, clearCatalogCred, testCatalogCred,
+    catalogDetailDlg, setCatalogDetailDlg, catalogDetailRow, catalogDetail, catalogDetailLoading,
+    catalogDetailTab, setCatalogDetailTab, tagRows, tagTotal, tagPage, tagQuery, setTagQuery, tagLoading,
+    openCatalogDetail, searchCatalogTags,
     // 编排
     apps, load, onAppMore, openCreds, editCompose, checkUpdate, viewLogs, uninstall,
     openBackup, openHistory,

@@ -1542,6 +1542,9 @@ type Module struct {
 	publicIPMu      sync.Mutex
 	publicIPs       []net.IP
 	publicIPChecked time.Time
+	msCacheMu       sync.Mutex
+	msCache         map[string]msCacheEntry
+	msGateway       string
 }
 
 type installProgress struct {
@@ -1827,8 +1830,14 @@ func (m *Module) Register(api gin.IRouter, rw gin.IRouter, admin gin.IRouter) {
 	g.GET("/docker/volumes", dockerVolumes)
 	g.DELETE("/docker/volumes/:name", dockerVolumeRemove)
 	g.GET("/docker/volumes/:name/detail", m.dockerVolumeDetail)
-	g.GET("/docker/search", dockerSearch)
-	g.POST("/docker/pull", dockerPull)
+	g.GET("/docker/search", m.dockerCatalogSearch)
+	g.POST("/docker/pull", m.dockerPull)
+	g.GET("/docker/catalog/config", m.dockerCatalogConfigGet)
+	admin.PUT("/apps/docker/catalog/config", m.dockerCatalogConfigSave)
+	admin.POST("/apps/docker/catalog/config/test", m.dockerCatalogConfigTest)
+	g.GET("/docker/catalog/registries", m.dockerCatalogRegistries)
+	g.GET("/docker/catalog/detail", m.dockerCatalogDetail)
+	g.GET("/docker/catalog/tags", m.dockerCatalogTags)
 	g.POST("/docker/login", dockerLogin)
 	g.GET("", m.list)
 	g.GET("/install-progress/:token", m.installProgressInfo)
