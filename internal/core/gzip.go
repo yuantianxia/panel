@@ -68,6 +68,13 @@ func (w *apiGzipWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// WriteString 必须走本包装器的缓冲（不能直接落到内嵌 gin.ResponseWriter）：
+// 否则先 WriteString 写 BOM/表头会提前提交底层响应头，后续超阈值压缩的字节流
+// 会拼在未压缩前缀之后且响应头丢失 Content-Encoding，浏览器下载到损坏文件。
+func (w *apiGzipWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
 func (w *apiGzipWriter) Flush() {
 	if w.gz != nil {
 		_ = w.gz.Flush()
