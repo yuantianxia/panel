@@ -708,7 +708,7 @@ export function useSettingModel() {
           if (d?.stage === 'error') {
             stopProgressPoll()
             toast.error(d?.err || '升级失败')
-          } else if (d?.stage === 'restart' || d?.stage === 'done') {
+          } else if (d?.stage === 'restart' || d?.stage === 'done' || (!d?.running && d?.stage === '')) {
             stopProgressPoll()
             beginWaitRecovery()
           }

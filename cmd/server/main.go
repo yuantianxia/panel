@@ -113,10 +113,10 @@ func main() {
 	r.Use(authSvc.SameOriginGuard())
 
 	// SEC-08：统一 body 容量预算——普通 JSON/认证端点按 64MiB 上限（防慢 body/
-	// 超大 body 资源耗尽）；分片上传路径豁免（其自身已有 64MiB 单片限制与逐片
-	// 校验），WebSocket 升级为 GET 无 body 不受影响。
+	// 超大 body 资源耗尽）；分片上传与手动升级包上传路径豁免（分片自身已有 64MiB
+	// 单片限制，升级包处理器内部独立限制 600MiB），WebSocket 升级为 GET 无 body 不受影响。
 	r.Use(func(c *gin.Context) {
-		if c.Request.Body != nil && c.Request.URL.Path != "/api/files/upload-chunk" {
+		if c.Request.Body != nil && c.Request.URL.Path != "/api/files/upload-chunk" && c.Request.URL.Path != "/api/setting/upgrade/upload" {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<20)
 		}
 		c.Next()
