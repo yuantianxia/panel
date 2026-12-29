@@ -43,9 +43,11 @@ type Module struct {
 	cert           *cert.Module
 	restoreCommand func(string, time.Duration, string, ...string) (string, int, error)
 	upProgress     upgradeProgressState // 在线自升级任务进度（内存态，重启后自然清零）
-	// restartHook 证书应用后的重启动作（nil=默认 systemctl/自重启）；测试注入 no-op，
+	// restartHook 证书应用/升级后的重启动作（nil=默认 systemctl/自重启）；测试注入 no-op，
 	// 避免测试进程被 syscall.Exec 真正替换（Linux CI 上 exec 会替换测试二进制）。
 	restartHook func()
+	// upgradeExePath 测试注入的目标二进制路径（空 = os.Executable()）。
+	upgradeExePath string
 }
 
 func New(db *gorm.DB, cfg *config.Config, certMod *cert.Module) *Module {
@@ -93,6 +95,10 @@ func (m *Module) RegisterTokenAdmin(admin gin.IRouter) {
 // 用 POST 而非 GET，避免浏览器预加载/缓存与第三方页面直接引用触发下载。
 func (m *Module) RegisterAdmin(admin gin.IRouter) {
 	admin.POST("/setting/panel-backup", m.panelBackup)
+	admin.GET("/setting/dns", m.dnsGet)
+	admin.POST("/setting/dns", m.dnsSet)
+	admin.POST("/setting/dns/restore", m.dnsRestore)
+	admin.POST("/setting/upgrade/upload", m.upgradeUpload)
 }
 
 // ---- 开放 API Token 管理 ----
@@ -1161,27 +1167,30 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 		m.upProgress.fail("SHA256 校验失败: got " + got)
 		return
 	}
-	n := size
+	m.installVerifiedBinary(tmp.Name(), size)
+}
 
-	exe, err := os.Executable()
-	if err != nil {
-		m.upProgress.fail(err.Error())
-		return
+// installVerifiedBinary 已通过 SHA256 校验的新二进制落盘：备份当前二进制 → 原子替换 → 重启。
+// 在线清单升级与用户上传构建包升级共用同一替换/备份/重启链路。
+func (m *Module) installVerifiedBinary(srcPath string, size int64) {
+	exePath := m.upgradeExePath
+	if exePath == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			m.upProgress.fail(err.Error())
+			return
+		}
+		exePath, _ = filepath.Abs(exe)
 	}
-	exePath, _ := filepath.Abs(exe)
 	// 备份当前二进制（流式拷贝，避免把二进制整体读入内存——GOMEMLIMIT 64MiB 下 amd64 包约 100MB 会顶爆）
 	m.upProgress.set("backup", 98, "备份当前二进制…")
 	if err := copyFile(exePath, exePath+".bak", 0o755); err != nil {
 		m.upProgress.fail("备份当前二进制失败: " + err.Error())
 		return
 	}
-	// 赋权 + 原子替换（下载临时文件已完成下载与 SHA256 校验）
+	// 赋权 + 原子替换（临时文件已完成下载与 SHA256 校验）
 	m.upProgress.set("replace", 99, "写入并替换面板二进制…")
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		m.upProgress.fail(err.Error())
-		return
-	}
-	if err := copyFile(tmp.Name(), exePath+".new", 0o755); err != nil {
+	if err := copyFile(srcPath, exePath+".new", 0o755); err != nil {
 		_ = os.Remove(exePath + ".new") // 半成品不留在盘上
 		m.upProgress.fail("写入新二进制失败: " + err.Error())
 		return
@@ -1191,9 +1200,13 @@ func (m *Module) runUpgrade(req upgradeApplyReq) {
 		m.upProgress.fail("替换二进制失败: " + err.Error())
 		return
 	}
-	slog.Info("面板二进制已替换，准备重启", "from", core.Version, "size", n)
+	slog.Info("面板二进制已替换，准备重启", "from", core.Version, "size", size)
 	m.upProgress.finish("restart", "升级包已就位，正在重启面板…")
 
+	if m.restartHook != nil {
+		go m.restartHook()
+		return
+	}
 	// 异步重启（systemd 环境由守护进程拉起；否则 exec 自身）
 	time.Sleep(800 * time.Millisecond)
 	if _, _, err := execx.RunShell("setting:upgrade", 30*time.Second, "systemctl restart clupanel"); err != nil {

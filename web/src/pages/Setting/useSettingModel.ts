@@ -565,12 +565,90 @@ export function useSettingModel() {
     }
   }
 
+  /* ---- 系统 DNS（systemd-resolved / resolv.conf 持久化与恢复） ---- */
+  const dnsPresets = [
+    { label: '阿里 DNS', value: '223.5.5.5, 223.6.6.6' },
+    { label: '腾讯 DNS', value: '119.29.29.29, 182.254.116.116' },
+    { label: '114 DNS', value: '114.114.114.114, 114.114.115.115' },
+    { label: 'Cloudflare', value: '1.1.1.1, 1.0.0.1' },
+    { label: 'Google DNS', value: '8.8.8.8, 8.8.4.4' }
+  ]
+  const [dnsInfo, setDnsInfo] = useState<any>({ servers: [], resolv_servers: [], mode: '', mode_label: '', mode_desc: '', backup: false })
+  const [dnsInput, setDnsInput] = useState('')
+  const [dnsBusy, setDnsBusy] = useState(false)
+
+  const loadDns = async () => {
+    if (authStore.get().role !== 'admin') return
+    try {
+      const d: any = await api.get('/setting/dns', { silent: true } as any)
+      if (disposedRef.current || !d) return
+      setDnsInfo(d)
+      setDnsInput(Array.isArray(d.servers) ? d.servers.join(', ') : '')
+    } catch {
+      /* 非 admin 或读取失败保持空值 */
+    }
+  }
+
+  const applyDns = async () => {
+    const servers = dnsInput.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean)
+    if (!servers.length || servers.length > 4 || !servers.every((s) => isIPStr(s))) {
+      toast.warning('请填写 1~4 个合法的 IPv4 / IPv6 地址（用逗号或空格分隔）')
+      return
+    }
+    try {
+      await confirmBox({
+        title: '修改系统 DNS',
+        content: `将把系统 DNS 设置为：${servers.join('、')}。修改前会自动备份原始配置，影响全机域名解析，继续？`,
+        okText: '应用 DNS'
+      })
+    } catch {
+      return
+    }
+    setDnsBusy(true)
+    try {
+      const d: any = await api.post('/setting/dns', { servers }, { timeout: 60000 })
+      setDnsInfo(d)
+      if (Array.isArray(d?.servers) && d.servers.length) setDnsInput(d.servers.join(', '))
+      if (d?.warn) toast.warning(d.warn)
+      else toast.success('系统 DNS 已应用并持久生效')
+    } catch {
+      /* 拦截器已提示 */
+    } finally {
+      setDnsBusy(false)
+    }
+  }
+
+  const restoreDns = async () => {
+    try {
+      await confirmBox({
+        title: '恢复原始 DNS',
+        content: '将把系统 DNS 恢复为首次通过面板修改前备份的配置，并清理面板写入的 DNS 配置，继续？',
+        danger: true
+      })
+    } catch {
+      return
+    }
+    setDnsBusy(true)
+    try {
+      const d: any = await api.post('/setting/dns/restore', {}, { timeout: 60000 })
+      setDnsInfo(d)
+      if (Array.isArray(d?.servers)) setDnsInput(d.servers.join(', '))
+      if (d?.warn) toast.warning(d.warn)
+      else toast.success('已恢复原始系统 DNS')
+    } catch {
+      /* 拦截器已提示 */
+    } finally {
+      setDnsBusy(false)
+    }
+  }
+
   /* ---- 在线升级 ---- */
   const [upChecking, setUpChecking] = useState(false)
   const [upgrading, setUpgrading] = useState(false)
   const [upApplying, setUpApplying] = useState(false)
   const [upProgress, setUpProgress] = useState<any>(null)
   const progressTimerRef = useRef<number | null>(null)
+  const upTargetVersionRef = useRef('')
   const [upInfo, upInfoRef, setUpInfo] = useRefState<any>({ current: '', remote: '', arch: '', binary_url: '', sha256: '', notes: '', has_update: false, reachable: undefined, err: '' })
 
   const checkUpgrade = async () => {
@@ -593,6 +671,7 @@ export function useSettingModel() {
   // 面板已进入重启阶段：关掉按钮 loading，转入「轮询恢复后自动刷新」的等待流程
   const beginWaitRecovery = () => {
     setUpApplying(false)
+    setUpManualBusy(false)
     setUpgrading(true)
     toast.info('面板正在重启，恢复后自动刷新页面…')
     void (async () => {
@@ -601,7 +680,8 @@ export function useSettingModel() {
         if (disposedRef.current) return
         try {
           await api.get('/setting/brand', { silent: true } as any)
-          toast.success('面板已升级至 v' + (upInfoRef.current.remote || '') + ' 并重启完成')
+          const ver = (upTargetVersionRef.current || upInfoRef.current.remote || '').replace(/^v/i, '')
+          toast.success(ver ? '面板已升级至 v' + ver + ' 并重启完成' : '面板已升级并重启完成')
           setTimeout(() => location.reload(), 1200)
           return
         } catch {
@@ -667,6 +747,7 @@ export function useSettingModel() {
       return
     }
     setUpApplying(true)
+    upTargetVersionRef.current = upInfoRef.current.remote || ''
     try {
       // 受理即返回：后续进度（下载/校验/备份/替换/重启）走进度条轮询展示
       await api.post('/setting/upgrade/apply', {
@@ -680,6 +761,99 @@ export function useSettingModel() {
       startProgressPoll()
     } finally {
       setUpApplying(false)
+    }
+  }
+
+  /* ---- 手动上传 CNB 构建包升级 ---- */
+  const [upMode, setUpMode] = useState<'online' | 'upload'>('online')
+  const [upManualFile, setUpManualFile] = useState<File | null>(null)
+  const [upManifestFile, setUpManifestFile] = useState<File | null>(null)
+  const [upManualSha, setUpManualSha] = useState('')
+  const [upManualVersion, setUpManualVersion] = useState('')
+  const [upManualBusy, setUpManualBusy] = useState(false)
+
+  const onUpManualFileSelect = (picked: File | File[]) => {
+    const f = Array.isArray(picked) ? picked[0] : picked
+    if (!f) return
+    setUpManualFile(f)
+    if (!upManualVersion) {
+      // 从文件名（如 clupanel-linux-amd64 或带版本命名）猜不到时不强行填，留空即可
+      const m = f.name.match(/(\d+\.\d+\.\d+)/)
+      if (m) setUpManualVersion(m[1])
+    }
+  }
+
+  const onUpManifestSelect = async (picked: File | File[]) => {
+    const f = Array.isArray(picked) ? picked[0] : picked
+    if (!f) return
+    try {
+      const mf = JSON.parse(await f.text())
+      const arch = upInfoRef.current.arch || ''
+      const entry = (mf?.arch && arch && mf.arch[arch]) || null
+      const sha = String(entry?.sha256 || mf?.sha256 || '').trim()
+      if (sha && /^[0-9a-fA-F]{64}$/.test(sha)) {
+        setUpManualSha(sha)
+        setUpManifestFile(f)
+        if (mf?.version) setUpManualVersion(String(mf.version).replace(/^v/i, ''))
+        toast.success(`已从清单读取 ${entry ? arch : ''} 架构的 SHA256${mf?.version ? ' 与版本 ' + mf.version : ''}`)
+      } else {
+        toast.warning(`清单中未找到当前架构（${arch || '未知'}）的有效 SHA256，请手动填写`)
+      }
+    } catch {
+      toast.error('清单文件解析失败，请选择 CNB Release 中的 upgrade-manifest.json')
+    }
+  }
+
+  const applyManualUpgrade = async () => {
+    if (upManualBusy || upgrading || upApplying) return
+    if (!upManualFile) {
+      toast.warning('请先选择 CNB 构建的二进制文件（如 clupanel-linux-amd64）')
+      return
+    }
+    const sha = upManualSha.trim()
+    if (!/^[0-9a-fA-F]{64}$/.test(sha) && !upManifestFile) {
+      toast.warning('请填写 64 位 SHA256，或选择 upgrade-manifest.json 自动填入')
+      return
+    }
+    const arch = upInfoRef.current.arch || ''
+    try {
+      await confirmBox({
+        title: '上传构建包升级面板',
+        content: `将上传 ${upManualFile.name}（${(upManualFile.size / 1048576).toFixed(1)} MB），校验 SHA256 与系统架构（${arch || '本机'}）后替换面板二进制并重启（约 10~30 秒不可访问）。请确认文件来自可信的 CNB 构建。`,
+        okText: '上传并升级',
+        danger: true
+      })
+    } catch {
+      return
+    }
+
+    const fd = new FormData()
+    fd.append('file', upManualFile)
+    if (sha) fd.append('sha256', sha)
+    if (upManualVersion.trim()) fd.append('version', upManualVersion.trim())
+    if (upManifestFile) fd.append('manifest', upManifestFile)
+
+    setUpManualBusy(true)
+    upTargetVersionRef.current = upManualVersion.trim().replace(/^v/i, '')
+    setUpProgress({ running: true, stage: 'upload', percent: 0, downloaded: 0, total: upManualFile.size, message: '正在上传升级包到服务器…' })
+    try {
+      const r: any = await api.post('/setting/upgrade/upload', fd, {
+        timeout: 900000,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) => {
+          if (disposedRef.current) return
+          const total = Number(e.total) > 0 ? Number(e.total) : upManualFile.size
+          const pct = total > 0 ? Math.min(95, Math.floor((e.loaded * 95) / total)) : 0
+          setUpProgress({ running: true, stage: 'upload', percent: pct, downloaded: e.loaded, total, message: pct >= 95 ? '上传完成，服务器正在校验…' : '正在上传升级包到服务器…' })
+        }
+      })
+      if (r?.version) upTargetVersionRef.current = String(r.version).replace(/^v/i, '')
+      setUpManualBusy(false)
+      setUpProgress({ running: true, stage: 'verify', percent: 96, downloaded: r?.size || upManualFile.size, total: r?.size || upManualFile.size, message: 'SHA256 与架构校验通过，准备替换…' })
+      startProgressPoll()
+    } catch {
+      setUpManualBusy(false)
+      setUpProgress(null)
     }
   }
 
@@ -1479,6 +1653,7 @@ export function useSettingModel() {
     loadProxy()
     loadAppConfig()
     loadSysSrc()
+    if (authStore.get().role === 'admin') loadDns()
     loadCdnStatus()
     loadBg()
     loadNavHidden()
@@ -1515,6 +1690,8 @@ export function useSettingModel() {
     auth, isAdmin, panelOrigin, tab, onTab,
     panelInfo, loadInfo,
     upInfo, upChecking, upgrading, upApplying, upProgress, checkUpgrade, applyUpgrade,
+    upMode, setUpMode, upManualFile, upManifestFile, upManualSha, setUpManualSha,
+    upManualVersion, setUpManualVersion, upManualBusy, onUpManualFileSelect, onUpManifestSelect, applyManualUpgrade,
     /* 外观与导航 */
     bgCfg, bgPreview, bgUrl, setBgUrl, bgUploading, bgSaving, checkBgFile, uploadBg, saveBgUrl, clearBg, loadBg,
     navHidden, navSaving, toggleNav, saveNavHidden, resetNavHidden, loadNavHidden,
@@ -1546,6 +1723,7 @@ export function useSettingModel() {
     proxyLogDlg, setProxyLogDlg, proxyLogName, proxyLogContent, viewProxyLog,
     /* 系统运维 */
     sysSrc, sysTarget, setSysTarget, sysSrcBusy, sysSrcOut, sysTargetOptions, loadSysSrc, applySysSrc, restoreSysSrc,
+    dnsInfo, dnsInput, setDnsInput, dnsBusy, dnsPresets, loadDns, applyDns, restoreDns,
     restoreDlg, setRestoreDlg, restoring, restoreFile, onRestoreSelect, restoreItems, toggleRestoreItem,
     rollbackBusy, hasRollback, openRestoreDlg, doRestore, doRollback, downloadBackup, restoreTask
   }
