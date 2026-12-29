@@ -1200,6 +1200,8 @@ func (m *Module) installVerifiedBinary(srcPath string, size int64) {
 		m.upProgress.fail("替换二进制失败: " + err.Error())
 		return
 	}
+	// 源临时包在重启前立即删除：同步 systemctl restart 会终止当前进程，靠调用方 defer 清理会残留整个安装包。
+	_ = os.Remove(srcPath)
 	slog.Info("面板二进制已替换，准备重启", "from", core.Version, "size", size)
 	m.upProgress.finish("restart", "升级包已就位，正在重启面板…")
 
