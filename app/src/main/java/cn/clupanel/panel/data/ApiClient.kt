@@ -18,11 +18,9 @@ import okhttp3.Response
 import okio.BufferedSink
 import okio.source
 import java.io.InputStream
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -48,20 +46,25 @@ internal fun encodePathSegment(value: String): String {
 }
 
 /**
- * TOFU 信任管理器：不做系统 CA 校验（面板大量自签），以「首见指纹」为信任锚。
+ * TOFU 信任管理器：默认以「首见 SPKI 指纹」为信任锚。
  * - 首次连接：记录 SPKI SHA-256 指纹并放行
- * - 后续连接：指纹一致才放行；不一致抛 PinMismatchException
+ * - 指纹不一致时：若证书链受系统 CA 信任且 SAN 匹配面板 IP/域名，视为正常续期换证，自动更新指纹放行；
+ *   否则拒绝（自签证书仍需在服务器管理中手动重置信任）
  */
-private class TofuTrustManager(
+internal class TofuTrustManager(
+    private val expectedHost: String,
     private val pinProvider: () -> String?,
     private val pinSetter: (String) -> Unit,
+    private val systemRolloverAllowed: (Array<X509Certificate>, String) -> Boolean =
+        { chain, host -> ServerCertTrust.systemTrustsForHost(chain, host) },
 ) : X509TrustManager {
     override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
 
     override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {
-        val leaf = chain?.firstOrNull() ?: throw CertificateException("服务器未提供证书")
+        val certs = chain?.takeIf { it.isNotEmpty() } ?: throw CertificateException("服务器未提供证书")
+        val leaf = certs.first()
         val pin = try {
-            Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(leaf.publicKey.encoded))
+            ServerCertTrust.spkiSha256(leaf)
         } catch (e: Exception) {
             throw CertificateException("证书指纹计算失败: ${e.message}")
         }
@@ -71,6 +74,10 @@ private class TofuTrustManager(
             return
         }
         if (stored != pin) {
+            if (expectedHost.isNotBlank() && systemRolloverAllowed(certs, expectedHost)) {
+                pinSetter(pin)
+                return
+            }
             throw CertificateException("TOFU_PIN_MISMATCH: 服务器证书已更换；若确认是服务器方换证书，请在 APP 服务器管理中重置信任")
         }
     }
@@ -111,6 +118,7 @@ object Http {
         val key = "${server.host}|${ServerStore.pin(server.host) ?: ""}|${(token ?: "").hashCode()}"
         clients[key]?.let { return it }
         val tm = TofuTrustManager(
+            expectedHost = runCatching { server.host.toHttpUrl().host }.getOrDefault(""),
             pinProvider = { ServerStore.pin(server.host) },
             pinSetter = { pin ->
                 ServerStore.setPin(server.host, pin)
