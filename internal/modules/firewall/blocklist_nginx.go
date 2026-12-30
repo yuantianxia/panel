@@ -273,7 +273,7 @@ func syncNginxBlocklist() NginxBlockStatus {
 	target := filepath.Join(loc.includeDir, nginxBlockFileName)
 	rows := []IPBlockEntry{}
 	if dbh != nil {
-		dbh.Find(&rows)
+		activeBlockScope(dbh, time.Now()).Find(&rows)
 	}
 	content, count := renderNginxBlocklist(rows)
 	oldData, readErr := os.ReadFile(target)

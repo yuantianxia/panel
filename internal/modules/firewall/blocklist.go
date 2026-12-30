@@ -23,13 +23,19 @@ const (
 )
 
 // IPBlockEntry 独立 IP/网段封禁条目：默认阻断该来源的全部入站协议与端口（含转发到容器的流量）。
+// StartAt 为未来时间时条目处于待生效状态（Backend 为空，不下发防火墙/Nginx）；
+// ExpiresAt 非空时到期由黑名单专属调度循环自动解封并删除记录。
 type IPBlockEntry struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Address   string    `gorm:"size:64;uniqueIndex" json:"address"`
-	Family    string    `gorm:"size:8;index" json:"family"` // ipv4 | ipv6
-	Backend   string    `gorm:"size:16" json:"backend"`     // ufw | firewalld | nftables | iptables
-	Remark    string    `gorm:"size:128" json:"remark"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	Address   string     `gorm:"size:64;uniqueIndex" json:"address"`
+	Family    string     `gorm:"size:8;index" json:"family"`        // ipv4 | ipv6
+	Backend   string     `gorm:"size:16" json:"backend"`            // ufw | firewalld | nftables | iptables；空=尚未下发（待生效）
+	Remark    string     `gorm:"size:128" json:"remark"`
+	Source    string     `gorm:"size:32" json:"source"`             // manual | schedule | log_auto
+	StartAt   *time.Time `gorm:"index" json:"start_at"`             // 计划生效时间（空=立即生效）
+	ExpiresAt *time.Time `gorm:"index" json:"expires_at"`           // 自动解封时间（空=永久）
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 func (IPBlockEntry) TableName() string { return "ip_block_entries" }
@@ -37,9 +43,14 @@ func (IPBlockEntry) TableName() string { return "ip_block_entries" }
 func registerIPBlocklist(g, w gin.IRouter) {
 	g.GET("/blocklist", listIPBlocklist)
 	w.POST("/blocklist", addIPBlocklist)
+	w.PUT("/blocklist/:id", updateIPBlockSchedule)
 	w.DELETE("/blocklist/:id", delIPBlocklist)
 	w.POST("/blocklist/batch-delete", batchDelIPBlocklist)
 	w.POST("/blocklist/sync", syncIPBlocklist)
+	g.GET("/blocklist/candidates", getBlockCandidates)
+	g.GET("/blocklist/autoban", getBlockAutoBan)
+	w.PUT("/blocklist/autoban", saveBlockAutoBan)
+	w.POST("/blocklist/autoban/run", runBlockAutoBanNow)
 }
 
 func isLoopbackIP(ip net.IP) bool {
@@ -514,7 +525,7 @@ func convergeIPBlocklist() (applied, migrated, failed int) {
 		return 0, 0, 0
 	}
 	rows := []IPBlockEntry{}
-	if err := dbh.Find(&rows).Error; err != nil || len(rows) == 0 {
+	if err := activeBlockScope(dbh, time.Now()).Find(&rows).Error; err != nil || len(rows) == 0 {
 		return 0, 0, 0
 	}
 	nftOK := nftAvailable() && ensureNftBlockInfra() == nil
@@ -616,15 +627,31 @@ func restoreNativeBlocklist() int {
 func listIPBlocklist(c *gin.Context) {
 	rows := []IPBlockEntry{}
 	dbh.Order("id DESC").Find(&rows)
-	core.OK(c, gin.H{"items": rows, "client_ip": c.ClientIP(), "nginx_l7": getNginxBlockStatus()})
+	now := time.Now()
+	activeCount, pendingCount, expiringCount := 0, 0, 0
+	for i := range rows {
+		if blockEntryPending(&rows[i], now) {
+			pendingCount++
+		} else {
+			activeCount++
+		}
+		if rows[i].ExpiresAt != nil {
+			expiringCount++
+		}
+	}
+	core.OK(c, gin.H{
+		"items":          rows,
+		"client_ip":      c.ClientIP(),
+		"server_time":    now.Format(time.RFC3339),
+		"active_count":   activeCount,
+		"pending_count":  pendingCount,
+		"expiring_count": expiringCount,
+		"nginx_l7":       getNginxBlockStatus(),
+	})
 }
 
 func addIPBlocklist(c *gin.Context) {
-	var req struct {
-		Address   string   `json:"address"`
-		Addresses []string `json:"addresses"`
-		Remark    string   `json:"remark"`
-	}
+	var req blockCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		core.BindErr(c, err)
 		return
@@ -633,124 +660,60 @@ func addIPBlocklist(c *gin.Context) {
 	if strings.TrimSpace(req.Address) != "" {
 		rawList = append(rawList, req.Address)
 	}
-	if len(rawList) == 0 {
-		core.Err(c, 400, "请填写要拉黑的 IPv4 / IPv6 地址或网段")
+	startAt, err := parseBlockTime(req.StartAt)
+	if err != nil {
+		core.Err(c, 400, err.Error())
 		return
 	}
-	if len(rawList) > 100 {
-		core.Err(c, 400, "单次最多封禁 100 个地址或网段")
+	expiresAt, err := parseBlockTime(req.ExpiresAt)
+	if err != nil {
+		core.Err(c, 400, err.Error())
 		return
 	}
-	// 整批预检：任一非法或包含当前登录 IP 时整批拒绝，避免封了一半才发现问题。
-	type target struct{ address, family string }
-	targets := make([]target, 0, len(rawList))
-	seen := map[string]bool{}
-	for _, raw := range rawList {
-		address, family, err := validateBlockTarget(raw, c.ClientIP())
-		if err != nil {
-			core.Err(c, 400, err.Error())
-			return
-		}
-		if !seen[address] {
-			seen[address] = true
-			targets = append(targets, target{address, family})
-		}
-	}
-	addrList := make([]string, 0, len(targets))
-	for _, t := range targets {
-		addrList = append(addrList, t.address)
-	}
-	existing := []IPBlockEntry{}
-	dbh.Where("address IN ?", addrList).Find(&existing)
-	existingSet := map[string]bool{}
-	existingRows := map[string]IPBlockEntry{}
-	for _, row := range existing {
-		existingSet[row.Address] = true
-		existingRows[row.Address] = row
-	}
-	remark := strings.TrimSpace(req.Remark)
-	created := 0
-	skipped := 0
-	failures := []string{}
-	for _, t := range targets {
-		if existingSet[t.address] {
-			skipped++
-			// 已入库的记录顺手做一次幂等重放，自愈系统中丢失的规则（如 ufw reload 后）。
-			old := existingRows[t.address]
-			_ = applyBlockOnBackend(&old, old.Backend)
-			continue
-		}
-		entry := IPBlockEntry{Address: t.address, Family: t.family, Remark: remark}
-		candidates := blockBackendCandidates(t.family)
-		if len(candidates) == 0 {
-			failures = append(failures, fmt.Sprintf("%s：未找到可用的防火墙后端（ufw/firewalld/nftables/iptables）", t.address))
-			continue
-		}
-		var lastErr error
-		appliedBackend := ""
-		for _, b := range candidates {
-			if err := applyBlockOnBackend(&entry, b); err != nil {
-				lastErr = err
-				continue
-			}
-			appliedBackend = b
-			break
-		}
-		if appliedBackend == "" {
-			failures = append(failures, fmt.Sprintf("%s：%v", t.address, lastErr))
-			continue
-		}
-		entry.Backend = appliedBackend
-		if err := dbh.Create(&entry).Error; err != nil {
-			_ = removeBlockFromBackend(&entry)
-			failures = append(failures, fmt.Sprintf("%s：保存失败 %v", t.address, err))
-			continue
-		}
-		created++
-	}
-	l7 := syncNginxBlocklist()
-	if created == 0 && len(failures) > 0 {
-		core.Err(c, 500, strings.Join(failures, "；"))
+	res := createBlocks(blockCreateOptions{
+		Targets:       rawList,
+		ClientIP:      c.ClientIP(),
+		Remark:        req.Remark,
+		StartAt:       startAt,
+		ExpiresAt:     expiresAt,
+		DurationMinutes: req.DurationMinutes,
+		IPv4Prefix:    req.IPv4Prefix,
+		IPv6Prefix:    req.IPv6Prefix,
+	}).withNginx()
+	if res.FailedAll() {
+		core.Err(c, 500, strings.Join(res.Errors, "；"))
 		return
 	}
-	msg := fmt.Sprintf("已拉黑 %d 个 IP / 网段", created)
-	if skipped > 0 {
-		msg += fmt.Sprintf("，%d 个已在黑名单中", skipped)
-	}
-	if len(failures) > 0 {
-		msg += fmt.Sprintf("，失败 %d 个（%s）", len(failures), strings.Join(failures, "；"))
-	}
-	if l7.Supported && l7.Active {
-		msg += fmt.Sprintf("；已同步 Nginx 应用层拦截（%d 条）", l7.Entries)
-	}
-	resp := gin.H{"created": created, "skipped": skipped, "failed": len(failures), "errors": failures, "message": msg, "nginx_l7": l7}
-	if l7.Error != "" {
-		msg += "；警告：Nginx 应用层拦截同步异常（" + l7.Error + "），三层防火墙封禁已生效"
-		resp["message"] = msg
-		resp["l7_error"] = l7.Error
-	}
-	core.OK(c, resp)
+	core.OK(c, res.response())
 }
 
 func delIPBlocklist(c *gin.Context) {
+	blocklistSyncMu.Lock()
 	var row IPBlockEntry
 	if err := dbh.First(&row, c.Param("id")).Error; err != nil {
+		blocklistSyncMu.Unlock()
 		core.Err(c, 404, "封禁记录不存在")
 		return
 	}
-	if err := removeBlockFromBackend(&row); err != nil {
-		core.Err(c, 500, err.Error())
-		return
+	if row.Backend != "" {
+		if err := removeBlockFromBackend(&row); err != nil {
+			blocklistSyncMu.Unlock()
+			core.Err(c, 500, err.Error())
+			return
+		}
 	}
 	// 若该条目曾经历过旧 ufw/firewalld 后端，后台同时清一遍旧规则，避免迁移残留导致解封不彻底。
 	legacy := []IPBlockEntry{}
-	for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
-		if row.Backend != b {
-			legacy = append(legacy, IPBlockEntry{Address: row.Address, Family: row.Family, Backend: b})
+	if row.Backend != "" {
+		for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
+			if row.Backend != b {
+				legacy = append(legacy, IPBlockEntry{Address: row.Address, Family: row.Family, Backend: b})
+			}
 		}
 	}
-	cleanupLegacyBlockRules(legacy)
 	dbh.Delete(&row)
+	blocklistSyncMu.Unlock()
+	cleanupLegacyBlockRules(legacy)
 	l7 := syncNginxBlocklist()
 	resp := gin.H{"deleted": true, "nginx_l7": l7}
 	if l7.Error != "" {
@@ -772,25 +735,29 @@ func batchDelIPBlocklist(c *gin.Context) {
 		core.Err(c, 400, "单次批量操作最多 200 条")
 		return
 	}
+	blocklistSyncMu.Lock()
 	rows := []IPBlockEntry{}
 	dbh.Where("id IN ?", req.IDs).Find(&rows)
 	deleted, failed := 0, 0
 	lastErr := ""
 	legacyClean := []IPBlockEntry{}
 	for i := range rows {
-		if err := removeBlockFromBackend(&rows[i]); err != nil {
-			failed++
-			lastErr = err.Error()
-			continue
+		if rows[i].Backend != "" {
+			if err := removeBlockFromBackend(&rows[i]); err != nil {
+				failed++
+				lastErr = err.Error()
+				continue
+			}
+			for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
+				if rows[i].Backend != b {
+					legacyClean = append(legacyClean, IPBlockEntry{Address: rows[i].Address, Family: rows[i].Family, Backend: b})
+				}
+			}
 		}
 		dbh.Delete(&rows[i])
 		deleted++
-		for _, b := range []string{blockBackendUfw, blockBackendFirewalld} {
-			if rows[i].Backend != b {
-				legacyClean = append(legacyClean, IPBlockEntry{Address: rows[i].Address, Family: rows[i].Family, Backend: b})
-			}
-		}
 	}
+	blocklistSyncMu.Unlock()
 	cleanupLegacyBlockRules(legacyClean)
 	l7 := syncNginxBlocklist()
 	msg := fmt.Sprintf("已解除 %d 个 IP 封禁", deleted)

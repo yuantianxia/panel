@@ -83,8 +83,10 @@ func Register(api gin.IRouter, rw gin.IRouter, listen string, gdb *gorm.DB) {
 	// 云侧安全组/防火墙 API 托管：查询登录可读，增删规则仅 admin/operator
 	registerCloudSG(g, w)
 	registerIPBlocklist(g, w)
+	startBlocklistScheduler()
 	go func() {
 		time.Sleep(3 * time.Second)
+		processBlockScheduleTick()
 		if n := restoreNativeBlocklist(); n > 0 {
 			slog.Info("启动时恢复本机 IP 封禁规则", "count", n)
 		}
